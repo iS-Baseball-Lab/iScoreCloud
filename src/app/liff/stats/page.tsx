@@ -16,6 +16,7 @@ import {
 import { peekLiffApiCache } from "@/lib/liff/api-cache";
 import { LiffDataLoadErrorCard } from "@/components/liff/LiffDataLoadErrorCard";
 import { EmptyState } from "@/components/layout/EmptyState";
+import { TEAM_COVER_PHOTO_MELT_STYLE } from "@/lib/liff/team-cover-melt";
 import { cn } from "@/lib/utils";
 import {
   Trophy,
@@ -680,22 +681,53 @@ export default function LiffStatsPage() {
           shareData={sharePayload}
         />
 
-        {/* ━━━ 🏟️ チーム成績 チーム情報ヘッダー（選手名鑑と統一：境界オーバーラップ型 × 背景カバー写真対応） ━━━ */}
+        {/* ━━━ 🏟️ チーム成績 チーム情報ヘッダー（試合カード・カレンダーと統一：A-3 上帯ダークキャップ × 上部背景フォト染み込み） ━━━ */}
         <section className="relative overflow-hidden rounded-2xl border border-border bg-card text-foreground shadow-xs">
-          {/* 上部ワイドステージ（背景カバー写真を遮らない最小限の角バッジ配置） */}
-          <div className="relative h-36 sm:h-40 w-full p-3.5 bg-[#0f172a] text-slate-50 border-b-[3px] border-primary overflow-hidden">
+          {/* A-3 上帯ダークキャップ */}
+          <div className="px-3.5 py-2 bg-[#0f172a] text-slate-50 border-b-[3px] border-primary flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+              <span className="px-2 py-0.5 rounded bg-primary text-primary-foreground text-[10px] font-black tracking-wider shadow-2xs">
+                {seasonYear}年度
+              </span>
+              {(isDemoMode || providerDemo) && (
+                <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-200 border border-slate-700 text-[10px] font-black shadow-2xs">
+                  DEMO
+                </span>
+              )}
+            </div>
+
+            {canManageCover && (
+              <button
+                type="button"
+                onClick={() => setIsTeamCoverModalOpen(true)}
+                className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 text-[10.5px] font-black flex items-center gap-1 shadow-2xs active:scale-95 transition-all cursor-pointer shrink-0"
+              >
+                <ImagePlus className="w-3 h-3 text-teal-400 shrink-0" />
+                <span>{effectiveTeamCoverUrl ? "背景変更" : "背景写真"}</span>
+              </button>
+            )}
+          </div>
+
+          {/* 純白ボディ：上部背景フォト染み込み ＋ 丸枠チームロゴ ＋ チーム成績サマリー */}
+          <div className="relative bg-card overflow-hidden">
             {effectiveTeamCoverUrl ? (
-              <img
-                src={effectiveTeamCoverUrl}
-                alt=""
-                decoding="async"
-                className="pointer-events-none select-none absolute inset-0 w-full h-full object-cover object-center"
-              />
+              <div
+                aria-hidden="true"
+                className="absolute inset-x-0 top-0 w-full aspect-[12/5] pointer-events-none select-none overflow-hidden"
+              >
+                <img
+                  src={effectiveTeamCoverUrl}
+                  alt=""
+                  decoding="async"
+                  style={TEAM_COVER_PHOTO_MELT_STYLE}
+                  className="w-full h-full object-cover object-center"
+                />
+              </div>
             ) : (
               <svg
                 aria-hidden="true"
                 viewBox="0 0 160 160"
-                className="pointer-events-none absolute -right-6 -top-6 w-40 h-40 text-slate-800"
+                className="pointer-events-none absolute -right-6 -top-6 w-36 h-36 text-slate-200/70 dark:text-slate-800/70"
                 fill="none"
               >
                 <rect
@@ -712,57 +744,35 @@ export default function LiffStatsPage() {
               </svg>
             )}
 
-            <div className="relative z-10 flex items-start justify-between gap-2">
-              <div className="flex items-center gap-1.5 flex-wrap">
-                <span className="px-2 py-0.5 rounded bg-primary text-primary-foreground text-[10px] font-black tracking-wider shadow-2xs">
-                  {seasonYear}年度
-                </span>
-                {(isDemoMode || providerDemo) && (
-                  <span className="px-2 py-0.5 rounded bg-[#0f172a] text-slate-200 border border-slate-700 text-[10px] font-black shadow-2xs">
-                    DEMO
-                  </span>
-                )}
-              </div>
+            <div
+              className={`relative z-10 px-3.5 pb-3.5 space-y-3 ${
+                effectiveTeamCoverUrl ? "pt-[28%]" : "pt-3.5"
+              }`}
+            >
+              {/* 左に円形チームロゴ、右に勝敗・勝率サマリー */}
+              <div className="flex items-end justify-between gap-2.5">
+                <div className="w-16 h-16 rounded-full border-[3px] border-card bg-card shadow-sm ring-2 ring-primary/20 overflow-hidden flex items-center justify-center shrink-0">
+                  {effectiveTeamLogoUrl ? (
+                    <img
+                      src={effectiveTeamLogoUrl}
+                      alt={teamHeadline}
+                      width={64}
+                      height={64}
+                      className="w-full h-full object-contain"
+                    />
+                  ) : (
+                    <span className="w-full h-full bg-primary/10 text-primary flex items-center justify-center font-black text-base select-none">
+                      {teamInitials}
+                    </span>
+                  )}
+                </div>
 
-              {canManageCover && (
-                <button
-                  type="button"
-                  onClick={() => setIsTeamCoverModalOpen(true)}
-                  className="px-2.5 py-1 rounded-xl bg-[#0f172a] hover:bg-slate-800 text-slate-100 border border-slate-700 text-[10.5px] font-black flex items-center gap-1 shadow-2xs active:scale-95 transition-all cursor-pointer shrink-0"
-                >
-                  <ImagePlus className="w-3 h-3 text-teal-400 shrink-0" />
-                  <span>{effectiveTeamCoverUrl ? "背景変更" : "背景写真"}</span>
-                </button>
-              )}
-            </div>
-          </div>
-
-          {/* 下部純白ボディ（丸枠チームロゴ境界オーバーラップ ＋ チーム情報 ＋ 試合種別サマリーバー） */}
-          <div className="px-3.5 pb-3.5 pt-2 bg-card space-y-3">
-            {/* 境界オーバーラップ行：左に円形チームロゴ、右に勝敗・勝率サマリー */}
-            <div className="relative z-20 flex items-end justify-between gap-2.5 -mt-9">
-              <div className="w-16 h-16 rounded-full border-[3px] border-card bg-card shadow-sm ring-2 ring-primary/20 overflow-hidden flex items-center justify-center shrink-0">
-                {effectiveTeamLogoUrl ? (
-                  <img
-                    src={effectiveTeamLogoUrl}
-                    alt={teamHeadline}
-                    width={64}
-                    height={64}
-                    className="w-full h-full object-contain"
-                  />
-                ) : (
-                  <span className="w-full h-full bg-primary/10 text-primary flex items-center justify-center font-black text-base select-none">
-                    {teamInitials}
-                  </span>
-                )}
-              </div>
-
-              <div className="flex items-center gap-1.5 flex-wrap justify-end pb-0.5">
-                {summary.totalMatches > 0 && (
-                  <span className="px-2 py-1 rounded-xl bg-emerald-500/12 border border-emerald-500/30 text-emerald-700 dark:text-emerald-300 text-[10px] font-black tabular-nums">
-                    勝率 {summary.winRate}
-                  </span>
-                )}
+                <div className="flex items-center gap-1.5 flex-wrap justify-end pb-0.5">
+                  {summary.totalMatches > 0 && (
+                    <span className="px-2 py-1 rounded-xl bg-emerald-50 dark:bg-emerald-950 border border-emerald-500/30 text-emerald-700 dark:text-emerald-300 text-[10px] font-black tabular-nums">
+                      勝率 {summary.winRate}
+                    </span>
+                  )}
                 <div className="px-2.5 py-1 rounded-xl bg-muted border border-border flex items-baseline gap-1 shadow-2xs">
                   <span className="text-[10px] font-black text-muted-foreground tracking-wider">
                     {filterBadgeLabel}
@@ -871,6 +881,7 @@ export default function LiffStatsPage() {
                   </button>
                 );
               })}
+              </div>
             </div>
           </div>
         </section>

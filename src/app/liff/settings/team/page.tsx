@@ -60,6 +60,7 @@ import {
   sanitizePracticeMatchLabel,
 } from "@/lib/liff/scorebook-symbol-rules";
 import { cn } from "@/lib/utils";
+import { TEAM_COVER_PHOTO_MELT_STYLE } from "@/lib/liff/team-cover-melt";
 import { toast } from "sonner";
 
 const TeamCoverPhotoModal = dynamic(
@@ -961,46 +962,61 @@ export default function LiffTeamSettingsPage() {
                 </span>
               </div>
 
-              <div className="rounded-xl bg-muted/40 border border-border overflow-hidden">
-                {/* 境界オーバーラップ・ミニプレビュー */}
-                <div className="relative aspect-[12/5] w-full bg-[#0f172a] border-b-[3px] border-primary overflow-hidden">
-                  {coverPreviewUrl ? (
-                    <img
-                      src={coverPreviewUrl}
-                      alt="チームヘッダー背景"
-                      className="w-full h-full object-cover object-center select-none pointer-events-none"
-                    />
-                  ) : (
-                    <div className="w-full h-full flex flex-col items-center justify-center gap-1 text-slate-400">
-                      <ImageIcon className="w-5 h-5 text-slate-500" />
-                      <span className="text-[10px] font-bold text-slate-400">
-                        背景画像 未設定（標準ダークスレート背景）
-                      </span>
-                    </div>
-                  )}
-                  <span className="absolute top-2 left-2.5 px-2 py-0.5 rounded bg-slate-900/85 border border-slate-700 text-[9px] font-black text-slate-100 tracking-wider">
-                    選手名鑑ヘッダー プレビュー
+              <div className="rounded-xl bg-card border border-border overflow-hidden">
+                {/* A-3 上帯ダークキャップ ＋ 上部背景フォト染み込みミニプレビュー */}
+                <div className="px-3 py-1.5 bg-[#0f172a] border-b-[3px] border-primary flex items-center justify-between">
+                  <span className="px-2 py-0.5 rounded bg-primary text-primary-foreground text-[9px] font-black tracking-wider">
+                    {new Date().getFullYear()}年度
+                  </span>
+                  <span className="text-[9px] font-bold text-slate-300 tracking-wider">
+                    ヘッダー染み込みプレビュー
                   </span>
                 </div>
 
-                <div className="p-3 pt-2 bg-card flex items-start gap-3">
-                  <div className="-mt-7 relative z-10 w-12 h-12 rounded-full border-[3px] border-card bg-card shadow-xs ring-1 ring-border flex items-center justify-center overflow-hidden shrink-0">
-                    {logoPreviewUrl ? (
+                <div className="relative bg-card overflow-hidden">
+                  {coverPreviewUrl ? (
+                    <div
+                      aria-hidden="true"
+                      className="absolute inset-x-0 top-0 w-full aspect-[12/5] pointer-events-none select-none overflow-hidden"
+                    >
                       <img
-                        src={logoPreviewUrl}
-                        alt=""
-                        width={48}
-                        height={48}
-                        className="w-full h-full object-contain"
+                        src={coverPreviewUrl}
+                        alt="チームヘッダー背景"
+                        style={TEAM_COVER_PHOTO_MELT_STYLE}
+                        className="w-full h-full object-cover object-center"
                       />
-                    ) : (
-                      <span className="text-xs font-black text-primary select-none">
-                        {(currentTeam?.orgName || currentTeam?.name || "TM")
-                          .slice(0, 2)
-                          .toUpperCase()}
+                    </div>
+                  ) : (
+                    <div className="px-3 pt-4 pb-1 flex flex-col items-center justify-center gap-1 text-muted-foreground">
+                      <ImageIcon className="w-5 h-5" />
+                      <span className="text-[10px] font-bold">
+                        背景画像 未設定（標準ソリッド背景）
                       </span>
-                    )}
-                  </div>
+                    </div>
+                  )}
+
+                  <div
+                    className={`relative z-10 p-3 flex items-start gap-3 ${
+                      coverPreviewUrl ? "pt-[26%]" : "pt-2.5"
+                    }`}
+                  >
+                    <div className="w-12 h-12 rounded-full border-[3px] border-card bg-card shadow-xs ring-1 ring-border flex items-center justify-center overflow-hidden shrink-0">
+                      {logoPreviewUrl ? (
+                        <img
+                          src={logoPreviewUrl}
+                          alt=""
+                          width={48}
+                          height={48}
+                          className="w-full h-full object-contain"
+                        />
+                      ) : (
+                        <span className="text-xs font-black text-primary select-none">
+                          {(currentTeam?.orgName || currentTeam?.name || "TM")
+                            .slice(0, 2)
+                            .toUpperCase()}
+                        </span>
+                      )}
+                    </div>
 
                   <div className="flex-1 min-w-0 space-y-2">
                     <p className="text-[11px] font-bold text-muted-foreground leading-snug">
@@ -1044,6 +1060,7 @@ export default function LiffTeamSettingsPage() {
                     )}
                   </div>
                 </div>
+              </div>
               </div>
             </div>
 

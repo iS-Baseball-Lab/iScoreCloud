@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { invalidateLiffApiCache } from "@/lib/liff/api-cache";
+import { TEAM_COVER_PHOTO_MELT_STYLE } from "@/lib/liff/team-cover-melt";
 
 interface TeamCoverPhotoModalProps {
   isOpen: boolean;
@@ -504,55 +505,67 @@ export function TeamCoverPhotoModal({
         <div className="p-4 pb-[max(env(safe-area-inset-bottom),20px)] space-y-3.5 overflow-y-auto bg-card">
           {mode === "idle" ? (
             <div className="space-y-3.5">
-              {/* 境界オーバーラップ型 チームヘッダー完成プレビュー */}
+              {/* A-3 上帯ダークキャップ × 上部背景フォト染み込み 完成プレビュー */}
               <div className="rounded-2xl border border-border bg-card shadow-2xs overflow-hidden">
-                <div className="relative aspect-[12/5] w-full p-2.5 flex items-start justify-between overflow-hidden bg-[#0f172a] border-b-[3px] border-primary">
+                <div className="px-3 py-1.5 bg-[#0f172a] border-b-[3px] border-primary flex items-center justify-between">
+                  <span className="px-2 py-0.5 rounded bg-primary text-primary-foreground text-[9.5px] font-black tracking-wider shadow-2xs">
+                    {new Date().getFullYear()}年度
+                  </span>
+                  <span className="text-[9.5px] font-bold text-slate-300">
+                    ヘッダー表示イメージ
+                  </span>
+                </div>
+
+                <div className="relative bg-card overflow-hidden">
                   {currentCoverUrl ? (
-                    <img
-                      src={currentCoverUrl}
-                      alt="チームヘッダー背景"
-                      className="pointer-events-none select-none absolute inset-0 w-full h-full object-cover"
-                    />
+                    <div
+                      aria-hidden="true"
+                      className="absolute inset-x-0 top-0 w-full aspect-[12/5] pointer-events-none select-none overflow-hidden"
+                    >
+                      <img
+                        src={currentCoverUrl}
+                        alt="チームヘッダー背景"
+                        style={TEAM_COVER_PHOTO_MELT_STYLE}
+                        className="w-full h-full object-cover object-center"
+                      />
+                    </div>
                   ) : (
-                    <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-                      <span className="px-2.5 py-1 rounded-full bg-slate-800 border border-slate-700 text-[10.5px] font-black text-slate-300">
+                    <div className="px-3 pt-4 pb-1 flex items-center justify-center">
+                      <span className="px-2.5 py-1 rounded-full bg-muted border border-border text-[10.5px] font-black text-muted-foreground">
                         集合写真・円陣・グラウンド写真を設定できます
                       </span>
                     </div>
                   )}
 
-                  <span className="relative z-10 px-2 py-0.5 rounded bg-primary text-primary-foreground text-[9.5px] font-black tracking-wider shadow-2xs">
-                    {new Date().getFullYear()}年度
-                  </span>
-                </div>
-
-                <div className="px-3.5 pb-3 pt-1.5 bg-card">
-                  <div className="relative z-20 flex items-end justify-between gap-2 -mt-8 mb-1">
-                    <div className="w-14 h-14 rounded-full border-[3px] border-card bg-card shadow-sm ring-1 ring-border overflow-hidden flex items-center justify-center shrink-0">
-                      {logoImageUrl ? (
-                        <img
-                          src={logoImageUrl}
-                          alt={teamName}
-                          className="w-full h-full object-contain p-1"
-                        />
-                      ) : (
-                        <span className="w-full h-full bg-[#0f172a] text-white text-xs font-black flex items-center justify-center">
-                          {teamInitial}
-                        </span>
-                      )}
+                  <div
+                    className={`relative z-10 px-3.5 pb-3 space-y-1.5 ${
+                      currentCoverUrl ? "pt-[28%]" : "pt-2.5"
+                    }`}
+                  >
+                    <div className="flex items-end justify-between gap-2">
+                      <div className="w-14 h-14 rounded-full border-[3px] border-card bg-card shadow-sm ring-1 ring-border overflow-hidden flex items-center justify-center shrink-0">
+                        {logoImageUrl ? (
+                          <img
+                            src={logoImageUrl}
+                            alt={teamName}
+                            className="w-full h-full object-contain"
+                          />
+                        ) : (
+                          <span className="w-full h-full bg-[#0f172a] text-white text-xs font-black flex items-center justify-center">
+                            {teamInitial}
+                          </span>
+                        )}
+                      </div>
                     </div>
-                    <span className="text-[10px] font-bold text-muted-foreground">
-                      選手名鑑ヘッダー表示イメージ
-                    </span>
+                    <p className="text-sm font-black text-foreground truncate">
+                      {teamName || "チーム名"}
+                    </p>
                   </div>
-                  <p className="text-sm font-black text-foreground truncate">
-                    {teamName || "チーム名"}
-                  </p>
                 </div>
               </div>
 
               <p className="text-[11px] font-bold text-muted-foreground leading-relaxed">
-                チーム集合写真・ベンチ円陣・ホームグラウンドなどの横向き写真がおすすめです。チーム名や人数表示は下の白枠に配置されるため写真が隠れません。
+                チーム集合写真・ベンチ円陣・ホームグラウンドなどの横向き写真がおすすめです。下端が白背景へ自然に溶け込み、チーム名と美しく一体化します。
               </p>
 
               <div className="space-y-2">
@@ -602,17 +615,18 @@ export function TeamCoverPhotoModal({
                     onPointerMove={handlePointerMove}
                     onPointerUp={handlePointerUp}
                     onPointerCancel={handlePointerUp}
-                    className="relative w-full aspect-[12/5] rounded-2xl overflow-hidden border-2 border-primary bg-slate-950 shadow-xs touch-none cursor-grab active:cursor-grabbing select-none"
+                    className="relative w-full aspect-[12/5] rounded-2xl overflow-hidden border-2 border-primary bg-card shadow-xs touch-none cursor-grab active:cursor-grabbing select-none"
                   >
                     <canvas
                       ref={previewCanvasRef}
                       width={PREVIEW_W}
                       height={PREVIEW_H}
+                      style={TEAM_COVER_PHOTO_MELT_STYLE}
                       className="w-full h-full block pointer-events-none"
                     />
                     {/* 左下チームロゴ重なり位置ガイド */}
-                    <div className="pointer-events-none absolute left-3 -bottom-6 w-14 h-14 rounded-full border-2 border-dashed border-white/85 bg-slate-950/45 flex items-start justify-center pt-1.5">
-                      <span className="text-[8.5px] font-black text-white/90">
+                    <div className="pointer-events-none absolute left-3 -bottom-2 w-14 h-14 rounded-full border-2 border-dashed border-slate-700/80 bg-card/80 flex items-start justify-center pt-1.5">
+                      <span className="text-[8.5px] font-black text-foreground">
                         ロゴ位置
                       </span>
                     </div>
