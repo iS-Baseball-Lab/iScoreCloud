@@ -50,6 +50,7 @@ import {
   saveDemoPlayerProfileOverride,
   type PlayerProfileDetails,
 } from "@/lib/liff/player-profile-schema";
+import { PLAYER_ACTION_PHOTO_MELT_STYLE } from "@/lib/liff/team-cover-melt";
 
 const PlayerPhotoCaptureModal = dynamic(
   () => import("@/components/liff/PlayerPhotoCaptureModal").then((m) => m.PlayerPhotoCaptureModal),
@@ -71,6 +72,7 @@ interface PositionLabelMeta {
   shortLabel: string;
   fullLabel: string;
   code: string;
+  capBorderClass: string;
   pillClass: string;
   barClass: string;
   ringClass: string;
@@ -113,6 +115,7 @@ const POSITION_SHORT_LABELS: Record<
 };
 
 function getGroupStyle(group: "P" | "C" | "IF" | "OF" | "DH"): {
+  capBorderClass: string;
   pillClass: string;
   barClass: string;
   ringClass: string;
@@ -121,6 +124,7 @@ function getGroupStyle(group: "P" | "C" | "IF" | "OF" | "DH"): {
   switch (group) {
     case "P":
       return {
+        capBorderClass: "border-rose-500",
         pillClass:
           "bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/30",
         barClass: "bg-rose-500",
@@ -129,6 +133,7 @@ function getGroupStyle(group: "P" | "C" | "IF" | "OF" | "DH"): {
       };
     case "C":
       return {
+        capBorderClass: "border-sky-500",
         pillClass:
           "bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-500/30",
         barClass: "bg-sky-500",
@@ -137,6 +142,7 @@ function getGroupStyle(group: "P" | "C" | "IF" | "OF" | "DH"): {
       };
     case "IF":
       return {
+        capBorderClass: "border-amber-500",
         pillClass:
           "bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30",
         barClass: "bg-amber-500",
@@ -145,6 +151,7 @@ function getGroupStyle(group: "P" | "C" | "IF" | "OF" | "DH"): {
       };
     case "OF":
       return {
+        capBorderClass: "border-emerald-500",
         pillClass:
           "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30",
         barClass: "bg-emerald-500",
@@ -153,6 +160,7 @@ function getGroupStyle(group: "P" | "C" | "IF" | "OF" | "DH"): {
       };
     case "DH":
       return {
+        capBorderClass: "border-purple-500",
         pillClass:
           "bg-purple-500/15 text-purple-700 dark:text-purple-300 border border-purple-500/30",
         barClass: "bg-purple-500",
@@ -168,6 +176,7 @@ function getPosMeta(raw: string | null | undefined): PositionLabelMeta {
       shortLabel: "未設定",
       fullLabel: "ポジション未設定",
       code: "-",
+      capBorderClass: "border-slate-500",
       pillClass: "bg-muted text-muted-foreground border border-border",
       barClass: "bg-muted-foreground/40",
       ringClass: "ring-border",
@@ -206,6 +215,7 @@ function getPosMeta(raw: string | null | undefined): PositionLabelMeta {
     shortLabel: clean,
     fullLabel: clean,
     code: key,
+    capBorderClass: "border-slate-500",
     pillClass: "bg-muted text-muted-foreground border border-border",
     barClass: "bg-muted-foreground/40",
     ringClass: "ring-border",
@@ -1346,45 +1356,22 @@ function PlayerGrowthContent() {
 
               return (
                 <section className="relative overflow-hidden rounded-2xl border border-border bg-card text-foreground shadow-xs">
-                  {/* 上部ワイドステージ（選手詳細モーダルと統一：プレー写真を邪魔しないよう上角ピルのみ配置） */}
+                  {/* A-3 上帯ダークキャップ（選手名鑑モーダルと統一：前後選手切替ピル ＋ 選手検索セレクター） */}
                   <div
                     className={cn(
-                      "relative h-40 sm:h-48 w-full p-3.5 bg-[#0f172a] text-slate-50 border-b-[3px] overflow-hidden",
+                      "px-3.5 py-2 bg-[#0f172a] text-slate-50 border-b-[3px] flex items-center justify-between gap-2",
                       condStatus === "on_leave"
                         ? "border-slate-400"
                         : condStatus === "rehab"
                         ? "border-rose-500"
                         : condStatus === "restricted"
                         ? "border-amber-500"
-                        : "border-primary"
+                        : mainMeta.capBorderClass
                     )}
                   >
-                    <img
-                      src={effectiveActionBgUrl}
-                      alt=""
-                      decoding="async"
-                      className={cn(
-                        "pointer-events-none select-none absolute inset-0 w-full h-full object-cover object-center",
-                        isOnLeave && "grayscale-[45%] opacity-75"
-                      )}
-                    />
-                    <div
-                      aria-hidden="true"
-                      className="pointer-events-none absolute inset-0 bg-slate-950/20"
-                    />
-                    {!hasCustomActionBg && numStr !== "--" && (
-                      <span
-                        aria-hidden="true"
-                        className="pointer-events-none select-none absolute right-2.5 -bottom-4 text-[104px] font-black tracking-tighter leading-none text-white/[0.22] tabular-nums"
-                      >
-                        {numStr}
-                      </span>
-                    )}
-
-                    {/* 最上段のみ：左に前後切替ピル、右に選手検索セレクターピル */}
-                    {roster.length > 1 && (
-                      <div className="relative z-10 flex items-center justify-between gap-2">
-                        <div className="inline-flex items-center rounded-full bg-[#0f172a] border border-slate-700 p-0.5 shadow-2xs">
+                    {roster.length > 1 ? (
+                      <>
+                        <div className="inline-flex items-center rounded-full bg-slate-800 border border-slate-700 p-0.5 shadow-2xs">
                           <button
                             type="button"
                             disabled={!prevRosterPlayer}
@@ -1392,7 +1379,7 @@ function PlayerGrowthContent() {
                               prevRosterPlayer &&
                               handleSwitchPlayer(prevRosterPlayer.id)
                             }
-                            className="w-7 h-7 rounded-full flex items-center justify-center text-slate-100 disabled:opacity-30 hover:bg-slate-800 active:scale-90 transition-all cursor-pointer"
+                            className="w-7 h-7 rounded-full flex items-center justify-center text-slate-100 disabled:opacity-30 hover:bg-slate-700 active:scale-90 transition-all cursor-pointer"
                             aria-label="前の選手へ切替"
                           >
                             <ChevronLeft className="w-4 h-4" />
@@ -1408,7 +1395,7 @@ function PlayerGrowthContent() {
                               nextRosterPlayer &&
                               handleSwitchPlayer(nextRosterPlayer.id)
                             }
-                            className="w-7 h-7 rounded-full flex items-center justify-center text-slate-100 disabled:opacity-30 hover:bg-slate-800 active:scale-90 transition-all cursor-pointer"
+                            className="w-7 h-7 rounded-full flex items-center justify-center text-slate-100 disabled:opacity-30 hover:bg-slate-700 active:scale-90 transition-all cursor-pointer"
                             aria-label="次の選手へ切替"
                           >
                             <ChevronRight className="w-4 h-4" />
@@ -1447,250 +1434,282 @@ function PlayerGrowthContent() {
                           triggerPrefix={
                             <Users className="w-3.5 h-3.5 text-slate-300" />
                           }
-                          className="rounded-full bg-[#0f172a] hover:bg-slate-800 border-slate-700 px-3 h-[34px] shadow-2xs shrink-0"
+                          className="rounded-full bg-slate-800 hover:bg-slate-700 border-slate-700 px-3 h-[32px] shadow-2xs shrink-0"
                         />
+                      </>
+                    ) : (
+                      <div className="flex items-center gap-2">
+                        <span className="px-2 py-0.5 rounded bg-primary text-primary-foreground text-[10px] font-black tabular-nums">
+                          #{numStr}
+                        </span>
+                        <span className="text-[10.5px] font-black text-slate-300">
+                          個人成長レポート
+                        </span>
                       </div>
                     )}
                   </div>
 
-                  {/* 下部純白アイデンティティ帯（丸枠正面写真 境界オーバーラップ・大型化 ＋ 操作ボタン ＋ 選手名・属性） */}
-                  <div className="px-4 pb-3.5 pt-1.5 bg-card space-y-2.5">
-                    <div className="relative z-20 flex items-end justify-between gap-2 -mt-12 sm:-mt-14">
-                      {canEditThisPlayer ? (
-                        <button
-                          type="button"
-                          onClick={() => setPhotoModalKind("portrait")}
-                          className="relative group/avatar shrink-0 cursor-pointer active:scale-95 transition-transform focus:outline-hidden"
-                          title="正面写真を撮影・変更"
-                        >
-                          <Avatar
-                            className={cn(
-                              "h-24 w-24 sm:h-28 sm:w-28 border-4 border-card bg-card shadow-sm ring-2",
-                              isOnLeave
-                                ? "ring-slate-400/40 grayscale-[35%]"
-                                : mainMeta.ringClass
-                            )}
-                          >
-                            {player.profileImageUrl && (
-                              <AvatarImage
-                                src={player.profileImageUrl}
-                                alt={player.name}
-                                className="object-cover"
-                              />
-                            )}
-                            <AvatarFallback
-                              className={cn(
-                                "font-black text-3xl",
-                                isOnLeave
-                                  ? "bg-slate-500 text-white"
-                                  : "bg-primary text-primary-foreground"
-                              )}
-                            >
-                              {initial}
-                            </AvatarFallback>
-                          </Avatar>
-                          <span className="absolute -bottom-0.5 -right-0.5 w-8 h-8 rounded-full bg-primary text-primary-foreground border-2 border-card flex items-center justify-center shadow-xs group-hover/avatar:scale-110 transition-transform">
-                            <Camera className="w-4 h-4" />
-                          </span>
-                        </button>
-                      ) : (
-                        <div className="relative shrink-0">
-                          <Avatar
-                            className={cn(
-                              "h-24 w-24 sm:h-28 sm:w-28 border-4 border-card bg-card shadow-sm ring-2",
-                              isOnLeave
-                                ? "ring-slate-400/40 grayscale-[35%]"
-                                : mainMeta.ringClass
-                            )}
-                          >
-                            {player.profileImageUrl && (
-                              <AvatarImage
-                                src={player.profileImageUrl}
-                                alt={player.name}
-                                className="object-cover"
-                              />
-                            )}
-                            <AvatarFallback
-                              className={cn(
-                                "font-black text-3xl",
-                                isOnLeave
-                                  ? "bg-slate-500 text-white"
-                                  : "bg-primary text-primary-foreground"
-                              )}
-                            >
-                              {initial}
-                            </AvatarFallback>
-                          </Avatar>
-                        </div>
+                  {/* 純白ボディ：上部背景フォト染み込み ＋ 丸枠正面写真 ＋ 操作ボタン ＋ 選手名・属性 */}
+                  <div className="relative bg-card overflow-hidden">
+                    <div
+                      aria-hidden="true"
+                      style={PLAYER_ACTION_PHOTO_MELT_STYLE}
+                      className="absolute inset-x-0 top-0 h-40 sm:h-48 pointer-events-none select-none overflow-hidden"
+                    >
+                      <img
+                        src={effectiveActionBgUrl}
+                        alt=""
+                        decoding="async"
+                        className={cn(
+                          "w-full h-full object-cover object-center",
+                          isOnLeave && "grayscale-[45%] opacity-75"
+                        )}
+                      />
+                      {!hasCustomActionBg && numStr !== "--" && (
+                        <span className="absolute right-3 top-2.5 text-[88px] font-black tracking-tighter leading-none text-white/[0.26] tabular-nums">
+                          {numStr}
+                        </span>
                       )}
+                    </div>
 
-                      {canEditThisPlayer ? (
-                        <div className="flex items-center gap-1 flex-wrap justify-end pb-0.5">
+                    <div className="relative z-10 px-4 pb-3.5 pt-[76px] sm:pt-[96px] space-y-2.5">
+                      <div className="flex items-end justify-between gap-2">
+                        {canEditThisPlayer ? (
                           <button
                             type="button"
                             onClick={() => setPhotoModalKind("portrait")}
-                            className="px-2 py-1 rounded-xl bg-muted hover:bg-muted/80 border border-border text-[10.5px] font-black text-foreground flex items-center gap-1 shrink-0 active:scale-95 transition-all cursor-pointer"
+                            className="relative group/avatar shrink-0 cursor-pointer active:scale-95 transition-transform focus:outline-hidden"
+                            title="正面写真を撮影・変更"
                           >
-                            <Camera className="w-3 h-3 text-teal-600 dark:text-teal-400" />
-                            <span>正面</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setPhotoModalKind("action")}
-                            className="px-2 py-1 rounded-xl bg-muted hover:bg-muted/80 border border-border text-[10.5px] font-black text-foreground flex items-center gap-1 shrink-0 active:scale-95 transition-all cursor-pointer"
-                          >
-                            <Sparkles className="w-3 h-3 text-amber-500" />
-                            <span>
-                              {details.actionImageUrl ? "背景変更" : "背景写真"}
+                            <Avatar
+                              className={cn(
+                                "h-24 w-24 sm:h-28 sm:w-28 border-4 border-card bg-card shadow-sm ring-2",
+                                isOnLeave
+                                  ? "ring-slate-400/40 grayscale-[35%]"
+                                  : mainMeta.ringClass
+                              )}
+                            >
+                              {player.profileImageUrl && (
+                                <AvatarImage
+                                  src={player.profileImageUrl}
+                                  alt={player.name}
+                                  className="object-cover"
+                                />
+                              )}
+                              <AvatarFallback
+                                className={cn(
+                                  "font-black text-3xl",
+                                  isOnLeave
+                                    ? "bg-slate-500 text-white"
+                                    : "bg-primary text-primary-foreground"
+                                )}
+                              >
+                                {initial}
+                              </AvatarFallback>
+                            </Avatar>
+                            <span className="absolute -bottom-0.5 -right-0.5 w-8 h-8 rounded-full bg-primary text-primary-foreground border-2 border-card flex items-center justify-center shadow-xs group-hover/avatar:scale-110 transition-transform">
+                              <Camera className="w-4 h-4" />
                             </span>
                           </button>
-                          <Link
-                            href={`/liff/players?playerId=${encodeURIComponent(
-                              player.id
-                            )}&edit=1`}
-                            className="px-2.5 py-1 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground text-[10.5px] font-black flex items-center gap-1 shrink-0 active:scale-95 transition-all shadow-2xs"
-                          >
-                            <Edit3 className="w-3 h-3" />
-                            <span>名鑑編集</span>
-                          </Link>
-                        </div>
-                      ) : (
-                        <span
-                          className={cn(
-                            "text-[10.5px] font-black tracking-wider uppercase pb-1",
-                            mainMeta.codeTextClass
-                          )}
-                        >
-                          {mainMeta.fullLabel}
-                        </span>
-                      )}
-                    </div>
+                        ) : (
+                          <div className="relative shrink-0">
+                            <Avatar
+                              className={cn(
+                                "h-24 w-24 sm:h-28 sm:w-28 border-4 border-card bg-card shadow-sm ring-2",
+                                isOnLeave
+                                  ? "ring-slate-400/40 grayscale-[35%]"
+                                  : mainMeta.ringClass
+                              )}
+                            >
+                              {player.profileImageUrl && (
+                                <AvatarImage
+                                  src={player.profileImageUrl}
+                                  alt={player.name}
+                                  className="object-cover"
+                                />
+                              )}
+                              <AvatarFallback
+                                className={cn(
+                                  "font-black text-3xl",
+                                  isOnLeave
+                                    ? "bg-slate-500 text-white"
+                                    : "bg-primary text-primary-foreground"
+                                )}
+                              >
+                                {initial}
+                              </AvatarFallback>
+                            </Avatar>
+                          </div>
+                        )}
 
-                    {/* 純白カード上の整理された属性バッジ＆氏名（選手詳細モーダルと完全共通） */}
-                    <div className="space-y-1">
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <span className="px-2 py-0.5 rounded bg-primary text-primary-foreground text-xs font-black tabular-nums shadow-2xs">
-                          #{numStr}
-                        </span>
-                        <span
-                          className={cn(
-                            "px-2 py-0.5 rounded-md text-[11px] font-black",
-                            mainMeta.pillClass
-                          )}
-                        >
-                          {mainMeta.shortLabel}
-                        </span>
-                        {details.gradeOrAge && (
-                          <span className="px-2 py-0.5 rounded-md bg-muted border border-border text-foreground text-[10.5px] font-black">
-                            {details.gradeOrAge}
-                          </span>
-                        )}
-                        {player.isCaptain && (
-                          <span className="px-2 py-0.5 rounded bg-amber-400 text-slate-950 text-[10px] font-black flex items-center gap-1 shadow-2xs">
-                            <Crown className="w-3 h-3 fill-current" />
-                            <span>CAPTAIN</span>
-                          </span>
-                        )}
-                        {condStatus !== "active" && (
+                        {canEditThisPlayer ? (
+                          <div className="flex items-center gap-1 flex-wrap justify-end pb-0.5">
+                            <button
+                              type="button"
+                              onClick={() => setPhotoModalKind("portrait")}
+                              className="px-2 py-1 rounded-xl bg-card hover:bg-muted border border-border text-[10.5px] font-black text-foreground flex items-center gap-1 shrink-0 shadow-2xs active:scale-95 transition-all cursor-pointer"
+                            >
+                              <Camera className="w-3 h-3 text-teal-600 dark:text-teal-400" />
+                              <span>正面</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setPhotoModalKind("action")}
+                              className="px-2 py-1 rounded-xl bg-card hover:bg-muted border border-border text-[10.5px] font-black text-foreground flex items-center gap-1 shrink-0 shadow-2xs active:scale-95 transition-all cursor-pointer"
+                            >
+                              <Sparkles className="w-3 h-3 text-amber-500" />
+                              <span>
+                                {details.actionImageUrl ? "背景変更" : "背景写真"}
+                              </span>
+                            </button>
+                            <Link
+                              href={`/liff/players?playerId=${encodeURIComponent(
+                                player.id
+                              )}&edit=1`}
+                              className="px-2.5 py-1 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground text-[10.5px] font-black flex items-center gap-1 shrink-0 active:scale-95 transition-all shadow-2xs"
+                            >
+                              <Edit3 className="w-3 h-3" />
+                              <span>名鑑編集</span>
+                            </Link>
+                          </div>
+                        ) : (
                           <span
                             className={cn(
-                              "px-2 py-0.5 rounded text-[10.5px] font-black shadow-2xs",
-                              condMeta.solidBadgeClass
+                              "text-[10.5px] font-black tracking-wider uppercase pb-1",
+                              mainMeta.codeTextClass
                             )}
                           >
-                            {condMeta.badgeText}
-                          </span>
-                        )}
-                        {condStatus !== "active" && player.activeConditionPeriod && (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-muted border border-border text-[10px] font-black text-foreground tabular-nums">
-                            <Calendar className="w-3 h-3 text-primary shrink-0" />
-                            <span>
-                              {formatConditionPeriodRange(
-                                player.activeConditionPeriod.startDate,
-                                player.activeConditionPeriod.endDate
-                              )}
-                            </span>
-                          </span>
-                        )}
-                        {isDemoFlag && (
-                          <span className="px-2 py-0.5 rounded bg-muted border border-border text-muted-foreground text-[10px] font-black">
-                            DEMO
+                            {mainMeta.fullLabel}
                           </span>
                         )}
                       </div>
 
-                      <div className="min-w-0">
-                        <h2 className="text-xl font-black tracking-tight text-foreground leading-snug truncate">
-                          {player.name}
-                        </h2>
-                        {(player.nameKana || player.nickname) && (
-                          <div className="flex items-center gap-2 flex-wrap mt-0.5">
-                            {player.nameKana && (
-                              <p className="text-[10.5px] font-bold text-muted-foreground tracking-wider">
-                                {player.nameKana}
-                              </p>
+                      {/* 純白カード上の整理された属性バッジ＆氏名（選手詳細モーダルと完全共通） */}
+                      <div className="space-y-1">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="px-2 py-0.5 rounded bg-primary text-primary-foreground text-xs font-black tabular-nums shadow-2xs">
+                            #{numStr}
+                          </span>
+                          <span
+                            className={cn(
+                              "px-2 py-0.5 rounded-md text-[11px] font-black",
+                              mainMeta.pillClass
                             )}
-                            {player.nickname && (
-                              <span className="px-2 py-0.5 rounded-md bg-amber-500/12 border border-amber-500/30 text-[10.5px] font-black text-amber-700 dark:text-amber-300 flex items-center gap-1">
-                                <Volume2 className="w-3 h-3" />
-                                <span>コール: {player.nickname}</span>
+                          >
+                            {mainMeta.shortLabel}
+                          </span>
+                          {details.gradeOrAge && (
+                            <span className="px-2 py-0.5 rounded-md bg-muted border border-border text-foreground text-[10.5px] font-black">
+                              {details.gradeOrAge}
+                            </span>
+                          )}
+                          {player.isCaptain && (
+                            <span className="px-2 py-0.5 rounded bg-amber-400 text-slate-950 text-[10px] font-black flex items-center gap-1 shadow-2xs">
+                              <Crown className="w-3 h-3 fill-current" />
+                              <span>CAPTAIN</span>
+                            </span>
+                          )}
+                          {condStatus !== "active" && (
+                            <span
+                              className={cn(
+                                "px-2 py-0.5 rounded text-[10.5px] font-black shadow-2xs",
+                                condMeta.solidBadgeClass
+                              )}
+                            >
+                              {condMeta.badgeText}
+                            </span>
+                          )}
+                          {condStatus !== "active" && player.activeConditionPeriod && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-muted border border-border text-[10px] font-black text-foreground tabular-nums">
+                              <Calendar className="w-3 h-3 text-primary shrink-0" />
+                              <span>
+                                {formatConditionPeriodRange(
+                                  player.activeConditionPeriod.startDate,
+                                  player.activeConditionPeriod.endDate
+                                )}
+                              </span>
+                            </span>
+                          )}
+                          {isDemoFlag && (
+                            <span className="px-2 py-0.5 rounded bg-muted border border-border text-muted-foreground text-[10px] font-black">
+                              DEMO
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="min-w-0">
+                          <h2 className="text-xl font-black tracking-tight text-foreground leading-snug truncate">
+                            {player.name}
+                          </h2>
+                          {(player.nameKana || player.nickname) && (
+                            <div className="flex items-center gap-2 flex-wrap mt-0.5">
+                              {player.nameKana && (
+                                <p className="text-[10.5px] font-bold text-muted-foreground tracking-wider">
+                                  {player.nameKana}
+                                </p>
+                              )}
+                              {player.nickname && (
+                                <span className="px-2 py-0.5 rounded-md bg-amber-500/12 border border-amber-500/30 text-[10.5px] font-black text-amber-700 dark:text-amber-300 flex items-center gap-1">
+                                  <Volume2 className="w-3 h-3" />
+                                  <span>コール: {player.nickname}</span>
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* 投打・体格・実戦守備集計・サブ守備位置フッター */}
+                      <div className="pt-2 border-t border-border space-y-2">
+                        <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-muted-foreground flex-wrap">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span>
+                              {formatThrowsBats(player.throws, player.bats)}
+                            </span>
+                            {player.height && (
+                              <span className="tabular-nums">
+                                {player.height}cm
+                                {player.weight ? ` / ${player.weight}kg` : ""}
                               </span>
                             )}
                           </div>
-                        )}
-                      </div>
-                    </div>
-
-                    {/* 投打・体格・実戦守備集計・サブ守備位置フッター */}
-                    <div className="pt-2 border-t border-border space-y-2">
-                      <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-muted-foreground flex-wrap">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span>
-                            {formatThrowsBats(player.throws, player.bats)}
-                          </span>
-                          {player.height && (
-                            <span className="tabular-nums">
-                              {player.height}cm
-                              {player.weight ? ` / ${player.weight}kg` : ""}
+                          {player.positionSource === "match_data" && (
+                            <span className="text-[10px] font-bold text-primary tabular-nums">
+                              実戦 {player.totalPositionGames}試合集計
                             </span>
                           )}
                         </div>
-                        {player.positionSource === "match_data" && (
-                          <span className="text-[10px] font-bold text-primary tabular-nums">
-                            実戦 {player.totalPositionGames}試合集計
-                          </span>
+
+                        {subLabels.length > 0 && (
+                          <div className="flex items-center gap-1.5 flex-wrap text-[11px]">
+                            <span className="font-bold text-muted-foreground shrink-0">
+                              サブ守備位置:
+                            </span>
+                            {subLabels.map((lbl, idx) => (
+                              <span
+                                key={`${lbl}-${idx}`}
+                                className="px-2 py-0.5 rounded-md bg-muted/50 border border-border text-foreground font-black text-[10.5px]"
+                              >
+                                {lbl}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+
+                        {player.canManagePlayers && player.conditionNote && (
+                          <div className="p-2.5 rounded-xl bg-muted/45 border border-border flex items-start gap-1.5 text-xs">
+                            <Lock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                            <div className="min-w-0">
+                              <span className="text-[10px] font-black text-muted-foreground block">
+                                指導者・管理者限定メモ（一般保護者には非公開）
+                              </span>
+                              <span className="font-black text-foreground leading-snug">
+                                {player.conditionNote}
+                              </span>
+                            </div>
+                          </div>
                         )}
                       </div>
-
-                      {subLabels.length > 0 && (
-                        <div className="flex items-center gap-1.5 flex-wrap text-[11px]">
-                          <span className="font-bold text-muted-foreground shrink-0">
-                            サブ守備位置:
-                          </span>
-                          {subLabels.map((lbl, idx) => (
-                            <span
-                              key={`${lbl}-${idx}`}
-                              className="px-2 py-0.5 rounded-md bg-muted/50 border border-border text-foreground font-black text-[10.5px]"
-                            >
-                              {lbl}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-
-                      {player.canManagePlayers && player.conditionNote && (
-                        <div className="p-2.5 rounded-xl bg-muted/45 border border-border flex items-start gap-1.5 text-xs">
-                          <Lock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-                          <div className="min-w-0">
-                            <span className="text-[10px] font-black text-muted-foreground block">
-                              指導者・管理者限定メモ（一般保護者には非公開）
-                            </span>
-                            <span className="font-black text-foreground leading-snug">
-                              {player.conditionNote}
-                            </span>
-                          </div>
-                        </div>
-                      )}
                     </div>
                   </div>
                 </section>

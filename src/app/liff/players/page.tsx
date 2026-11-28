@@ -53,7 +53,10 @@ import {
   useLiff,
 } from "@/components/liff/LiffProvider";
 import { peekLiffApiCache, invalidateLiffApiCache } from "@/lib/liff/api-cache";
-import { TEAM_COVER_PHOTO_MELT_STYLE } from "@/lib/liff/team-cover-melt";
+import {
+  PLAYER_ACTION_PHOTO_MELT_STYLE,
+  TEAM_COVER_PHOTO_MELT_STYLE,
+} from "@/lib/liff/team-cover-melt";
 import { EmptyState } from "@/components/layout/EmptyState";
 import { LiffDataLoadErrorCard } from "@/components/liff/LiffDataLoadErrorCard";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
@@ -313,6 +316,8 @@ function resolvePositionMeta(rawPos: string | null | undefined): PositionMeta {
 }
 
 interface CategoryStyleDef {
+  capBorder: string;
+  capPill: string;
   stageBg: string;
   stagePill: string;
   pillSolid: string;
@@ -325,6 +330,8 @@ interface CategoryStyleDef {
 
 const CATEGORY_STYLES: Record<RosterCategory, CategoryStyleDef> = {
   投手: {
+    capBorder: "border-rose-500",
+    capPill: "bg-slate-800 text-rose-300 border border-rose-500/50",
     stageBg: "bg-rose-500/[0.06] dark:bg-rose-500/[0.10] border-b border-border",
     stagePill:
       "bg-white text-rose-800 border border-rose-400 dark:bg-slate-900 dark:text-rose-300 dark:border-rose-500/50",
@@ -336,6 +343,8 @@ const CATEGORY_STYLES: Record<RosterCategory, CategoryStyleDef> = {
     ring: "ring-rose-500/25",
   },
   捕手: {
+    capBorder: "border-sky-500",
+    capPill: "bg-slate-800 text-sky-300 border border-sky-500/50",
     stageBg: "bg-sky-500/[0.06] dark:bg-sky-500/[0.10] border-b border-border",
     stagePill:
       "bg-white text-sky-800 border border-sky-400 dark:bg-slate-900 dark:text-sky-300 dark:border-sky-500/50",
@@ -347,6 +356,8 @@ const CATEGORY_STYLES: Record<RosterCategory, CategoryStyleDef> = {
     ring: "ring-sky-500/25",
   },
   内野手: {
+    capBorder: "border-amber-500",
+    capPill: "bg-slate-800 text-amber-300 border border-amber-500/50",
     stageBg: "bg-amber-500/[0.06] dark:bg-amber-500/[0.10] border-b border-border",
     stagePill:
       "bg-white text-amber-800 border border-amber-400 dark:bg-slate-900 dark:text-amber-300 dark:border-amber-500/50",
@@ -358,6 +369,8 @@ const CATEGORY_STYLES: Record<RosterCategory, CategoryStyleDef> = {
     ring: "ring-amber-500/25",
   },
   外野手: {
+    capBorder: "border-emerald-500",
+    capPill: "bg-slate-800 text-emerald-300 border border-emerald-500/50",
     stageBg: "bg-emerald-500/[0.06] dark:bg-emerald-500/[0.10] border-b border-border",
     stagePill:
       "bg-white text-emerald-800 border border-emerald-400 dark:bg-slate-900 dark:text-emerald-300 dark:border-emerald-500/50",
@@ -369,6 +382,8 @@ const CATEGORY_STYLES: Record<RosterCategory, CategoryStyleDef> = {
     ring: "ring-emerald-500/25",
   },
   DH: {
+    capBorder: "border-purple-500",
+    capPill: "bg-slate-800 text-purple-300 border border-purple-500/50",
     stageBg: "bg-purple-500/[0.06] dark:bg-purple-500/[0.10] border-b border-border",
     stagePill:
       "bg-white text-purple-800 border border-purple-400 dark:bg-slate-900 dark:text-purple-300 dark:border-purple-500/50",
@@ -380,6 +395,8 @@ const CATEGORY_STYLES: Record<RosterCategory, CategoryStyleDef> = {
     ring: "ring-purple-500/25",
   },
   未設定: {
+    capBorder: "border-slate-500",
+    capPill: "bg-slate-800 text-slate-300 border border-slate-600",
     stageBg: "bg-muted/50 border-b border-border",
     stagePill:
       "bg-white text-slate-700 border border-slate-300 dark:bg-slate-900 dark:text-slate-300 dark:border-slate-600",
@@ -2206,148 +2223,153 @@ function LiffPlayersDirectoryContent() {
                   key={player.id}
                   type="button"
                   onClick={() => setSelectedPlayerId(player.id)}
-                  className={`group relative rounded-2xl border shadow-xs overflow-hidden text-left flex flex-col transition-all active:scale-[0.98] focus:outline-hidden ${
+                  className={`group relative rounded-2xl border bg-card shadow-xs overflow-hidden text-left flex flex-col transition-all active:scale-[0.98] focus:outline-hidden ${
                     isOnLeave
-                      ? "border-slate-300 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-900/40 opacity-85 hover:opacity-100"
+                      ? "border-slate-300 dark:border-slate-700 opacity-85 hover:opacity-100"
                       : player.isSelf || player.isLinkedChild
-                      ? "border-primary/50 bg-card hover:border-primary"
-                      : "border-border bg-card hover:border-primary/50"
+                      ? "border-primary/50 hover:border-primary"
+                      : "border-border hover:border-primary/50"
                   }`}
                 >
-                  {/* カテゴリ単色ソリッドバー */}
+                  {/* A-3 上帯ダークキャップ（背番号・主将・本人/お子様 ＋ 守備位置バッジ） */}
                   <div
-                    className={`h-[3px] w-full ${
-                      condStatus !== "active" ? condMeta.topAccentBarClass : style.barSolid
+                    className={`w-full px-2.5 py-1.5 bg-[#0f172a] text-slate-50 border-b-[3px] flex items-center justify-between gap-1 ${
+                      condStatus === "on_leave"
+                        ? "border-slate-400"
+                        : condStatus === "rehab"
+                        ? "border-rose-500"
+                        : condStatus === "restricted"
+                        ? "border-amber-500"
+                        : style.capBorder
                     }`}
-                  />
-
-                  {/* 上部ビジュアルステージ（案B × ポジション連動デフォルト背景 ＆ 薄めソリッドスクリム） */}
-                  <div className="relative h-[136px] sm:h-36 w-full p-2.5 flex flex-col justify-between overflow-hidden border-b border-border bg-[#0f172a]">
-                    <img
-                      src={effectiveActionBgUrl}
-                      alt=""
-                      loading="lazy"
-                      decoding="async"
-                      className={`pointer-events-none select-none absolute inset-0 w-full h-full object-cover group-hover:scale-105 transition-transform duration-300 ${
-                        isOnLeave ? "grayscale-[45%] opacity-80" : ""
-                      }`}
-                    />
-                    {/* 薄めソリッドスクリム（グラデーション・ブラー完全不使用） */}
-                    <div
-                      aria-hidden="true"
-                      className="pointer-events-none absolute inset-0 bg-slate-950/20"
-                    />
-                    {!hasCustomActionBg && numStr !== "--" && (
+                  >
+                    <div className="flex items-center gap-1 min-w-0">
                       <span
-                        aria-hidden="true"
-                        className="pointer-events-none select-none absolute right-1.5 -bottom-2 text-[64px] font-black tracking-tighter leading-none text-white/[0.22] tabular-nums group-hover:scale-105 transition-transform duration-300"
+                        className={`px-1.5 py-0.5 rounded text-[10.5px] font-black tracking-tight tabular-nums leading-none shrink-0 ${
+                          isOnLeave
+                            ? "bg-slate-600 text-white"
+                            : "bg-primary text-primary-foreground"
+                        }`}
                       >
-                        {numStr}
+                        #{numStr}
                       </span>
-                    )}
-
-                    <div className="relative z-10 flex items-center justify-between gap-1">
-                      <div className="flex items-center gap-1">
-                        <span
-                          className={`px-2 py-0.5 rounded text-white text-xs font-black tracking-tight tabular-nums shadow-2xs ${
-                            isOnLeave ? "bg-slate-600" : "bg-[#0f172a]"
-                          }`}
-                        >
-                          #{numStr}
+                      {player.isCaptain && (
+                        <span className="px-1 py-0.5 rounded bg-amber-400 text-slate-950 text-[9.5px] font-black flex items-center gap-0.5 leading-none shrink-0">
+                          <Crown className="w-2.5 h-2.5 fill-current" />
+                          <span>C</span>
                         </span>
-                        {player.isCaptain && (
-                          <span className="px-1.5 py-0.5 rounded bg-amber-400 text-slate-950 text-[10px] font-black flex items-center gap-0.5 shadow-2xs">
-                            <Crown className="w-2.5 h-2.5 fill-current" />
-                            <span>C</span>
-                          </span>
-                        )}
-                        {player.isSelf ? (
-                          <span className="px-1.5 py-0.5 rounded bg-primary text-primary-foreground text-[9.5px] font-black shadow-2xs">
-                            本人
-                          </span>
-                        ) : player.isLinkedChild ? (
-                          <span className="px-1.5 py-0.5 rounded bg-teal-600 text-white text-[9.5px] font-black shadow-2xs">
-                            お子様
-                          </span>
-                        ) : null}
-                      </div>
-
-                      <span className={`px-2 py-0.5 rounded text-[10px] font-black shadow-2xs tabular-nums ${style.stagePill}`}>
-                        {posMeta.shortLabel}
-                        {mainGames > 0 ? ` (${mainGames})` : ""}
-                      </span>
-                    </div>
-
-                    <div className="relative z-10 flex items-end justify-end gap-1 flex-wrap pl-[88px] sm:pl-24">
-                      {condStatus !== "active" ? (
-                        <div className="flex items-center gap-1 flex-wrap justify-end">
-                          <span
-                            className={`px-2 py-0.5 rounded-md text-[10px] font-black shadow-2xs whitespace-nowrap ${condMeta.solidBadgeClass}`}
-                          >
-                            {condMeta.compactBadgeText}
-                          </span>
-                          {player.activeConditionPeriod && (
-                            <span className="px-1.5 py-0.5 rounded bg-[#0f172a] border border-slate-700 text-white text-[9px] font-black tabular-nums shadow-2xs whitespace-nowrap">
-                              {formatConditionPeriodRange(
-                                player.activeConditionPeriod.startDate,
-                                player.activeConditionPeriod.endDate,
-                                { compact: true }
-                              )}
-                            </span>
-                          )}
-                        </div>
-                      ) : player.upcomingConditionPeriod ? (
-                        <span className="px-1.5 py-0.5 rounded bg-[#0f172a] border border-slate-700 text-amber-300 text-[9px] font-black tabular-nums shadow-2xs whitespace-nowrap">
-                          予定 {PLAYER_CONDITION_META[player.upcomingConditionPeriod.status].mark}
-                          {formatConditionPeriodRange(
-                            player.upcomingConditionPeriod.startDate,
-                            player.upcomingConditionPeriod.endDate,
-                            { compact: true }
-                          )}
+                      )}
+                      {player.isSelf ? (
+                        <span className="px-1.5 py-0.5 rounded bg-white text-slate-950 text-[9px] font-black leading-none shrink-0">
+                          本人
                         </span>
-                      ) : pDetails?.gradeOrAge ? (
-                        <span className="px-1.5 py-0.5 rounded bg-card border border-border text-[9.5px] font-black text-foreground shadow-2xs">
-                          {pDetails.gradeOrAge}
+                      ) : player.isLinkedChild ? (
+                        <span className="px-1.5 py-0.5 rounded bg-teal-500 text-slate-950 text-[9px] font-black leading-none shrink-0">
+                          お子様
                         </span>
                       ) : null}
                     </div>
+
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[9.5px] font-black tabular-nums leading-none truncate max-w-[78px] shrink-0 ${style.capPill}`}
+                    >
+                      {posMeta.shortLabel}
+                      {mainGames > 0 ? `(${mainGames})` : ""}
+                    </span>
                   </div>
 
-                  {/* 下部ソリッド情報エリア（案B：丸枠正面写真 境界オーバーラップ・大型化） */}
-                  <div className="px-3 pb-3 pt-2 bg-card flex-1 flex flex-col justify-between space-y-2">
-                    <div className="min-w-0 space-y-1">
-                      <div className="relative z-20 flex items-end justify-between gap-1.5 -mt-12 sm:-mt-13 mb-0.5">
-                        <Avatar
-                          className={`h-[76px] w-[76px] sm:h-20 sm:w-20 border-[3.5px] border-card bg-card shadow-sm ring-2 shrink-0 ${
-                            isOnLeave ? "ring-slate-400/40 grayscale-[35%]" : style.ring
-                          }`}
-                        >
-                          {player.profileImageUrl && (
-                            <AvatarImage
-                              src={player.profileImageUrl}
-                              alt={player.name}
-                              className="object-cover"
-                            />
-                          )}
-                          <AvatarFallback
-                            className={`font-black text-xl ${
-                              isOnLeave
-                                ? "bg-slate-500 text-white"
-                                : "bg-primary text-primary-foreground"
+                  {/* 純白ボディ：上部背景フォト染み込み ＋ 丸枠正面写真 ＋ 選手情報 */}
+                  <div className="relative bg-card w-full flex-1 flex flex-col overflow-hidden">
+                    <div
+                      aria-hidden="true"
+                      style={PLAYER_ACTION_PHOTO_MELT_STYLE}
+                      className="absolute inset-x-0 top-0 h-[132px] sm:h-[152px] pointer-events-none select-none overflow-hidden"
+                    >
+                      <img
+                        src={effectiveActionBgUrl}
+                        alt=""
+                        loading="lazy"
+                        decoding="async"
+                        className={`w-full h-full object-cover object-center group-hover:scale-105 transition-transform duration-300 ${
+                          isOnLeave ? "grayscale-[45%] opacity-80" : ""
+                        }`}
+                      />
+                      {!hasCustomActionBg && numStr !== "--" && (
+                        <span className="absolute right-2 top-2 text-[58px] font-black tracking-tighter leading-none text-white/[0.26] tabular-nums group-hover:scale-105 transition-transform duration-300">
+                          {numStr}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="relative z-10 px-3 pb-3 pt-[72px] sm:pt-[86px] flex-1 flex flex-col justify-between space-y-2">
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex items-end justify-between gap-1.5 mb-0.5">
+                          <Avatar
+                            className={`h-[72px] w-[72px] sm:h-20 sm:w-20 border-[3.5px] border-card bg-card shadow-sm ring-2 shrink-0 ${
+                              isOnLeave ? "ring-slate-400/40 grayscale-[35%]" : style.ring
                             }`}
                           >
-                            {initial}
-                          </AvatarFallback>
-                        </Avatar>
+                            {player.profileImageUrl && (
+                              <AvatarImage
+                                src={player.profileImageUrl}
+                                alt={player.name}
+                                className="object-cover"
+                              />
+                            )}
+                            <AvatarFallback
+                              className={`font-black text-xl ${
+                                isOnLeave
+                                  ? "bg-slate-500 text-white"
+                                  : "bg-primary text-primary-foreground"
+                              }`}
+                            >
+                              {initial}
+                            </AvatarFallback>
+                          </Avatar>
 
-                        {condStatus === "active" && (
-                          <span
-                            className={`text-[10px] font-black tracking-widest uppercase pb-0.5 ${style.codeText}`}
-                          >
-                            {posMeta.code}
-                          </span>
-                        )}
-                      </div>
+                          <div className="flex flex-col items-end gap-1 min-w-0 pb-0.5">
+                            {condStatus !== "active" ? (
+                              <>
+                                <span
+                                  className={`px-1.5 py-0.5 rounded-md text-[9.5px] font-black shadow-2xs whitespace-nowrap ${condMeta.solidBadgeClass}`}
+                                >
+                                  {condMeta.compactBadgeText}
+                                </span>
+                                {player.activeConditionPeriod && (
+                                  <span className="px-1.5 py-0.5 rounded bg-muted border border-border text-foreground text-[9px] font-black tabular-nums whitespace-nowrap">
+                                    {formatConditionPeriodRange(
+                                      player.activeConditionPeriod.startDate,
+                                      player.activeConditionPeriod.endDate,
+                                      { compact: true }
+                                    )}
+                                  </span>
+                                )}
+                              </>
+                            ) : player.upcomingConditionPeriod ? (
+                              <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-amber-800 dark:text-amber-300 text-[9px] font-black tabular-nums whitespace-nowrap">
+                                予定 {PLAYER_CONDITION_META[player.upcomingConditionPeriod.status].mark}
+                                {formatConditionPeriodRange(
+                                  player.upcomingConditionPeriod.startDate,
+                                  player.upcomingConditionPeriod.endDate,
+                                  { compact: true }
+                                )}
+                              </span>
+                            ) : (
+                              <div className="flex items-center gap-1 flex-wrap justify-end">
+                                {pDetails?.gradeOrAge && (
+                                  <span className="px-1.5 py-0.5 rounded bg-muted border border-border text-[9.5px] font-black text-foreground">
+                                    {pDetails.gradeOrAge}
+                                  </span>
+                                )}
+                                <span
+                                  className={`text-[10px] font-black tracking-widest uppercase ${style.codeText}`}
+                                >
+                                  {posMeta.code}
+                                </span>
+                              </div>
+                            )}
+                          </div>
+                        </div>
 
                       <div>
                         <p className="text-[9.5px] font-bold text-muted-foreground tracking-wider truncate min-h-[14px]">
@@ -2489,6 +2511,7 @@ function LiffPlayersDirectoryContent() {
                           <ChevronRight className="w-3 h-3" />
                         </div>
                       )}
+                      </div>
                     </div>
                   </div>
                 </button>
@@ -2876,49 +2899,27 @@ function LiffPlayersDirectoryContent() {
             />
 
             <div className="relative z-10 w-full max-w-md rounded-2xl border border-border bg-card shadow-xl overflow-hidden max-h-[88dvh] flex flex-col animate-in zoom-in-95 duration-200">
-              {/* 選手詳細モーダル 固定ヘッダー（案B：境界オーバーラップ型 × 薄めソリッドスクリム） */}
+              {/* 選手詳細モーダル 固定ヘッダー（A-3 上帯ダークキャップ × 上部背景フォト染み込み） */}
               <div className="shrink-0 bg-card border-b border-border">
-                {/* 上部ワイドステージ（プレー写真を邪魔しないよう前後送りピルと閉じるボタンのみ配置） */}
+                {/* A-3 上帯ダークキャップ（前後選手切替ピル ＋ 閉じるボタン） */}
                 <div
-                  className={`relative h-40 sm:h-48 w-full p-3.5 bg-[#0f172a] text-slate-50 border-b-[3px] overflow-hidden ${
+                  className={`px-3.5 py-2 bg-[#0f172a] text-slate-50 border-b-[3px] flex items-center justify-between gap-2 ${
                     condStatus === "on_leave"
                       ? "border-slate-400"
                       : condStatus === "rehab"
                       ? "border-rose-500"
                       : condStatus === "restricted"
                       ? "border-amber-500"
-                      : "border-primary"
+                      : catStyle.capBorder
                   }`}
                 >
-                  <img
-                    src={effectiveModalActionBgUrl}
-                    alt=""
-                    decoding="async"
-                    className={`pointer-events-none select-none absolute inset-0 w-full h-full object-cover object-center ${
-                      isOnLeave ? "grayscale-[45%] opacity-75" : ""
-                    }`}
-                  />
-                  <div
-                    aria-hidden="true"
-                    className="pointer-events-none absolute inset-0 bg-slate-950/20"
-                  />
-                  {!hasCustomModalActionBg && numStr !== "--" && (
-                    <span
-                      aria-hidden="true"
-                      className="pointer-events-none select-none absolute right-2.5 -bottom-4 text-[104px] font-black tracking-tighter leading-none text-white/[0.22] tabular-nums"
-                    >
-                      {numStr}
-                    </span>
-                  )}
-
-                  {/* 最上段のみ：左に前後切替ピル、右に閉じるボタン */}
-                  <div className="relative z-10 flex items-center justify-between gap-2">
-                    <div className="inline-flex items-center rounded-full bg-[#0f172a] border border-slate-700 p-0.5 shadow-2xs">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <div className="inline-flex items-center rounded-full bg-slate-800 border border-slate-700 p-0.5 shadow-2xs">
                       <button
                         type="button"
                         disabled={!prevPlayer}
                         onClick={() => prevPlayer && setSelectedPlayerId(prevPlayer.id)}
-                        className="w-7 h-7 rounded-full flex items-center justify-center text-slate-100 disabled:opacity-30 hover:bg-slate-800 active:scale-90 transition-all cursor-pointer"
+                        className="w-7 h-7 rounded-full flex items-center justify-center text-slate-100 disabled:opacity-30 hover:bg-slate-700 active:scale-90 transition-all cursor-pointer"
                         aria-label="前の選手"
                       >
                         <ChevronLeft className="w-4 h-4" />
@@ -2930,57 +2931,119 @@ function LiffPlayersDirectoryContent() {
                         type="button"
                         disabled={!nextPlayer}
                         onClick={() => nextPlayer && setSelectedPlayerId(nextPlayer.id)}
-                        className="w-7 h-7 rounded-full flex items-center justify-center text-slate-100 disabled:opacity-30 hover:bg-slate-800 active:scale-90 transition-all cursor-pointer"
+                        className="w-7 h-7 rounded-full flex items-center justify-center text-slate-100 disabled:opacity-30 hover:bg-slate-700 active:scale-90 transition-all cursor-pointer"
                         aria-label="次の選手"
                       >
                         <ChevronRight className="w-4 h-4" />
                       </button>
                     </div>
-
-                    <button
-                      type="button"
-                      onClick={() => setSelectedPlayerId(null)}
-                      className="w-8 h-8 rounded-full bg-[#0f172a] border border-slate-700 hover:bg-slate-800 text-slate-300 hover:text-white flex items-center justify-center active:scale-90 transition-all shadow-2xs cursor-pointer"
-                      aria-label="閉じる"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
+                    <span className="text-[10.5px] font-black text-slate-300 truncate">
+                      選手名鑑カード
+                    </span>
                   </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setSelectedPlayerId(null)}
+                    className="w-8 h-8 rounded-full bg-slate-800 border border-slate-700 hover:bg-slate-700 text-slate-300 hover:text-white flex items-center justify-center active:scale-90 transition-all shadow-2xs cursor-pointer shrink-0"
+                    aria-label="閉じる"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
                 </div>
 
-                {/* 下部純白アイデンティティ帯（丸枠正面写真 境界オーバーラップ・大型化 ＋ 操作ボタン ＋ 選手名・属性） */}
-                <div className="px-4 pb-3 pt-1.5 bg-card space-y-2">
-                  <div className="relative z-20 flex items-end justify-between gap-2 -mt-12 sm:-mt-14">
-                    {canEditThisPlayer ? (
-                      <div className="relative group/avatar shrink-0">
+                {/* 純白ボディ：上部背景フォト染み込み ＋ 丸枠正面写真 ＋ 操作ボタン ＋ 選手名・属性 */}
+                <div className="relative bg-card overflow-hidden">
+                  <div
+                    aria-hidden="true"
+                    style={PLAYER_ACTION_PHOTO_MELT_STYLE}
+                    className="absolute inset-x-0 top-0 h-40 sm:h-48 pointer-events-none select-none overflow-hidden"
+                  >
+                    <img
+                      src={effectiveModalActionBgUrl}
+                      alt=""
+                      decoding="async"
+                      className={`w-full h-full object-cover object-center ${
+                        isOnLeave ? "grayscale-[45%] opacity-75" : ""
+                      }`}
+                    />
+                    {!hasCustomModalActionBg && numStr !== "--" && (
+                      <span className="absolute right-3 top-2.5 text-[88px] font-black tracking-tighter leading-none text-white/[0.26] tabular-nums">
+                        {numStr}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="relative z-10 px-4 pb-3 pt-[76px] sm:pt-[96px] space-y-2">
+                    <div className="flex items-end justify-between gap-2">
+                      {canEditThisPlayer ? (
+                        <div className="relative group/avatar shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (selectedPlayer.profileImageUrl) {
+                                setIsPortraitZoomOpen(true);
+                              } else {
+                                openPhotoModal(selectedPlayer.id, "portrait");
+                              }
+                            }}
+                            className="block rounded-full cursor-pointer active:scale-95 transition-transform focus:outline-hidden"
+                            title={
+                              selectedPlayer.profileImageUrl
+                                ? "タップして正面写真を拡大表示"
+                                : "正面写真を撮影・変更"
+                            }
+                          >
+                            <Avatar
+                              className={`h-24 w-24 sm:h-28 sm:w-28 border-4 border-card bg-card shadow-sm ring-2 ${
+                                isOnLeave ? "ring-slate-400/40 grayscale-[35%]" : catStyle.ring
+                              }`}
+                            >
+                              {selectedPlayer.profileImageUrl && (
+                                <AvatarImage
+                                  src={selectedPlayer.profileImageUrl}
+                                  alt={selectedPlayer.name}
+                                  className="object-cover"
+                                />
+                              )}
+                              <AvatarFallback
+                                className={`font-black text-3xl ${
+                                  isOnLeave
+                                    ? "bg-slate-500 text-white"
+                                    : "bg-primary text-primary-foreground"
+                                }`}
+                              >
+                                {initial}
+                              </AvatarFallback>
+                            </Avatar>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openPhotoModal(selectedPlayer.id, "portrait")}
+                            className="absolute -bottom-0.5 -right-0.5 w-8 h-8 rounded-full bg-primary text-primary-foreground border-2 border-card flex items-center justify-center shadow-xs hover:scale-110 active:scale-95 transition-transform cursor-pointer"
+                            title="正面写真を撮影・変更"
+                            aria-label="正面写真を撮影・変更"
+                          >
+                            <Camera className="w-4 h-4" />
+                          </button>
+                        </div>
+                      ) : selectedPlayer.profileImageUrl ? (
                         <button
                           type="button"
-                          onClick={() => {
-                            if (selectedPlayer.profileImageUrl) {
-                              setIsPortraitZoomOpen(true);
-                            } else {
-                              openPhotoModal(selectedPlayer.id, "portrait");
-                            }
-                          }}
-                          className="block rounded-full cursor-pointer active:scale-95 transition-transform focus:outline-hidden"
-                          title={
-                            selectedPlayer.profileImageUrl
-                              ? "タップして正面写真を拡大表示"
-                              : "正面写真を撮影・変更"
-                          }
+                          onClick={() => setIsPortraitZoomOpen(true)}
+                          className="relative group/avatar shrink-0 cursor-pointer active:scale-95 transition-transform focus:outline-hidden"
+                          title="タップして正面写真を拡大表示"
                         >
                           <Avatar
                             className={`h-24 w-24 sm:h-28 sm:w-28 border-4 border-card bg-card shadow-sm ring-2 ${
                               isOnLeave ? "ring-slate-400/40 grayscale-[35%]" : catStyle.ring
                             }`}
                           >
-                            {selectedPlayer.profileImageUrl && (
-                              <AvatarImage
-                                src={selectedPlayer.profileImageUrl}
-                                alt={selectedPlayer.name}
-                                className="object-cover"
-                              />
-                            )}
+                            <AvatarImage
+                              src={selectedPlayer.profileImageUrl}
+                              alt={selectedPlayer.name}
+                              className="object-cover"
+                            />
                             <AvatarFallback
                               className={`font-black text-3xl ${
                                 isOnLeave
@@ -2991,154 +3054,117 @@ function LiffPlayersDirectoryContent() {
                               {initial}
                             </AvatarFallback>
                           </Avatar>
+                          <span className="absolute -bottom-0.5 -right-0.5 w-7 h-7 rounded-full bg-[#0f172a] text-white border-2 border-card flex items-center justify-center shadow-xs group-hover/avatar:scale-110 transition-transform">
+                            <ZoomIn className="w-3.5 h-3.5" />
+                          </span>
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => openPhotoModal(selectedPlayer.id, "portrait")}
-                          className="absolute -bottom-0.5 -right-0.5 w-8 h-8 rounded-full bg-primary text-primary-foreground border-2 border-card flex items-center justify-center shadow-xs hover:scale-110 active:scale-95 transition-transform cursor-pointer"
-                          title="正面写真を撮影・変更"
-                          aria-label="正面写真を撮影・変更"
-                        >
-                          <Camera className="w-4 h-4" />
-                        </button>
-                      </div>
-                    ) : selectedPlayer.profileImageUrl ? (
-                      <button
-                        type="button"
-                        onClick={() => setIsPortraitZoomOpen(true)}
-                        className="relative group/avatar shrink-0 cursor-pointer active:scale-95 transition-transform focus:outline-hidden"
-                        title="タップして正面写真を拡大表示"
-                      >
-                        <Avatar
-                          className={`h-24 w-24 sm:h-28 sm:w-28 border-4 border-card bg-card shadow-sm ring-2 ${
-                            isOnLeave ? "ring-slate-400/40 grayscale-[35%]" : catStyle.ring
-                          }`}
-                        >
-                          <AvatarImage
-                            src={selectedPlayer.profileImageUrl}
-                            alt={selectedPlayer.name}
-                            className="object-cover"
-                          />
-                          <AvatarFallback
-                            className={`font-black text-3xl ${
-                              isOnLeave
-                                ? "bg-slate-500 text-white"
-                                : "bg-primary text-primary-foreground"
+                      ) : (
+                        <div className="relative shrink-0">
+                          <Avatar
+                            className={`h-24 w-24 sm:h-28 sm:w-28 border-4 border-card bg-card shadow-sm ring-2 ${
+                              isOnLeave ? "ring-slate-400/40 grayscale-[35%]" : catStyle.ring
                             }`}
                           >
-                            {initial}
-                          </AvatarFallback>
-                        </Avatar>
-                        <span className="absolute -bottom-0.5 -right-0.5 w-7 h-7 rounded-full bg-[#0f172a] text-white border-2 border-card flex items-center justify-center shadow-xs group-hover/avatar:scale-110 transition-transform">
-                          <ZoomIn className="w-3.5 h-3.5" />
-                        </span>
-                      </button>
-                    ) : (
-                      <div className="relative shrink-0">
-                        <Avatar
-                          className={`h-24 w-24 sm:h-28 sm:w-28 border-4 border-card bg-card shadow-sm ring-2 ${
-                            isOnLeave ? "ring-slate-400/40 grayscale-[35%]" : catStyle.ring
-                          }`}
-                        >
-                          <AvatarFallback
-                            className={`font-black text-3xl ${
-                              isOnLeave
-                                ? "bg-slate-500 text-white"
-                                : "bg-primary text-primary-foreground"
-                            }`}
+                            <AvatarFallback
+                              className={`font-black text-3xl ${
+                                isOnLeave
+                                  ? "bg-slate-500 text-white"
+                                  : "bg-primary text-primary-foreground"
+                              }`}
+                            >
+                              {initial}
+                            </AvatarFallback>
+                          </Avatar>
+                        </div>
+                      )}
+
+                      {canEditThisPlayer ? (
+                        <div className="flex items-center gap-1 flex-wrap justify-end pb-0.5">
+                          <button
+                            type="button"
+                            onClick={() => openPhotoModal(selectedPlayer.id, "portrait")}
+                            className="px-2 py-1 rounded-xl bg-card hover:bg-muted border border-border text-[10.5px] font-black text-foreground flex items-center gap-1 shrink-0 shadow-2xs active:scale-95 transition-all cursor-pointer"
                           >
-                            {initial}
-                          </AvatarFallback>
-                        </Avatar>
-                      </div>
-                    )}
-
-                    {canEditThisPlayer ? (
-                      <div className="flex items-center gap-1 flex-wrap justify-end pb-0.5">
-                        <button
-                          type="button"
-                          onClick={() => openPhotoModal(selectedPlayer.id, "portrait")}
-                          className="px-2 py-1 rounded-xl bg-muted hover:bg-muted/80 border border-border text-[10.5px] font-black text-foreground flex items-center gap-1 shrink-0 active:scale-95 transition-all cursor-pointer"
-                        >
-                          <Camera className="w-3 h-3 text-teal-600 dark:text-teal-400" />
-                          <span>正面</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => openPhotoModal(selectedPlayer.id, "action")}
-                          className="px-2 py-1 rounded-xl bg-muted hover:bg-muted/80 border border-border text-[10.5px] font-black text-foreground flex items-center gap-1 shrink-0 active:scale-95 transition-all cursor-pointer"
-                        >
-                          <Sparkles className="w-3 h-3 text-amber-500" />
-                          <span>{details.actionImageUrl ? "背景変更" : "背景写真"}</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setEditingPlayerId(selectedPlayer.id)}
-                          className="px-2.5 py-1 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground text-[10.5px] font-black flex items-center gap-1 shrink-0 active:scale-95 transition-all shadow-2xs cursor-pointer"
-                        >
-                          <Edit3 className="w-3 h-3" />
-                          <span>名鑑編集</span>
-                        </button>
-                      </div>
-                    ) : (
-                      <span
-                        className={`text-[10.5px] font-black tracking-wider uppercase pb-1 ${catStyle.codeText}`}
-                      >
-                        {posMeta.fullLabel}
-                      </span>
-                    )}
-                  </div>
-
-                  {/* 純白カード上の整理された属性バッジ＆氏名 */}
-                  <div className="space-y-1">
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <span className="px-2 py-0.5 rounded bg-primary text-primary-foreground text-xs font-black tabular-nums shadow-2xs">
-                        #{numStr}
-                      </span>
-                      <span
-                        className={`px-2 py-0.5 rounded-md text-[11px] font-black ${catStyle.pillSolid}`}
-                      >
-                        {posMeta.shortLabel}
-                      </span>
-                      {details.gradeOrAge && (
-                        <span className="px-2 py-0.5 rounded-md bg-muted border border-border text-foreground text-[10.5px] font-black">
-                          {details.gradeOrAge}
-                        </span>
-                      )}
-                      {selectedPlayer.isCaptain && (
-                        <span className="px-2 py-0.5 rounded bg-amber-400 text-slate-950 text-[10px] font-black flex items-center gap-1 shadow-2xs">
-                          <Crown className="w-3 h-3 fill-current" />
-                          <span>CAPTAIN</span>
-                        </span>
-                      )}
-                      {condStatus !== "active" && (
+                            <Camera className="w-3 h-3 text-teal-600 dark:text-teal-400" />
+                            <span>正面</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openPhotoModal(selectedPlayer.id, "action")}
+                            className="px-2 py-1 rounded-xl bg-card hover:bg-muted border border-border text-[10.5px] font-black text-foreground flex items-center gap-1 shrink-0 shadow-2xs active:scale-95 transition-all cursor-pointer"
+                          >
+                            <Sparkles className="w-3 h-3 text-amber-500" />
+                            <span>{details.actionImageUrl ? "背景変更" : "背景写真"}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingPlayerId(selectedPlayer.id)}
+                            className="px-2.5 py-1 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground text-[10.5px] font-black flex items-center gap-1 shrink-0 active:scale-95 transition-all shadow-2xs cursor-pointer"
+                          >
+                            <Edit3 className="w-3 h-3" />
+                            <span>名鑑編集</span>
+                          </button>
+                        </div>
+                      ) : (
                         <span
-                          className={`px-2 py-0.5 rounded text-[10.5px] font-black shadow-2xs ${condMeta.solidBadgeClass}`}
+                          className={`text-[10.5px] font-black tracking-wider uppercase pb-1 ${catStyle.codeText}`}
                         >
-                          {condMeta.badgeText}
+                          {posMeta.fullLabel}
                         </span>
                       )}
                     </div>
 
-                    <div className="min-w-0">
-                      <h3 className="text-xl font-black tracking-tight text-foreground leading-snug truncate">
-                        {selectedPlayer.name}
-                      </h3>
-                      {(selectedPlayer.nameKana || selectedPlayer.nickname) && (
-                        <div className="flex items-center gap-2 flex-wrap mt-0.5">
-                          {selectedPlayer.nameKana && (
-                            <p className="text-[10.5px] font-bold text-muted-foreground tracking-wider">
-                              {selectedPlayer.nameKana}
-                            </p>
-                          )}
-                          {selectedPlayer.nickname && (
-                            <span className="px-2 py-0.5 rounded-md bg-amber-500/12 border border-amber-500/30 text-[10.5px] font-black text-amber-700 dark:text-amber-300 flex items-center gap-1">
-                              <Volume2 className="w-3 h-3" />
-                              <span>コール: {selectedPlayer.nickname}</span>
-                            </span>
-                          )}
-                        </div>
-                      )}
+                    {/* 純白カード上の整理された属性バッジ＆氏名 */}
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="px-2 py-0.5 rounded bg-primary text-primary-foreground text-xs font-black tabular-nums shadow-2xs">
+                          #{numStr}
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded-md text-[11px] font-black ${catStyle.pillSolid}`}
+                        >
+                          {posMeta.shortLabel}
+                        </span>
+                        {details.gradeOrAge && (
+                          <span className="px-2 py-0.5 rounded-md bg-muted border border-border text-foreground text-[10.5px] font-black">
+                            {details.gradeOrAge}
+                          </span>
+                        )}
+                        {selectedPlayer.isCaptain && (
+                          <span className="px-2 py-0.5 rounded bg-amber-400 text-slate-950 text-[10px] font-black flex items-center gap-1 shadow-2xs">
+                            <Crown className="w-3 h-3 fill-current" />
+                            <span>CAPTAIN</span>
+                          </span>
+                        )}
+                        {condStatus !== "active" && (
+                          <span
+                            className={`px-2 py-0.5 rounded text-[10.5px] font-black shadow-2xs ${condMeta.solidBadgeClass}`}
+                          >
+                            {condMeta.badgeText}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="min-w-0">
+                        <h3 className="text-xl font-black tracking-tight text-foreground leading-snug truncate">
+                          {selectedPlayer.name}
+                        </h3>
+                        {(selectedPlayer.nameKana || selectedPlayer.nickname) && (
+                          <div className="flex items-center gap-2 flex-wrap mt-0.5">
+                            {selectedPlayer.nameKana && (
+                              <p className="text-[10.5px] font-bold text-muted-foreground tracking-wider">
+                                {selectedPlayer.nameKana}
+                              </p>
+                            )}
+                            {selectedPlayer.nickname && (
+                              <span className="px-2 py-0.5 rounded-md bg-amber-500/12 border border-amber-500/30 text-[10.5px] font-black text-amber-700 dark:text-amber-300 flex items-center gap-1">
+                                <Volume2 className="w-3 h-3" />
+                                <span>コール: {selectedPlayer.nickname}</span>
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </div>
                     </div>
                   </div>
                 </div>

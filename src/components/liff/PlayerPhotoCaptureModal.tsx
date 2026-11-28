@@ -29,6 +29,7 @@ import {
   type LiffSelectBadgeTone,
 } from "@/components/liff/LiffSelect";
 import { resolveDefaultPlayerActionBg } from "@/lib/liff/player-profile-schema";
+import { PLAYER_ACTION_PHOTO_MELT_STYLE } from "@/lib/liff/team-cover-melt";
 
 export type PlayerPhotoKind = "portrait" | "action";
 
@@ -900,83 +901,80 @@ export function PlayerPhotoCaptureModal({
           {mode === "idle" && (
             <div className="space-y-3.5">
               {isActionMode ? (
-                /* 🏃 案B（境界オーバーラップ型＋薄めスクリム）カードステージ・ライブプレビュー */
+                /* 🏃 A-3 上帯ダークキャップ × 上部背景フォト染み込み ライブプレビュー */
                 <div className="rounded-2xl border border-border bg-card shadow-2xs overflow-hidden">
-                  <div className="h-[3px] w-full bg-primary" />
-                  <div className="relative aspect-[2/1] w-full p-2.5 flex flex-col justify-between overflow-hidden border-b border-border bg-[#0f172a]">
-                    <img
-                      src={
-                        activePlayer.actionImageUrl ||
-                        resolveDefaultPlayerActionBg(
-                          activePlayer.primaryPosition
-                        )
-                      }
-                      alt={
-                        activePlayer.actionImageUrl
-                          ? `${activePlayer.name} プレー写真`
-                          : ""
-                      }
-                      decoding="async"
-                      className="pointer-events-none select-none absolute inset-0 w-full h-full object-cover"
-                    />
-                    <div
-                      aria-hidden="true"
-                      className="pointer-events-none absolute inset-0 bg-slate-950/20"
-                    />
-                    {!activePlayer.actionImageUrl && (
-                      <span
-                        aria-hidden="true"
-                        className="pointer-events-none select-none absolute right-2 -bottom-3 text-[68px] font-black tracking-tighter leading-none text-white/[0.22] tabular-nums"
-                      >
-                        {numStr}
-                      </span>
-                    )}
-
-                    <div className="relative z-10 flex items-center justify-between gap-1.5">
-                      <span className="px-2 py-0.5 rounded bg-[#0f172a] text-white text-xs font-black tabular-nums shadow-2xs">
-                        #{numStr}
-                      </span>
-                      <span className="px-2 py-0.5 rounded bg-primary text-primary-foreground text-[10px] font-black shadow-2xs">
+                  <div className="px-3 py-1.5 bg-[#0f172a] text-slate-50 border-b-[3px] border-primary flex items-center justify-between gap-2">
+                    <span className="px-1.5 py-0.5 rounded bg-primary text-primary-foreground text-[10.5px] font-black tabular-nums leading-none">
+                      #{numStr}
+                    </span>
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-200 border border-slate-700 text-[9.5px] font-black leading-none truncate">
                         {activePlayer.primaryPosition || "PLAYER"}
                       </span>
-                    </div>
-
-                    {!activePlayer.actionImageUrl && (
-                      <div className="relative z-10 flex justify-center pb-2">
-                        <span className="px-2.5 py-1 rounded-full bg-card border border-border text-[10.5px] font-black text-foreground shadow-2xs">
-                          ここに打撃・投球・守備のプレー写真が入ります
-                        </span>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* 境界オーバーラップ型 下部プレビュー帯 */}
-                  <div className="px-3 pb-2.5 pt-1.5 bg-card">
-                    <div className="relative z-20 flex items-end justify-between gap-2 -mt-8 mb-1">
-                      <Avatar className="h-13 w-13 border-[3px] border-card bg-card shadow-sm ring-2 ring-primary/30 shrink-0">
-                        {activePlayer.profileImageUrl && (
-                          <AvatarImage
-                            src={activePlayer.profileImageUrl}
-                            alt={activePlayer.name}
-                            className="object-cover"
-                          />
-                        )}
-                        <AvatarFallback className="bg-primary text-primary-foreground font-black text-base">
-                          {initial}
-                        </AvatarFallback>
-                      </Avatar>
-                      <span className="text-[10px] font-bold text-muted-foreground">
+                      <span className="text-[9.5px] font-bold text-slate-300 shrink-0">
                         カード表示イメージ
                       </span>
                     </div>
-                    <p className="text-sm font-black text-foreground truncate">
-                      {activePlayer.name}
-                    </p>
+                  </div>
+
+                  <div className="relative bg-card overflow-hidden">
+                    <div
+                      aria-hidden="true"
+                      style={PLAYER_ACTION_PHOTO_MELT_STYLE}
+                      className="absolute inset-x-0 top-0 w-full aspect-[2/1] pointer-events-none select-none overflow-hidden"
+                    >
+                      <img
+                        src={
+                          activePlayer.actionImageUrl ||
+                          resolveDefaultPlayerActionBg(
+                            activePlayer.primaryPosition
+                          )
+                        }
+                        alt={
+                          activePlayer.actionImageUrl
+                            ? `${activePlayer.name} プレー写真`
+                            : ""
+                        }
+                        decoding="async"
+                        className="w-full h-full object-cover object-center"
+                      />
+                      {!activePlayer.actionImageUrl && numStr !== "--" && (
+                        <span className="absolute right-2.5 top-2 text-[64px] font-black tracking-tighter leading-none text-white/[0.26] tabular-nums">
+                          {numStr}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="relative z-10 px-3 pb-2.5 pt-[26%] space-y-1.5">
+                      <div className="flex items-end justify-between gap-2">
+                        <Avatar className="h-14 w-14 border-[3px] border-card bg-card shadow-sm ring-2 ring-primary/30 shrink-0">
+                          {activePlayer.profileImageUrl && (
+                            <AvatarImage
+                              src={activePlayer.profileImageUrl}
+                              alt={activePlayer.name}
+                              className="object-cover"
+                            />
+                          )}
+                          <AvatarFallback className="bg-primary text-primary-foreground font-black text-base">
+                            {initial}
+                          </AvatarFallback>
+                        </Avatar>
+
+                        {!activePlayer.actionImageUrl && (
+                          <span className="px-2.5 py-1 rounded-full bg-card border border-border text-[10px] font-black text-foreground shadow-2xs">
+                            ここに打撃・投球・守備の写真が入ります
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-sm font-black text-foreground truncate">
+                        {activePlayer.name}
+                      </p>
+                    </div>
                   </div>
 
                   <div className="px-3 py-2 bg-muted/50 border-t border-border">
                     <p className="text-[11px] font-bold text-muted-foreground text-center leading-relaxed">
-                      打撃・投球・守備などの横向きプレー写真がおすすめ！左下に丸枠の正面写真が重なります
+                      打撃・投球・守備などの横向きプレー写真がおすすめ！下端が白背景へ自然に溶け込みます
                     </p>
                   </div>
                 </div>
@@ -1108,10 +1106,9 @@ export function PlayerPhotoCaptureModal({
                 />
                 {isActionMode ? (
                   <>
-                    <div className="pointer-events-none absolute inset-0 bg-slate-950/15" />
-                    <div className="pointer-events-none absolute left-3 -bottom-5 w-12 h-12 rounded-full border-2 border-dashed border-white/80 bg-slate-950/45" />
+                    <div className="pointer-events-none absolute left-3 -bottom-4 w-12 h-12 rounded-full border-2 border-dashed border-white/85 bg-slate-950/45" />
                     <span className="pointer-events-none absolute bottom-2 right-2.5 px-2.5 py-0.5 rounded-full bg-slate-950/85 text-white text-[10px] font-black whitespace-nowrap border border-white/20">
-                      中央〜右側にプレー姿を合わせて撮影
+                      中央〜上側にプレー姿を合わせて撮影
                     </span>
                   </>
                 ) : (
@@ -1172,29 +1169,26 @@ export function PlayerPhotoCaptureModal({
                   onPointerMove={handlePointerMove}
                   onPointerUp={handlePointerUp}
                   onPointerCancel={handlePointerUp}
-                  className={`relative rounded-2xl overflow-hidden border-2 border-primary bg-slate-950 shadow-xs touch-none cursor-grab active:cursor-grabbing select-none ${
-                    isActionMode ? "w-full aspect-[2/1]" : "w-60 h-60"
+                  className={`relative rounded-2xl overflow-hidden border-2 border-primary shadow-xs touch-none cursor-grab active:cursor-grabbing select-none ${
+                    isActionMode
+                      ? "w-full aspect-[2/1] bg-card"
+                      : "w-60 h-60 bg-slate-950"
                   }`}
                 >
                   <canvas
                     ref={previewCanvasRef}
                     width={previewW}
                     height={previewH}
+                    style={isActionMode ? PLAYER_ACTION_PHOTO_MELT_STYLE : undefined}
                     className="w-full h-full block pointer-events-none"
                   />
                   {isActionMode ? (
-                    <>
-                      {/* カード表示時と同じ薄めソリッドスクリム＆左下丸枠オーバーラップ位置ガイド */}
-                      <div className="pointer-events-none absolute inset-0 bg-slate-950/20" />
-                      <span className="pointer-events-none absolute top-2 left-2.5 px-2 py-0.5 rounded bg-[#0f172a] text-white text-[10px] font-black tabular-nums">
-                        #{numStr}
+                    /* 左下丸枠アバター重なり位置ガイド（下端は白背景へ段階透過） */
+                    <div className="pointer-events-none absolute left-3 -bottom-2 w-13 h-13 rounded-full border-2 border-dashed border-slate-700/80 bg-card/85 flex items-start justify-center pt-1.5">
+                      <span className="text-[8.5px] font-black text-foreground">
+                        丸枠位置
                       </span>
-                      <div className="pointer-events-none absolute left-3 -bottom-6 w-13 h-13 rounded-full border-2 border-dashed border-white/85 bg-slate-950/45 flex items-start justify-center pt-1.5">
-                        <span className="text-[8.5px] font-black text-white/90">
-                          丸枠位置
-                        </span>
-                      </div>
-                    </>
+                    </div>
                   ) : (
                     /* 名鑑円形アバターでの見え方ガイド */
                     <div className="pointer-events-none absolute inset-2 rounded-full border-2 border-dashed border-white/85 shadow-[0_0_0_9999px_rgba(15,23,42,0.38)]" />
@@ -1202,7 +1196,7 @@ export function PlayerPhotoCaptureModal({
                 </div>
                 <p className="text-[11px] font-bold text-muted-foreground text-center">
                   {isActionMode
-                    ? "ドラッグ・ズームで打撃や投球フォームの位置を合わせられます（左下に丸枠が重なります）"
+                    ? "ドラッグ・ズームで打撃や投球フォームの位置を合わせられます（下端が白背景へ溶け込みます）"
                     : "写真を指でドラッグして顔の位置を合わせられます"}
                 </p>
               </div>
