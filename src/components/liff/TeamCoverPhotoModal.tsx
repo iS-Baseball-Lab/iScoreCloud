@@ -508,17 +508,11 @@ export function TeamCoverPhotoModal({
               <div className="rounded-2xl border border-border bg-card shadow-2xs overflow-hidden">
                 <div className="relative aspect-[12/5] w-full p-2.5 flex items-start justify-between overflow-hidden bg-[#0f172a] border-b-[3px] border-primary">
                   {currentCoverUrl ? (
-                    <>
-                      <img
-                        src={currentCoverUrl}
-                        alt="チームヘッダー背景"
-                        className="pointer-events-none select-none absolute inset-0 w-full h-full object-cover"
-                      />
-                      <div
-                        aria-hidden="true"
-                        className="pointer-events-none absolute inset-0 bg-slate-950/20"
-                      />
-                    </>
+                    <img
+                      src={currentCoverUrl}
+                      alt="チームヘッダー背景"
+                      className="pointer-events-none select-none absolute inset-0 w-full h-full object-cover"
+                    />
                   ) : (
                     <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
                       <span className="px-2.5 py-1 rounded-full bg-slate-800 border border-slate-700 text-[10.5px] font-black text-slate-300">
@@ -616,8 +610,7 @@ export function TeamCoverPhotoModal({
                       height={PREVIEW_H}
                       className="w-full h-full block pointer-events-none"
                     />
-                    {/* 薄めソリッドスクリム ＆ 左下チームロゴ重なり位置ガイド */}
-                    <div className="pointer-events-none absolute inset-0 bg-slate-950/20" />
+                    {/* 左下チームロゴ重なり位置ガイド */}
                     <div className="pointer-events-none absolute left-3 -bottom-6 w-14 h-14 rounded-full border-2 border-dashed border-white/85 bg-slate-950/45 flex items-start justify-center pt-1.5">
                       <span className="text-[8.5px] font-black text-white/90">
                         ロゴ位置

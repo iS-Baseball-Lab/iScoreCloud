@@ -433,18 +433,12 @@ export default function LiffTeamInfoPage() {
             <section className="relative overflow-hidden rounded-2xl border border-border bg-card text-foreground shadow-xs">
               <div className="relative h-36 sm:h-40 w-full p-3.5 bg-[#0f172a] text-slate-50 border-b-[3px] border-primary overflow-hidden">
                 {effectiveCoverUrl ? (
-                  <>
-                    <img
-                      src={effectiveCoverUrl}
-                      alt=""
-                      decoding="async"
-                      className="pointer-events-none select-none absolute inset-0 w-full h-full object-cover object-center"
-                    />
-                    <div
-                      aria-hidden="true"
-                      className="pointer-events-none absolute inset-0 bg-slate-950/20"
-                    />
-                  </>
+                  <img
+                    src={effectiveCoverUrl}
+                    alt=""
+                    decoding="async"
+                    className="pointer-events-none select-none absolute inset-0 w-full h-full object-cover object-center"
+                  />
                 ) : (
                   <svg
                     aria-hidden="true"

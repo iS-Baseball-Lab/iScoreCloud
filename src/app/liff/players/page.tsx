@@ -1771,18 +1771,12 @@ function LiffPlayersDirectoryContent() {
           {/* 上部ワイドステージ（背景カバー写真を遮らないよう最小限の角バッジのみ配置） */}
           <div className="relative h-36 sm:h-40 w-full p-3.5 bg-[#0f172a] text-slate-50 border-b-[3px] border-primary overflow-hidden">
             {effectiveTeamCoverUrl ? (
-              <>
-                <img
-                  src={effectiveTeamCoverUrl}
-                  alt=""
-                  decoding="async"
-                  className="pointer-events-none select-none absolute inset-0 w-full h-full object-cover object-center"
-                />
-                <div
-                  aria-hidden="true"
-                  className="pointer-events-none absolute inset-0 bg-slate-950/20"
-                />
-              </>
+              <img
+                src={effectiveTeamCoverUrl}
+                alt=""
+                decoding="async"
+                className="pointer-events-none select-none absolute inset-0 w-full h-full object-cover object-center"
+              />
             ) : (
               <svg
                 aria-hidden="true"

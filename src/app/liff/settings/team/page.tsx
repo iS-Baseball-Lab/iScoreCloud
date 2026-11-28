@@ -965,17 +965,11 @@ export default function LiffTeamSettingsPage() {
                 {/* 境界オーバーラップ・ミニプレビュー */}
                 <div className="relative aspect-[12/5] w-full bg-[#0f172a] border-b-[3px] border-primary overflow-hidden">
                   {coverPreviewUrl ? (
-                    <>
-                      <img
-                        src={coverPreviewUrl}
-                        alt="チームヘッダー背景"
-                        className="w-full h-full object-cover object-center select-none pointer-events-none"
-                      />
-                      <div
-                        className="absolute inset-0 bg-slate-950/20 pointer-events-none"
-                        aria-hidden="true"
-                      />
-                    </>
+                    <img
+                      src={coverPreviewUrl}
+                      alt="チームヘッダー背景"
+                      className="w-full h-full object-cover object-center select-none pointer-events-none"
+                    />
                   ) : (
                     <div className="w-full h-full flex flex-col items-center justify-center gap-1 text-slate-400">
                       <ImageIcon className="w-5 h-5 text-slate-500" />
