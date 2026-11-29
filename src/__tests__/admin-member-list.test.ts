@@ -6,8 +6,10 @@ import {
   filterAdminMembers,
   formatCompactLinkedChildLabel,
   groupAndSortAdminMembers,
+  rankRosterPlayersForMember,
   resolveMemberAvatarMonogram,
   type AdminMemberListItem,
+  type AdminRosterPlayerItem,
 } from "@/lib/liff/admin-member-list";
 import {
   EMPTY_ROLE_PERMISSIONS,
@@ -282,5 +284,81 @@ describe("admin-member-list per-role grouping & ascending name sort", () => {
         uniformNumber: "10",
       })
     ).toBe("#10 鈴木翔太");
+
+    // 選手兼任の監督（主役職 manager）はモノグラムを「田中」に維持する
+    expect(
+      resolveMemberAvatarMonogram({
+        ...sampleMembers[0],
+        selfPlayerId: "p-30",
+        playerUniformNumber: "30",
+      })
+    ).toBe("田中");
+  });
+
+  it("ranks roster players by exact name -> same surname (kanji or kana) -> uniform number ascending and supports search", () => {
+    const roster: AdminRosterPlayerItem[] = [
+      {
+        id: "p-18",
+        name: "渡辺 翼",
+        nameKana: "ワタナベ ツバサ",
+        uniformNumber: "18",
+        linkedUserId: null,
+      },
+      {
+        id: "p-2",
+        name: "佐藤 健太",
+        nameKana: "サトウ ケンタ",
+        uniformNumber: "2",
+        linkedUserId: null,
+      },
+      {
+        id: "p-10",
+        name: "鈴木 翔太",
+        nameKana: "スズキ ショウタ",
+        uniformNumber: "10",
+        linkedUserId: "u-5",
+        linkedMemberId: "m-player",
+        linkedMemberName: "鈴木 翔太",
+      },
+      {
+        id: "p-12",
+        name: "鈴木 陽葵",
+        nameKana: "スズキ ハルキ",
+        uniformNumber: "12",
+        linkedUserId: null,
+      },
+    ];
+
+    // 保護者「鈴木 父」向け：同姓2名（#10 -> #12）が先頭、残りは背番号順（#2 -> #18）
+    const forParent = rankRosterPlayersForMember(roster, {
+      memberName: "鈴木 父",
+      memberKana: "スズキ チチ",
+    });
+    expect(forParent.map((p) => p.id)).toEqual([
+      "p-10",
+      "p-12",
+      "p-2",
+      "p-18",
+    ]);
+    expect(forParent[0]?.isSameSurnameMatch).toBe(true);
+    expect(forParent[1]?.isSameSurnameMatch).toBe(true);
+    expect(forParent[2]?.isSameSurnameMatch).toBe(false);
+
+    // 選手本人「鈴木 翔太」向け：同名一致（#10） -> 同姓（#12） -> 他（#2 -> #18）
+    const forSelf = rankRosterPlayersForMember(roster, {
+      memberName: "鈴木翔太",
+      memberKana: "すずき しょうた",
+    });
+    expect(forSelf.map((p) => p.id)).toEqual(["p-10", "p-12", "p-2", "p-18"]);
+    expect(forSelf[0]?.isExactNameMatch).toBe(true);
+    expect(forSelf[1]?.isSameSurnameMatch).toBe(true);
+
+    // 検索キーワード（背番号・よみがな）での絞り込み
+    const searched = rankRosterPlayersForMember(roster, {
+      memberName: "鈴木 父",
+      searchQuery: "つばさ",
+    });
+    expect(searched.map((p) => p.id)).toEqual(["p-18"]);
   });
 });
+

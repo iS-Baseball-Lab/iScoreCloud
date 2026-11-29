@@ -15,6 +15,21 @@ export interface AdminMemberLinkedChild {
   uniformNumber: string;
 }
 
+export interface AdminRosterPlayerItem {
+  id: string;
+  name: string;
+  nameKana?: string | null;
+  uniformNumber: string;
+  linkedUserId?: string | null;
+  linkedMemberId?: string | null;
+  linkedMemberName?: string | null;
+}
+
+export interface RankedAdminRosterPlayer extends AdminRosterPlayerItem {
+  isExactNameMatch: boolean;
+  isSameSurnameMatch: boolean;
+}
+
 export interface AdminMemberListItem {
   memberId: string;
   userId?: string | null;
@@ -29,6 +44,8 @@ export interface AdminMemberListItem {
   isLineLinked?: boolean;
   joinedAt?: string;
   linkedChildren?: AdminMemberLinkedChild[];
+  selfPlayerId?: string | null;
+  selfPlayerName?: string | null;
   playerUniformNumber?: string | null;
 }
 
@@ -740,7 +757,10 @@ export function groupAndSortAdminMembers<T extends AdminMemberListItem>(
 export function resolveMemberAvatarMonogram(
   member: AdminMemberListItem
 ): string {
-  if (member.playerUniformNumber) {
+  const isPrimaryPlayer =
+    (member.role || "").toLowerCase() === "player" ||
+    member.memberType === "player";
+  if (isPrimaryPlayer && member.playerUniformNumber) {
     const cleanNum = member.playerUniformNumber.trim();
     if (cleanNum) return `#${cleanNum}`;
   }
@@ -774,3 +794,96 @@ export function formatCompactLinkedChildLabel(
   const num = (child.uniformNumber || "").trim();
   return num ? `#${num} ${shortName}` : shortName;
 }
+
+/**
+ * メンバー編集モーダル・参加申請承認カード向けに、選手名簿を「同名一致 ➔ 同姓候補 ➔ 背番号昇順」で並べ替える
+ */
+export function rankRosterPlayersForMember(
+  rosterPlayers: ReadonlyArray<AdminRosterPlayerItem>,
+  options: {
+    memberName?: string | null;
+    memberKana?: string | null;
+    searchQuery?: string;
+  }
+): RankedAdminRosterPlayer[] {
+  const cleanMemberCompact = (options.memberName || "").replace(
+    /[\s\u3000]+/g,
+    ""
+  );
+  const cleanMemberKanaCompact = normalizeToHiragana(options.memberKana).replace(
+    /\s+/g,
+    ""
+  );
+  const memberSurname = extractFamilySurname(options.memberName);
+  const memberKanaParts = normalizeToHiragana(options.memberKana)
+    .split(" ")
+    .filter(Boolean);
+  const memberSurnameKana =
+    memberKanaParts.length >= 2 ? memberKanaParts[0] : "";
+
+  const q = (options.searchQuery || "").trim().toLowerCase();
+  const qHira = normalizeToHiragana(q);
+
+  return rosterPlayers
+    .filter((p) => {
+      if (!q) return true;
+      const hay = `#${p.uniformNumber} ${p.uniformNumber} ${p.name} ${
+        p.nameKana || ""
+      }`.toLowerCase();
+      if (hay.includes(q)) return true;
+      if (qHira && normalizeToHiragana(hay).includes(qHira)) return true;
+      return false;
+    })
+    .map((p) => {
+      const pCompact = (p.name || "").replace(/[\s\u3000]+/g, "");
+      const pKanaCompact = normalizeToHiragana(p.nameKana).replace(/\s+/g, "");
+      const pSurname = extractFamilySurname(p.name);
+      const pKanaParts = normalizeToHiragana(p.nameKana)
+        .split(" ")
+        .filter(Boolean);
+      const pSurnameKana = pKanaParts.length >= 2 ? pKanaParts[0] : "";
+
+      const isExactNameMatch = Boolean(
+        (cleanMemberCompact &&
+          pCompact &&
+          cleanMemberCompact === pCompact) ||
+          (cleanMemberKanaCompact &&
+            pKanaCompact &&
+            cleanMemberKanaCompact === pKanaCompact)
+      );
+
+      const isSameSurnameMatch =
+        !isExactNameMatch &&
+        Boolean(
+          (memberSurname && pSurname && memberSurname === pSurname) ||
+            (memberSurnameKana &&
+              pSurnameKana &&
+              memberSurnameKana === pSurnameKana) ||
+            (memberSurname &&
+              !pSurname &&
+              pCompact.length >= memberSurname.length + 1 &&
+              pCompact.startsWith(memberSurname))
+        );
+
+      return {
+        ...p,
+        isExactNameMatch,
+        isSameSurnameMatch,
+      };
+    })
+    .sort((a, b) => {
+      if (a.isExactNameMatch !== b.isExactNameMatch) {
+        return a.isExactNameMatch ? -1 : 1;
+      }
+      if (a.isSameSurnameMatch !== b.isSameSurnameMatch) {
+        return a.isSameSurnameMatch ? -1 : 1;
+      }
+      const numCmp = jaCollator.compare(
+        a.uniformNumber || "999",
+        b.uniformNumber || "999"
+      );
+      if (numCmp !== 0) return numCmp;
+      return jaCollator.compare(a.name, b.name);
+    });
+}
+

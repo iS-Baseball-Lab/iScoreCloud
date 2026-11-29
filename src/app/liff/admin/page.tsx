@@ -58,11 +58,13 @@ import {
   filterAdminMembers,
   formatCompactLinkedChildLabel,
   groupAndSortAdminMembers,
+  rankRosterPlayersForMember,
   resolveMemberAvatarMonogram,
   type AdminMemberCategoryKey,
   type AdminMemberFilterId,
   type AdminMemberListItem,
   type AdminMemberSortMode,
+  type AdminRosterPlayerItem,
 } from "@/lib/liff/admin-member-list";
 import {
   invalidateLiffApiCache,
@@ -192,6 +194,7 @@ interface AdminDashboardData {
   };
   pendingRequests?: PendingRequest[];
   activeMembers?: ActiveMember[];
+  rosterPlayers?: AdminRosterPlayerItem[];
   presetDutyGroups?: string[];
   roleSettings?: RoleSettingItem[];
   roleDefinitions?: TeamRoleDefinition[];
@@ -288,8 +291,20 @@ function LiffAdminDashboardContent() {
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
 
-  // 参加承認時の初期ロール選択マップ
+  // 参加承認時の初期ロール・選手紐付けマップ
   const [approveRoles, setApproveRoles] = useState<Record<string, string>>({});
+  const [approveChildIds, setApproveChildIds] = useState<
+    Record<string, string[]>
+  >({});
+  const [approveSelfPlayerIds, setApproveSelfPlayerIds] = useState<
+    Record<string, string>
+  >({});
+  const [expandedApprovePickerIds, setExpandedApprovePickerIds] = useState<
+    Set<string>
+  >(new Set());
+  const [processingRequestMemberId, setProcessingRequestMemberId] = useState<
+    string | null
+  >(null);
 
   // メンバー検索・絞り込み・並び順モード・セクション開閉
   const [memberSearch, setMemberSearch] = useState("");
@@ -340,7 +355,7 @@ function LiffAdminDashboardContent() {
     useState<TeamRoleDefinition | null>(null);
   const [isResetRolesConfirmOpen, setIsResetRolesConfirmOpen] = useState(false);
 
-  // メンバー手動追加・権限/兼務編集モーダル
+  // メンバー手動追加・権限/兼務・選手紐付け編集モーダル
   const [isMemberModalOpen, setIsMemberModalOpen] = useState(false);
   const [editingMember, setEditingMember] = useState<ActiveMember | null>(null);
   const [formName, setFormName] = useState("");
@@ -350,6 +365,11 @@ function LiffAdminDashboardContent() {
   const [formSubRoles, setFormSubRoles] = useState<string[]>([]);
   const [formPhone, setFormPhone] = useState("");
   const [formSubLabel, setFormSubLabel] = useState("");
+  const [formChildIds, setFormChildIds] = useState<string[]>([]);
+  const [formSelfPlayerId, setFormSelfPlayerId] = useState<string>("");
+  const [formPlayerSearch, setFormPlayerSearch] = useState<string>("");
+  const [showSelfPlayerInAdultMode, setShowSelfPlayerInAdultMode] =
+    useState(false);
   const [isSavingMember, setIsSavingMember] = useState(false);
 
   // メンバー削除確認モーダル
@@ -409,6 +429,10 @@ function LiffAdminDashboardContent() {
   // チーム切替時のローカル入力クリア
   useEffect(() => {
     setApproveRoles({});
+    setApproveChildIds({});
+    setApproveSelfPlayerIds({});
+    setExpandedApprovePickerIds(new Set());
+    setProcessingRequestMemberId(null);
     setMemberSearch("");
     setMemberFilter("all");
     setMemberSortMode("role");
@@ -544,6 +568,52 @@ function LiffAdminDashboardContent() {
     void loadDashboardData(false);
   }, [loadDashboardData]);
 
+  const rosterPlayers = useMemo(
+    () => data?.rosterPlayers || [],
+    [data?.rosterPlayers]
+  );
+
+  const rosterPlayerById = useMemo(() => {
+    const map = new Map<string, AdminRosterPlayerItem>();
+    for (const p of rosterPlayers) {
+      map.set(p.id, p);
+    }
+    return map;
+  }, [rosterPlayers]);
+
+  const toggleApproveChildId = useCallback(
+    (reqMemberId: string, playerId: string) => {
+      setApproveChildIds((prev) => {
+        const cur = prev[reqMemberId] || [];
+        const next = cur.includes(playerId)
+          ? cur.filter((id) => id !== playerId)
+          : [...cur, playerId];
+        return { ...prev, [reqMemberId]: next };
+      });
+    },
+    []
+  );
+
+  const toggleApprovePickerExpanded = useCallback((reqMemberId: string) => {
+    setExpandedApprovePickerIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(reqMemberId)) {
+        next.delete(reqMemberId);
+      } else {
+        next.add(reqMemberId);
+      }
+      return next;
+    });
+  }, []);
+
+  const toggleFormChildId = useCallback((playerId: string) => {
+    setFormChildIds((prev) =>
+      prev.includes(playerId)
+        ? prev.filter((id) => id !== playerId)
+        : [...prev, playerId]
+    );
+  }, []);
+
   // ─── 参加申請の承認・却下アクション ─────────────────
   const handleRequestAction = async (
     req: PendingRequest,
@@ -552,7 +622,15 @@ function LiffAdminDashboardContent() {
     const selectedRole =
       approveRoles[req.memberId] ||
       defaultApproveRoleForMemberType(req.memberType);
+    const isApproveAsPlayer = selectedRole === "player";
+    const selectedChildIds = isApproveAsPlayer
+      ? []
+      : approveChildIds[req.memberId] || [];
+    const selectedSelfPlayerId = isApproveAsPlayer
+      ? approveSelfPlayerIds[req.memberId] || null
+      : null;
 
+    setProcessingRequestMemberId(req.memberId);
     try {
       const res = await fetch("/api/liff/admin/requests/action", {
         method: "POST",
@@ -562,6 +640,8 @@ function LiffAdminDashboardContent() {
           memberId: req.memberId,
           action,
           role: selectedRole,
+          childIds: action === "approve" ? selectedChildIds : undefined,
+          selfPlayerId: action === "approve" ? selectedSelfPlayerId : undefined,
         }),
       });
 
@@ -570,13 +650,25 @@ function LiffAdminDashboardContent() {
         error?: string;
       };
       if (resJson.success) {
-        toast.success(
-          action === "approve"
-            ? `${req.name} さんを「${getDisplayRoleLabel(
-                selectedRole
-              )}」として承認しました！`
-            : "参加申請を却下しました"
-        );
+        if (action === "approve") {
+          const linkNote =
+            selectedSelfPlayerId && rosterPlayerById.get(selectedSelfPlayerId)
+              ? `（#${
+                  rosterPlayerById.get(selectedSelfPlayerId)?.uniformNumber
+                } ${
+                  rosterPlayerById.get(selectedSelfPlayerId)?.name
+                } と本人紐付け）`
+              : selectedChildIds.length > 0
+              ? `（お子様${selectedChildIds.length}名を紐付け）`
+              : "";
+          toast.success(
+            `${req.name} さんを「${getDisplayRoleLabel(
+              selectedRole
+            )}」として承認しました！${linkNote}`
+          );
+        } else {
+          toast.success("参加申請を却下しました");
+        }
         invalidateLiffApiCache();
         await loadDashboardData(true);
       } else {
@@ -584,10 +676,12 @@ function LiffAdminDashboardContent() {
       }
     } catch {
       toast.error("通信エラーが発生しました");
+    } finally {
+      setProcessingRequestMemberId(null);
     }
   };
 
-  // ─── メンバー手動追加・権限/兼務モーダル ─────────────
+  // ─── メンバー手動追加・権限/兼務・選手紐付けモーダル ─────────────
   const openAddMemberModal = () => {
     setEditingMember(null);
     setFormName("");
@@ -597,6 +691,10 @@ function LiffAdminDashboardContent() {
     setFormSubRoles([]);
     setFormPhone("");
     setFormSubLabel("");
+    setFormChildIds([]);
+    setFormSelfPlayerId("");
+    setFormPlayerSearch("");
+    setShowSelfPlayerInAdultMode(false);
     setIsMemberModalOpen(true);
   };
 
@@ -615,6 +713,12 @@ function LiffAdminDashboardContent() {
     setFormSubRoles(subs);
     setFormPhone(m.phone || "");
     setFormSubLabel(m.subLabel || "");
+    setFormChildIds((m.linkedChildren || []).map((c) => c.id));
+    setFormSelfPlayerId(m.selfPlayerId || "");
+    setFormPlayerSearch("");
+    setShowSelfPlayerInAdultMode(
+      Boolean(m.selfPlayerId) || subs.includes("player")
+    );
     setIsMemberModalOpen(true);
   };
 
@@ -632,6 +736,9 @@ function LiffAdminDashboardContent() {
       toast.error("氏名を入力してください");
       return;
     }
+    const isPlayerAccount =
+      formRole === "player" || formMemberType === "player";
+
     setIsSavingMember(true);
     try {
       const res = await fetch("/api/liff/admin/mgmt/roles/member", {
@@ -648,6 +755,8 @@ function LiffAdminDashboardContent() {
           role: formRole,
           subRoles: formSubRoles.filter((sr) => sr !== formRole),
           subLabel: formSubLabel.trim(),
+          childIds: isPlayerAccount ? [] : formChildIds,
+          selfPlayerId: formSelfPlayerId.trim() ? formSelfPlayerId.trim() : null,
         }),
       });
       const json = (await res.json()) as {
@@ -667,8 +776,8 @@ function LiffAdminDashboardContent() {
       toast.success(
         json.message ||
           (editingMember
-            ? "メンバー・権限設定を更新しました！"
-            : `「${formName.trim()}」さんを手動追加しました！`)
+            ? "メンバー・選手紐付け設定を更新しました！"
+            : `「${formName.trim()}」さんを登録しました！`)
       );
     } catch {
       toast.error("通信エラーが発生しました");
@@ -1668,6 +1777,28 @@ function LiffAdminDashboardContent() {
                         const selectedApproveRole =
                           approveRoles[req.memberId] ||
                           defaultApproveRoleForMemberType(req.memberType);
+                        const isApproveAsPlayer =
+                          selectedApproveRole === "player";
+                        const selectedChildIds =
+                          approveChildIds[req.memberId] || [];
+                        const selectedSelfPlayerId =
+                          approveSelfPlayerIds[req.memberId] || "";
+                        const isPickerExpanded = expandedApprovePickerIds.has(
+                          req.memberId
+                        );
+                        const isProcessingThis =
+                          processingRequestMemberId === req.memberId;
+
+                        const rankedReqPlayers = rankRosterPlayersForMember(
+                          rosterPlayers,
+                          {
+                            memberName: req.name,
+                            memberKana: req.nameKana,
+                          }
+                        );
+                        const suggestedReqPlayers = rankedReqPlayers.filter(
+                          (p) => p.isExactNameMatch || p.isSameSurnameMatch
+                        );
 
                         return (
                           <div
@@ -1761,23 +1892,259 @@ function LiffAdminDashboardContent() {
                               />
                             </div>
 
+                            {/* 承認と同時の選手紐付け（役職に応じて「選手本人」または「お子様」を切替） */}
+                            {rosterPlayers.length > 0 && (
+                              <div className="p-2.5 rounded-xl bg-muted/35 border border-border space-y-2 text-xs">
+                                {isApproveAsPlayer ? (
+                                  <div className="space-y-1.5">
+                                    <div className="flex items-center justify-between gap-2">
+                                      <span className="text-[10.5px] font-black text-foreground">
+                                        ⚾ 選手名簿（本人データ）の紐付け（任意）
+                                      </span>
+                                      {selectedSelfPlayerId && (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setApproveSelfPlayerIds((prev) => ({
+                                              ...prev,
+                                              [req.memberId]: "",
+                                            }))
+                                          }
+                                          className="text-[10px] font-bold text-muted-foreground hover:text-rose-600 cursor-pointer"
+                                        >
+                                          解除
+                                        </button>
+                                      )}
+                                    </div>
+
+                                    {!selectedSelfPlayerId &&
+                                      suggestedReqPlayers.length > 0 && (
+                                        <div className="flex items-center gap-1.5 flex-wrap">
+                                          <span className="text-[10px] font-black text-amber-700 dark:text-amber-300">
+                                            ⚡ 候補:
+                                          </span>
+                                          {suggestedReqPlayers
+                                            .slice(0, 3)
+                                            .map((cand) => (
+                                              <button
+                                                key={cand.id}
+                                                type="button"
+                                                onClick={() =>
+                                                  setApproveSelfPlayerIds(
+                                                    (prev) => ({
+                                                      ...prev,
+                                                      [req.memberId]: cand.id,
+                                                    })
+                                                  )
+                                                }
+                                                className="px-2 py-0.5 rounded-lg border border-amber-500/40 bg-amber-500/12 hover:bg-amber-500/20 text-foreground text-[10.5px] font-black cursor-pointer"
+                                              >
+                                                ＋ #{cand.uniformNumber}{" "}
+                                                {cand.name}
+                                              </button>
+                                            ))}
+                                        </div>
+                                      )}
+
+                                    <LiffSelect
+                                      value={selectedSelfPlayerId}
+                                      onChange={(val) =>
+                                        setApproveSelfPlayerIds((prev) => ({
+                                          ...prev,
+                                          [req.memberId]: val,
+                                        }))
+                                      }
+                                      options={[
+                                        {
+                                          value: "",
+                                          label: "未紐付け（あとで設定）",
+                                        },
+                                        ...rankedReqPlayers.map((p) => ({
+                                          value: p.id,
+                                          label: `#${p.uniformNumber} ${p.name}`,
+                                          sublabel: p.linkedMemberName
+                                            ? `現在「${p.linkedMemberName}」と連携中（選択で切替）`
+                                            : p.nameKana || undefined,
+                                          badge: p.isExactNameMatch
+                                            ? "同名一致"
+                                            : p.isSameSurnameMatch
+                                            ? "同姓候補"
+                                            : p.linkedUserId
+                                            ? "他連携中"
+                                            : undefined,
+                                          badgeTone: (p.isExactNameMatch
+                                            ? "emerald"
+                                            : p.isSameSurnameMatch
+                                            ? "amber"
+                                            : "slate") as LiffSelectBadgeTone,
+                                        })),
+                                      ]}
+                                      title={`${req.name} さんに紐付ける選手データ`}
+                                      accent="teal"
+                                      size="sm"
+                                      className="w-full bg-card"
+                                    />
+                                  </div>
+                                ) : (
+                                  <div className="space-y-2">
+                                    <div className="flex items-center justify-between gap-2">
+                                      <span className="text-[10.5px] font-black text-foreground">
+                                        👪 お子様（選手）の親子紐付け（任意）
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          toggleApprovePickerExpanded(
+                                            req.memberId
+                                          )
+                                        }
+                                        className="px-2 py-0.5 rounded-lg border border-border bg-card hover:bg-muted text-[10px] font-black text-foreground inline-flex items-center gap-1 cursor-pointer"
+                                      >
+                                        <span>
+                                          {isPickerExpanded
+                                            ? "一覧を閉じる"
+                                            : `全選手から選ぶ (${rosterPlayers.length})`}
+                                        </span>
+                                        <ChevronDown
+                                          className={cn(
+                                            "w-3 h-3 transition-transform",
+                                            isPickerExpanded && "rotate-180"
+                                          )}
+                                        />
+                                      </button>
+                                    </div>
+
+                                    {/* 選択済みのお子様ピル */}
+                                    {selectedChildIds.length > 0 && (
+                                      <div className="flex flex-wrap gap-1">
+                                        {selectedChildIds.map((cid) => {
+                                          const p = rosterPlayerById.get(cid);
+                                          if (!p) return null;
+                                          return (
+                                            <button
+                                              key={cid}
+                                              type="button"
+                                              onClick={() =>
+                                                toggleApproveChildId(
+                                                  req.memberId,
+                                                  cid
+                                                )
+                                              }
+                                              className="px-2 py-0.5 rounded-lg bg-emerald-600 text-white text-[10.5px] font-black inline-flex items-center gap-1 cursor-pointer"
+                                            >
+                                              <span>
+                                                ✓ #{p.uniformNumber} {p.name}
+                                              </span>
+                                              <X className="w-3 h-3" />
+                                            </button>
+                                          );
+                                        })}
+                                      </div>
+                                    )}
+
+                                    {/* 同じ苗字の自動候補（未展開時も1タップ選択可能） */}
+                                    {!isPickerExpanded &&
+                                      suggestedReqPlayers.length > 0 && (
+                                        <div className="flex items-center gap-1.5 flex-wrap">
+                                          <span className="text-[10px] font-black text-amber-700 dark:text-amber-300">
+                                            ⚡ 同姓候補:
+                                          </span>
+                                          {suggestedReqPlayers.map((cand) => {
+                                            const checked =
+                                              selectedChildIds.includes(
+                                                cand.id
+                                              );
+                                            if (checked) return null;
+                                            return (
+                                              <button
+                                                key={cand.id}
+                                                type="button"
+                                                onClick={() =>
+                                                  toggleApproveChildId(
+                                                    req.memberId,
+                                                    cand.id
+                                                  )
+                                                }
+                                                className="px-2 py-0.5 rounded-lg border border-amber-500/40 bg-amber-500/12 hover:bg-amber-500/20 text-foreground text-[10.5px] font-black cursor-pointer"
+                                              >
+                                                ＋ #{cand.uniformNumber}{" "}
+                                                {cand.name}
+                                              </button>
+                                            );
+                                          })}
+                                        </div>
+                                      )}
+
+                                    {/* 全選手2列ピッカー */}
+                                    {isPickerExpanded && (
+                                      <div className="grid grid-cols-2 gap-1.5 max-h-36 overflow-y-auto pt-0.5">
+                                        {rankedReqPlayers.map((p) => {
+                                          const checked =
+                                            selectedChildIds.includes(p.id);
+                                          return (
+                                            <button
+                                              key={p.id}
+                                              type="button"
+                                              onClick={() =>
+                                                toggleApproveChildId(
+                                                  req.memberId,
+                                                  p.id
+                                                )
+                                              }
+                                              className={cn(
+                                                "px-2 py-1.5 rounded-lg border text-left text-[11px] flex items-center justify-between gap-1 cursor-pointer transition-colors",
+                                                checked
+                                                  ? "bg-emerald-600 text-white border-emerald-600 font-black"
+                                                  : p.isSameSurnameMatch ||
+                                                    p.isExactNameMatch
+                                                  ? "bg-amber-500/10 text-foreground border-amber-500/40 font-black"
+                                                  : "bg-card text-foreground border-border hover:bg-muted font-bold"
+                                              )}
+                                            >
+                                              <span className="truncate">
+                                                #{p.uniformNumber} {p.name}
+                                              </span>
+                                              {checked ? (
+                                                <Check className="w-3 h-3 shrink-0" />
+                                              ) : p.isSameSurnameMatch ||
+                                                p.isExactNameMatch ? (
+                                                <span className="text-[9px] font-black text-amber-700 dark:text-amber-300 shrink-0">
+                                                  候補
+                                                </span>
+                                              ) : null}
+                                            </button>
+                                          );
+                                        })}
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            )}
+
                             {/* 操作ボタン */}
                             <div className="flex items-center gap-2 pt-1 border-t border-border">
                               <Button
                                 type="button"
                                 size="sm"
+                                disabled={isProcessingThis}
                                 onClick={() =>
                                   void handleRequestAction(req, "approve")
                                 }
                                 className="flex-1 h-9 rounded-xl bg-primary text-primary-foreground hover:bg-primary/90 font-black text-xs shadow-xs gap-1"
                               >
-                                <Check className="w-4 h-4" />
+                                {isProcessingThis ? (
+                                  <Loader2 className="w-4 h-4 animate-spin" />
+                                ) : (
+                                  <Check className="w-4 h-4" />
+                                )}
                                 <span>承認する</span>
                               </Button>
                               <Button
                                 type="button"
                                 size="sm"
                                 variant="outline"
+                                disabled={isProcessingThis}
                                 onClick={() => {
                                   if (
                                     window.confirm(
@@ -2258,6 +2625,33 @@ function LiffAdminDashboardContent() {
                                             {member.subLabel}
                                           </span>
                                         )}
+
+                                        {member.selfPlayerId &&
+                                          member.playerUniformNumber && (
+                                            <span className="px-1.5 py-0.2 rounded bg-emerald-500/12 text-emerald-800 dark:text-emerald-300 border border-emerald-500/30 text-[10px] font-black shrink-0">
+                                              本人: #
+                                              {member.playerUniformNumber}
+                                              {member.selfPlayerName &&
+                                              member.selfPlayerName.replace(
+                                                /\s+/g,
+                                                ""
+                                              ) !==
+                                                member.name.replace(/\s+/g, "")
+                                                ? ` ${member.selfPlayerName.replace(
+                                                    /\s+/g,
+                                                    ""
+                                                  )}`
+                                                : ""}
+                                            </span>
+                                          )}
+
+                                        {!member.selfPlayerId &&
+                                          primaryRoleKey === "player" &&
+                                          rosterPlayers.length > 0 && (
+                                            <span className="px-1.5 py-0.2 rounded bg-amber-500/12 text-amber-800 dark:text-amber-300 border border-amber-500/30 text-[9.5px] font-black shrink-0">
+                                              選手未紐付
+                                            </span>
+                                          )}
 
                                         {visibleChildren.map((child) => (
                                           <span
@@ -2907,8 +3301,8 @@ function LiffAdminDashboardContent() {
                     </h3>
                     <p className="text-[10px] font-bold text-slate-300 truncate">
                       {editingMember
-                        ? "氏名・主役職・兼務ロール・当番班の変更"
-                        : "LINE未参加メンバーも先に名簿登録できます（後からLINE統合可）"}
+                        ? "氏名・役職・兼務・選手紐付け・当番班の変更"
+                        : "LINE未参加メンバーも先に名簿＆お子様紐付け登録できます"}
                     </p>
                   </div>
                 </div>
@@ -2936,18 +3330,49 @@ function LiffAdminDashboardContent() {
                           手動登録（LINE未連携）
                         </span>
                       )}
-                      {(editingMember.linkedChildren || []).map((child) => (
-                        <span
-                          key={child.id}
-                          className="px-2 py-0.5 rounded bg-card border border-border text-[10px] font-bold text-foreground"
-                        >
-                          お子様:{" "}
-                          {formatCompactLinkedChildLabel(
-                            editingMember.name,
-                            child
-                          )}
-                        </span>
-                      ))}
+
+                      {formSelfPlayerId &&
+                        rosterPlayerById.get(formSelfPlayerId) && (
+                          <span className="px-2 py-0.5 rounded bg-emerald-500/12 border border-emerald-500/30 text-[10px] font-black text-emerald-800 dark:text-emerald-300">
+                            本人: #
+                            {
+                              rosterPlayerById.get(formSelfPlayerId)
+                                ?.uniformNumber
+                            }{" "}
+                            {rosterPlayerById.get(formSelfPlayerId)?.name}
+                          </span>
+                        )}
+
+                      {!(
+                        formRole === "player" || formMemberType === "player"
+                      ) &&
+                        formChildIds.map((cid) => {
+                          const p = rosterPlayerById.get(cid);
+                          const fallbackChild = (
+                            editingMember.linkedChildren || []
+                          ).find((c) => c.id === cid);
+                          const childObj = p
+                            ? {
+                                id: p.id,
+                                name: p.name,
+                                nameKana: p.nameKana || undefined,
+                                uniformNumber: p.uniformNumber,
+                              }
+                            : fallbackChild;
+                          if (!childObj) return null;
+                          return (
+                            <span
+                              key={cid}
+                              className="px-2 py-0.5 rounded bg-card border border-border text-[10px] font-bold text-foreground"
+                            >
+                              お子様:{" "}
+                              {formatCompactLinkedChildLabel(
+                                formName || editingMember.name,
+                                childObj
+                              )}
+                            </span>
+                          );
+                        })}
                     </div>
 
                     {!(
@@ -3151,6 +3576,339 @@ function LiffAdminDashboardContent() {
                     />
                   </div>
                 </div>
+
+                {/* 選手の紐付け設定（お子様の親子紐付け ／ 選手本人データの紐付け） */}
+                {rosterPlayers.length === 0 ? (
+                  <div className="p-2.5 rounded-xl bg-muted/35 border border-border text-[11px] font-bold text-muted-foreground">
+                    ※ 選手名鑑に選手を登録すると、ここでお子様や選手本人データと紐付けできます。
+                  </div>
+                ) : (
+                  (() => {
+                    const isPlayerMode =
+                      formRole === "player" || formMemberType === "player";
+                    const canLinkSelfPlayer = Boolean(editingMember?.userId);
+                    const allRankedModalPlayers = rankRosterPlayersForMember(
+                      rosterPlayers,
+                      {
+                        memberName: formName,
+                        memberKana: formKana,
+                      }
+                    );
+                    const rankedModalPlayers = formPlayerSearch.trim()
+                      ? rankRosterPlayersForMember(rosterPlayers, {
+                          memberName: formName,
+                          memberKana: formKana,
+                          searchQuery: formPlayerSearch,
+                        })
+                      : allRankedModalPlayers;
+                    const suggestedModalPlayers = allRankedModalPlayers.filter(
+                      (p) => p.isExactNameMatch || p.isSameSurnameMatch
+                    );
+                    const selfPlayerOptions = [
+                      {
+                        value: "",
+                        label: "未紐付け（選択しない）",
+                      },
+                      ...allRankedModalPlayers.map((p) => {
+                        const isCurrentSelf = Boolean(
+                          editingMember?.userId &&
+                            p.linkedUserId === editingMember.userId
+                        );
+                        return {
+                          value: p.id,
+                          label: `#${p.uniformNumber} ${p.name}`,
+                          sublabel: isCurrentSelf
+                            ? "現在このメンバーに紐付け中"
+                            : p.linkedMemberName
+                            ? `現在「${p.linkedMemberName}」と連携中（保存で切替）`
+                            : p.nameKana || undefined,
+                          badge: isCurrentSelf
+                            ? "現在の紐付け"
+                            : p.isExactNameMatch
+                            ? "同名一致"
+                            : p.isSameSurnameMatch
+                            ? "同姓候補"
+                            : p.linkedUserId
+                            ? "他連携中"
+                            : undefined,
+                          badgeTone: (isCurrentSelf || p.isExactNameMatch
+                            ? "emerald"
+                            : p.isSameSurnameMatch
+                            ? "amber"
+                            : "slate") as LiffSelectBadgeTone,
+                        };
+                      }),
+                    ];
+
+                    return (
+                      <div className="p-3 rounded-xl bg-muted/40 border border-border space-y-2.5">
+                        {isPlayerMode ? (
+                          <div className="space-y-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <div>
+                                <div className="text-[11px] font-black text-foreground">
+                                  ⚾ 選手名簿（本人データ）との紐付け
+                                </div>
+                                <div className="text-[10px] font-bold text-muted-foreground">
+                                  マイプロフィール・個人成長レポート・出欠回答と連動
+                                </div>
+                              </div>
+                              {formSelfPlayerId && (
+                                <button
+                                  type="button"
+                                  onClick={() => setFormSelfPlayerId("")}
+                                  className="px-2 py-0.5 rounded-lg border border-border bg-card text-[10px] font-bold text-muted-foreground hover:text-rose-600 cursor-pointer shrink-0"
+                                >
+                                  解除
+                                </button>
+                              )}
+                            </div>
+
+                            {canLinkSelfPlayer ? (
+                              <>
+                                {!formSelfPlayerId &&
+                                  suggestedModalPlayers.length > 0 && (
+                                    <div className="flex items-center gap-1.5 flex-wrap">
+                                      <span className="text-[10px] font-black text-amber-700 dark:text-amber-300">
+                                        ⚡ 候補:
+                                      </span>
+                                      {suggestedModalPlayers
+                                        .slice(0, 3)
+                                        .map((cand) => (
+                                          <button
+                                            key={cand.id}
+                                            type="button"
+                                            onClick={() =>
+                                              setFormSelfPlayerId(cand.id)
+                                            }
+                                            className="px-2 py-0.5 rounded-lg border border-amber-500/40 bg-amber-500/12 hover:bg-amber-500/20 text-foreground text-[10.5px] font-black cursor-pointer"
+                                          >
+                                            ＋ #{cand.uniformNumber} {cand.name}
+                                          </button>
+                                        ))}
+                                    </div>
+                                  )}
+
+                                <LiffSelect
+                                  value={formSelfPlayerId}
+                                  onChange={(val) => setFormSelfPlayerId(val)}
+                                  options={selfPlayerOptions}
+                                  title="本人の選手名簿データを選択"
+                                  accent="teal"
+                                  size="md"
+                                  className="w-full bg-card"
+                                />
+                              </>
+                            ) : (
+                              <div className="p-2.5 rounded-lg bg-card border border-border text-[10.5px] font-bold text-muted-foreground leading-relaxed">
+                                LINE未連携メンバーのため、選手本人データ（#背番号）との1対1紐付けはご本人のLINE参加後（「LINEアカウントと統合」後）に設定できます。
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <>
+                            <div className="space-y-2">
+                              <div className="flex items-center justify-between gap-2">
+                                <div>
+                                  <div className="text-[11px] font-black text-foreground">
+                                    👪 お子様（選手）の親子・兄弟紐付け
+                                  </div>
+                                  <div className="text-[10px] font-bold text-muted-foreground">
+                                    出欠回答・世帯名寄せ・名鑑プロフィール編集権限と連動
+                                  </div>
+                                </div>
+                                {formChildIds.length > 0 ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => setFormChildIds([])}
+                                    className="px-2 py-0.5 rounded-lg border border-border bg-card text-[10px] font-bold text-muted-foreground hover:text-rose-600 cursor-pointer shrink-0"
+                                  >
+                                    すべて解除 ({formChildIds.length})
+                                  </button>
+                                ) : (
+                                  <span className="text-[10px] font-bold text-muted-foreground shrink-0">
+                                    複数選択可
+                                  </span>
+                                )}
+                              </div>
+
+                              {/* 選択済みのお子様ピル */}
+                              {formChildIds.length > 0 && (
+                                <div className="flex flex-wrap gap-1">
+                                  {formChildIds.map((cid) => {
+                                    const p = rosterPlayerById.get(cid);
+                                    if (!p) return null;
+                                    return (
+                                      <button
+                                        key={cid}
+                                        type="button"
+                                        onClick={() => toggleFormChildId(cid)}
+                                        className="px-2 py-0.5 rounded-lg bg-emerald-600 text-white text-[10.5px] font-black inline-flex items-center gap-1 cursor-pointer"
+                                      >
+                                        <span>
+                                          ✓ #{p.uniformNumber} {p.name}
+                                        </span>
+                                        <X className="w-3 h-3" />
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              )}
+
+                              {/* 同じ苗字のワンタップ候補チップ */}
+                              {!formPlayerSearch.trim() &&
+                                suggestedModalPlayers.some(
+                                  (cand) => !formChildIds.includes(cand.id)
+                                ) && (
+                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                    <span className="text-[10px] font-black text-amber-700 dark:text-amber-300">
+                                      ⚡ 同姓候補:
+                                    </span>
+                                    {suggestedModalPlayers.map((cand) => {
+                                      if (formChildIds.includes(cand.id)) {
+                                        return null;
+                                      }
+                                      return (
+                                        <button
+                                          key={cand.id}
+                                          type="button"
+                                          onClick={() =>
+                                            toggleFormChildId(cand.id)
+                                          }
+                                          className="px-2 py-0.5 rounded-lg border border-amber-500/40 bg-amber-500/12 hover:bg-amber-500/20 text-foreground text-[10.5px] font-black cursor-pointer"
+                                        >
+                                          ＋ #{cand.uniformNumber} {cand.name}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                )}
+
+                              {/* 選手検索バー（6名以上のとき表示） */}
+                              {rosterPlayers.length >= 6 && (
+                                <div className="relative">
+                                  <Search className="w-3.5 h-3.5 text-muted-foreground absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                                  <input
+                                    type="text"
+                                    value={formPlayerSearch}
+                                    onChange={(e) =>
+                                      setFormPlayerSearch(e.target.value)
+                                    }
+                                    placeholder="背番号・選手名で絞り込み..."
+                                    className="w-full h-8 pl-8 pr-7 rounded-lg border border-border bg-card text-foreground text-[11px] font-bold"
+                                  />
+                                  {formPlayerSearch && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setFormPlayerSearch("")}
+                                      className="w-5 h-5 rounded-md text-muted-foreground hover:text-foreground flex items-center justify-center absolute right-1.5 top-1/2 -translate-y-1/2 cursor-pointer"
+                                    >
+                                      <X className="w-3 h-3" />
+                                    </button>
+                                  )}
+                                </div>
+                              )}
+
+                              {/* 2列スクロール選手ピッカー */}
+                              {rankedModalPlayers.length === 0 ? (
+                                <div className="p-2 rounded-lg bg-card border border-border text-center text-[10.5px] font-bold text-muted-foreground">
+                                  該当する選手がいません
+                                </div>
+                              ) : (
+                                <div className="grid grid-cols-2 gap-1.5 max-h-40 overflow-y-auto pr-0.5">
+                                  {rankedModalPlayers.map((p) => {
+                                    const checked = formChildIds.includes(p.id);
+                                    return (
+                                      <button
+                                        key={p.id}
+                                        type="button"
+                                        onClick={() => toggleFormChildId(p.id)}
+                                        className={cn(
+                                          "px-2.5 py-1.5 rounded-lg border text-left text-[11px] flex items-center justify-between gap-1 cursor-pointer transition-colors",
+                                          checked
+                                            ? "bg-emerald-600 text-white border-emerald-600 font-black"
+                                            : p.isSameSurnameMatch ||
+                                              p.isExactNameMatch
+                                            ? "bg-amber-500/10 text-foreground border-amber-500/40 font-black"
+                                            : "bg-card text-foreground border-border hover:bg-muted font-bold"
+                                        )}
+                                      >
+                                        <span className="truncate">
+                                          #{p.uniformNumber} {p.name}
+                                        </span>
+                                        {checked ? (
+                                          <Check className="w-3.5 h-3.5 shrink-0" />
+                                        ) : p.isSameSurnameMatch ||
+                                          p.isExactNameMatch ? (
+                                          <span className="text-[9px] font-black text-amber-700 dark:text-amber-300 shrink-0">
+                                            候補
+                                          </span>
+                                        ) : null}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </div>
+
+                            {/* 草野球・選手兼任監督／コーチ向けの本人選手データ紐付け */}
+                            {canLinkSelfPlayer &&
+                              (showSelfPlayerInAdultMode ||
+                              Boolean(formSelfPlayerId) ||
+                              formSubRoles.includes("player") ? (
+                                <div className="pt-2 border-t border-border space-y-1.5">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="text-[10.5px] font-black text-foreground">
+                                      ⚾ 選手本人データの紐付け（草野球・選手兼任向け）
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        if (formSelfPlayerId) {
+                                          setFormSelfPlayerId("");
+                                        } else if (
+                                          !formSubRoles.includes("player")
+                                        ) {
+                                          setShowSelfPlayerInAdultMode(false);
+                                        }
+                                      }}
+                                      className="text-[10px] font-bold text-muted-foreground hover:text-rose-600 cursor-pointer shrink-0"
+                                    >
+                                      {formSelfPlayerId ? "解除" : "閉じる"}
+                                    </button>
+                                  </div>
+                                  <LiffSelect
+                                    value={formSelfPlayerId}
+                                    onChange={(val) => setFormSelfPlayerId(val)}
+                                    options={selfPlayerOptions}
+                                    title="ご本人の選手名簿データを選択"
+                                    accent="teal"
+                                    size="sm"
+                                    className="w-full bg-card"
+                                  />
+                                </div>
+                              ) : (
+                                <div className="pt-1.5 border-t border-border/70">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setShowSelfPlayerInAdultMode(true)
+                                    }
+                                    className="text-[10.5px] font-black text-primary hover:underline inline-flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <Plus className="w-3 h-3" />
+                                    <span>
+                                      ご本人も選手名簿（草野球・選手兼任）に紐付ける
+                                    </span>
+                                  </button>
+                                </div>
+                              ))}
+                          </>
+                        )}
+                      </div>
+                    );
+                  })()
+                )}
 
                 {/* 当番班・担当サブラベル */}
                 <div className="space-y-1.5">

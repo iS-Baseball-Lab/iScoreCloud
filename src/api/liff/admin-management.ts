@@ -37,6 +37,10 @@ import {
   type EquipmentSetCategory,
   type EquipmentSetItem,
 } from "@/lib/liff/equipment-sets-schema";
+import {
+  cleanupDeletedMemberPlayerLinks,
+  syncAdminMemberPlayerLinks,
+} from "@/lib/liff/admin-member-links";
 import { parsePlayerProfileDetails } from "@/lib/liff/player-profile-schema";
 import { deleteR2UrlsSafely } from "@/lib/r2-cleanup";
 import {
@@ -1746,6 +1750,8 @@ liffAdminMgmtRouter.post("/roles/member", async (c) => {
     role?: string;
     subRoles?: string[];
     subLabel?: string;
+    childIds?: string[];
+    selfPlayerId?: string | null;
   };
 
   const resolved = await resolveAdminMgmtContext(c, body.teamId || "", body.userId);
@@ -1758,7 +1764,7 @@ liffAdminMgmtRouter.post("/roles/member", async (c) => {
       success: true,
       isDemo: true,
       message: body.memberId
-        ? "権限・メンバー情報を更新しました（デモ）"
+        ? "メンバー情報・選手紐付けを更新しました（デモ）"
         : "メンバーを事前登録しました（デモ）",
     });
   }
@@ -1900,8 +1906,17 @@ liffAdminMgmtRouter.post("/roles/member", async (c) => {
         .where(eq(teams.id, ctx.teamId));
     }
 
+    await syncAdminMemberPlayerLinks(db, {
+      teamId: ctx.teamId,
+      memberId: body.memberId,
+      memberUserId: target.userId,
+      memberName: memberUpdate.name || target.name || "メンバー",
+      childIds: body.childIds,
+      selfPlayerId: body.selfPlayerId,
+    });
+
     invalidateCallerTeamAccessBurstCache();
-    return c.json({ success: true, message: "権限・メンバー情報を更新しました" });
+    return c.json({ success: true, message: "メンバー情報・選手紐付けを更新しました" });
   }
 
   // 新規手動事前登録
@@ -1934,11 +1949,20 @@ liffAdminMgmtRouter.post("/roles/member", async (c) => {
       .where(eq(teams.id, ctx.teamId));
   }
 
+  await syncAdminMemberPlayerLinks(db, {
+    teamId: ctx.teamId,
+    memberId: newMemberId,
+    memberUserId: null,
+    memberName: newName,
+    childIds: body.childIds,
+    selfPlayerId: body.selfPlayerId,
+  });
+
   invalidateCallerTeamAccessBurstCache();
   return c.json({
     success: true,
     memberId: newMemberId,
-    message: `「${newName}」さんを事前登録しました`,
+    message: `「${newName}」さんを登録しました`,
   });
 });
 
@@ -2011,6 +2035,18 @@ liffAdminMgmtRouter.delete("/roles/member/:memberId", async (c) => {
       400
     );
   }
+
+  const remainingActiveUserIds = new Set<string>(
+    allActive
+      .filter((m) => m.id !== memberId && Boolean(m.userId))
+      .map((m) => m.userId as string)
+  );
+  await cleanupDeletedMemberPlayerLinks(db, {
+    teamId: ctx.teamId,
+    memberId,
+    deletedUserId: target.userId,
+    remainingActiveUserIds,
+  });
 
   await db
     .delete(teamMembers)

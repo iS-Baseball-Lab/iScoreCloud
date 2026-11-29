@@ -91,6 +91,7 @@ import {
   loadTeamPlayerConditionPeriodsMap,
 } from "@/lib/player-roster-cleanup";
 import { ensureAllSchemasOnce, ensureEventColumns, ensureRulesTable, ensureLinksTable, ensureMemberOrderColumn, ensureStatusConfigColumn, ensureMemberSubLabelsColumn, ensureMatchLineupColumns, ensurePlayerProfileColumns, ensurePlayerConditionPeriodsTable, ensureVenuesColumns, ensureScheduleDefaultTimesColumn } from "@/lib/db-helper";
+import { syncAdminMemberPlayerLinks } from "@/lib/liff/admin-member-links";
 import { deleteR2UrlsSafely } from "@/lib/r2-cleanup";
 import {
   parseSubLinksJson,
@@ -9935,7 +9936,7 @@ app.get("/admin/dashboard", async (c) => {
       pendingRequests: [
         {
           memberId: "demo-pending-1",
-          userId: null,
+          userId: "demo-req-u1",
           name: "鈴木 健一",
           nameKana: "スズキ ケンイチ",
           memberType: "father",
@@ -9946,7 +9947,7 @@ app.get("/admin/dashboard", async (c) => {
         },
         {
           memberId: "demo-pending-2",
-          userId: null,
+          userId: "demo-req-u2",
           name: "佐藤 美咲",
           nameKana: "サトウ ミサキ",
           memberType: "mother",
@@ -9969,6 +9970,8 @@ app.get("/admin/dashboard", async (c) => {
           phone: "090-0000-1111",
           isLineLinked: true,
           linkedChildren: [],
+          selfPlayerId: null,
+          selfPlayerName: null,
           playerUniformNumber: null,
         },
         {
@@ -9990,6 +9993,8 @@ app.get("/admin/dashboard", async (c) => {
               uniformNumber: "6",
             },
           ],
+          selfPlayerId: null,
+          selfPlayerName: null,
           playerUniformNumber: null,
         },
         {
@@ -10011,6 +10016,8 @@ app.get("/admin/dashboard", async (c) => {
               uniformNumber: "1",
             },
           ],
+          selfPlayerId: null,
+          selfPlayerName: null,
           playerUniformNumber: null,
         },
         {
@@ -10032,6 +10039,8 @@ app.get("/admin/dashboard", async (c) => {
               uniformNumber: "2",
             },
           ],
+          selfPlayerId: null,
+          selfPlayerName: null,
           playerUniformNumber: null,
         },
         {
@@ -10059,6 +10068,8 @@ app.get("/admin/dashboard", async (c) => {
               uniformNumber: "18",
             },
           ],
+          selfPlayerId: null,
+          selfPlayerName: null,
           playerUniformNumber: null,
         },
         {
@@ -10080,6 +10091,8 @@ app.get("/admin/dashboard", async (c) => {
               uniformNumber: "8",
             },
           ],
+          selfPlayerId: null,
+          selfPlayerName: null,
           playerUniformNumber: null,
         },
         {
@@ -10094,7 +10107,65 @@ app.get("/admin/dashboard", async (c) => {
           phone: "",
           isLineLinked: true,
           linkedChildren: [],
+          selfPlayerId: "demo-p-4",
+          selfPlayerName: "鈴木 翔太",
           playerUniformNumber: "10",
+        },
+      ],
+      rosterPlayers: [
+        {
+          id: "demo-p-2",
+          name: "高橋 陸",
+          nameKana: "タカハシ リク",
+          uniformNumber: "1",
+          linkedUserId: null,
+          linkedMemberId: null,
+          linkedMemberName: null,
+        },
+        {
+          id: "demo-p-3",
+          name: "伊藤 蒼",
+          nameKana: "イトウ アオイ",
+          uniformNumber: "2",
+          linkedUserId: null,
+          linkedMemberId: null,
+          linkedMemberName: null,
+        },
+        {
+          id: "demo-p-1",
+          name: "山田 健太",
+          nameKana: "ヤマダ ケンタ",
+          uniformNumber: "6",
+          linkedUserId: null,
+          linkedMemberId: null,
+          linkedMemberName: null,
+        },
+        {
+          id: "demo-p-6",
+          name: "佐藤 蓮",
+          nameKana: "サトウ レン",
+          uniformNumber: "8",
+          linkedUserId: null,
+          linkedMemberId: null,
+          linkedMemberName: null,
+        },
+        {
+          id: "demo-p-4",
+          name: "鈴木 翔太",
+          nameKana: "スズキ ショウタ",
+          uniformNumber: "10",
+          linkedUserId: "user-7",
+          linkedMemberId: "demo-mem-7",
+          linkedMemberName: "鈴木 翔太",
+        },
+        {
+          id: "demo-p-5",
+          name: "鈴木 陽太",
+          nameKana: "スズキ ヒナタ",
+          uniformNumber: "18",
+          linkedUserId: null,
+          linkedMemberId: null,
+          linkedMemberName: null,
         },
       ],
       presetDutyGroups: ["1班", "2班", "3班", "4班"],
@@ -10175,6 +10246,7 @@ app.get("/admin/dashboard", async (c) => {
           nameKana: players.nameKana,
           uniformNumber: players.uniformNumber,
           userId: players.userId,
+          isActive: players.isActive,
         })
         .from(players)
         .where(eq(players.teamId, teamId))
@@ -10300,7 +10372,10 @@ app.get("/admin/dashboard", async (c) => {
       string,
       { id: string; name: string; nameKana: string; uniformNumber: string }
     >();
-    const playerUniformByUserId = new Map<string, string>();
+    const selfPlayerByUserId = new Map<
+      string,
+      { id: string; name: string; uniformNumber: string }
+    >();
     for (const p of playersList) {
       playerById.set(p.id, {
         id: p.id,
@@ -10308,10 +10383,45 @@ app.get("/admin/dashboard", async (c) => {
         nameKana: p.nameKana || "",
         uniformNumber: p.uniformNumber || "",
       });
-      if (p.userId && p.uniformNumber) {
-        playerUniformByUserId.set(p.userId, p.uniformNumber);
+      if (p.userId && p.isActive !== false) {
+        selfPlayerByUserId.set(p.userId, {
+          id: p.id,
+          name: p.name || "",
+          uniformNumber: p.uniformNumber || "",
+        });
       }
     }
+
+    const activeMemberByUserId = new Map<
+      string,
+      { memberId: string; name: string }
+    >();
+    for (const m of allMembers) {
+      if (m.status === "active" && m.userId && !activeMemberByUserId.has(m.userId)) {
+        activeMemberByUserId.set(m.userId, {
+          memberId: m.memberId,
+          name: m.name || "名称未設定",
+        });
+      }
+    }
+
+    const rosterPlayers = playersList
+      .filter((p) => p.isActive !== false)
+      .map((p) => {
+        const linkedMem = p.userId ? activeMemberByUserId.get(p.userId) : undefined;
+        return {
+          id: p.id,
+          name: p.name || "",
+          nameKana: p.nameKana || "",
+          uniformNumber: p.uniformNumber || "",
+          linkedUserId: p.userId || null,
+          linkedMemberId: linkedMem?.memberId || null,
+          linkedMemberName: linkedMem?.name || null,
+        };
+      })
+      .sort((a, b) =>
+        a.uniformNumber.localeCompare(b.uniformNumber, "ja", { numeric: true })
+      );
 
     const childrenByParentId = new Map<
       string,
@@ -10368,10 +10478,7 @@ app.get("/admin/dashboard", async (c) => {
         const normRole = (m.role || "parent").toLowerCase();
         const safeRole = validRoleSet.has(normRole) ? normRole : "parent";
         const linkedChildren = childrenByParentId.get(m.memberId) || [];
-        const playerUniformNumber =
-          m.userId && (safeRole === "player" || m.memberType === "player")
-            ? playerUniformByUserId.get(m.userId) || null
-            : null;
+        const selfPlayer = m.userId ? selfPlayerByUserId.get(m.userId) : undefined;
         return {
           memberId: m.memberId,
           userId: m.userId,
@@ -10386,7 +10493,9 @@ app.get("/admin/dashboard", async (c) => {
           isLineLinked: Boolean(m.userId),
           joinedAt: m.joinedAt ? new Date(m.joinedAt).toISOString() : undefined,
           linkedChildren,
-          playerUniformNumber,
+          selfPlayerId: selfPlayer?.id || null,
+          selfPlayerName: selfPlayer?.name || null,
+          playerUniformNumber: selfPlayer?.uniformNumber || null,
         };
       })
       .sort((a, b) => {
@@ -10416,10 +10525,11 @@ app.get("/admin/dashboard", async (c) => {
       stats: {
         pendingCount: canManage ? pendingRequests.length : 0,
         activeCount: activeMembers.length,
-        playerCount: playersList.length,
+        playerCount: playersList.filter((p) => p.isActive !== false).length,
       },
       pendingRequests: canManage ? pendingRequests : [],
       activeMembers: canManage ? activeMembers : [],
+      rosterPlayers: canManage ? rosterPlayers : [],
       presetDutyGroups: canManage ? presetDutyGroups : [],
       roleSettings: roleDefinitions
         .filter((d) => !d.isBuiltin || Boolean(d.customLabel))
@@ -10452,6 +10562,10 @@ app.post("/admin/requests/action", async (c) => {
       memberId?: string;
       action?: string;
       role?: string;
+      subRoles?: string[];
+      subLabel?: string;
+      childIds?: string[];
+      selfPlayerId?: string | null;
     };
     const { teamId, memberId, action, role: rawRole = "parent" } = body;
 
@@ -10473,11 +10587,27 @@ app.post("/admin/requests/action", async (c) => {
     }
 
     if (action === "approve") {
-      const tRow = await db
-        .select({ rolePermissionsJson: teams.rolePermissionsJson })
-        .from(teams)
-        .where(eq(teams.id, teamId))
-        .get();
+      const [tRow, targetMemberRow] = await Promise.all([
+        db
+          .select({
+            rolePermissionsJson: teams.rolePermissionsJson,
+            memberSubLabels: teams.memberSubLabels,
+          })
+          .from(teams)
+          .where(eq(teams.id, teamId))
+          .get(),
+        db
+          .select({
+            id: teamMembers.id,
+            userId: teamMembers.userId,
+            name: teamMembers.name,
+            memberType: teamMembers.memberType,
+          })
+          .from(teamMembers)
+          .where(and(eq(teamMembers.id, memberId), eq(teamMembers.teamId, teamId)))
+          .get(),
+      ]);
+
       const roleDefs = parseTeamRoleDefinitions(
         tRow?.rolePermissionsJson,
         null
@@ -10485,11 +10615,57 @@ app.post("/admin/requests/action", async (c) => {
       const validSet = new Set(roleDefs.map((d) => d.role.toLowerCase()));
       const normalizedRole = rawRole.trim().toLowerCase();
       const safeRole = validSet.has(normalizedRole) ? normalizedRole : "parent";
+      const safeSubRoles = Array.isArray(body.subRoles)
+        ? Array.from(
+            new Set(
+              body.subRoles
+                .map((s) => String(s || "").trim().toLowerCase())
+                .filter((s) => validSet.has(s) && s !== safeRole)
+            )
+          )
+        : [];
+
+      const approveUpdate: Partial<typeof teamMembers.$inferInsert> = {
+        status: "active",
+        role: safeRole,
+      };
+      if (safeSubRoles.length > 0) {
+        approveUpdate.subRoles = JSON.stringify(safeSubRoles);
+      }
+      if (safeRole === "player") {
+        approveUpdate.memberType = "player";
+      }
 
       await db
         .update(teamMembers)
-        .set({ status: "active", role: safeRole })
+        .set(approveUpdate)
         .where(and(eq(teamMembers.id, memberId), eq(teamMembers.teamId, teamId)));
+
+      if (body.subLabel !== undefined && body.subLabel.trim()) {
+        let currentMap: Record<string, string> = {};
+        try {
+          if (tRow?.memberSubLabels) {
+            currentMap = JSON.parse(tRow.memberSubLabels) as Record<
+              string,
+              string
+            >;
+          }
+        } catch {}
+        currentMap[memberId] = body.subLabel.trim();
+        await db
+          .update(teams)
+          .set({ memberSubLabels: JSON.stringify(currentMap) })
+          .where(eq(teams.id, teamId));
+      }
+
+      await syncAdminMemberPlayerLinks(db, {
+        teamId,
+        memberId,
+        memberUserId: targetMemberRow?.userId,
+        memberName: targetMemberRow?.name || "メンバー",
+        childIds: body.childIds,
+        selfPlayerId: body.selfPlayerId,
+      });
 
       invalidateCallerTeamAccessBurstCache();
       return c.json({ success: true, message: "参加申請を承認しました" });
