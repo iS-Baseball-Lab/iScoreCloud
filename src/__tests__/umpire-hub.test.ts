@@ -11,7 +11,10 @@ import {
 import {
   buildDemoUmpireHubBundle,
   buildUmpireTrackRecordCsv,
+  classifyUmpireMemberCategories,
   computeMemberUmpireTrackRecords,
+  isMemberVisibleInUmpireSkillList,
+  parseTeamUmpireSettings,
   resolveEffectiveMatchUmpirePlan,
   syncMatchDayOpsWithUmpirePlan,
 } from "@/lib/liff/umpire-schema";
@@ -253,10 +256,15 @@ describe("umpire-schema (match_day_ops 双方向同期・派遣実績集計)", (
     expect(csv).toContain("田中 パパ");
   });
 
-  it("registers /liff/umpire in quick menu and bottom nav without disturbing baseball_board adjacency", () => {
+  it("registers /liff/umpire under player_docs (ルール・資料) without disturbing baseball_board adjacency", () => {
     const umpItem = QUICK_MENU_CATALOG.find((i) => i.id === "umpire");
     expect(umpItem?.href).toBe("/liff/umpire");
+    expect(umpItem?.category).toBe("player_docs");
     expect(getBottomNavLabel("umpire")).toBe("審判サポート");
+
+    const linksIdx = QUICK_MENU_CATALOG.findIndex((i) => i.id === "links");
+    const umpIdx = QUICK_MENU_CATALOG.findIndex((i) => i.id === "umpire");
+    expect(umpIdx).toBe(linksIdx + 1);
 
     const relatedIdx = QUICK_MENU_CATALOG.findIndex(
       (i) => i.id === "related_teams"
@@ -265,5 +273,92 @@ describe("umpire-schema (match_day_ops 双方向同期・派遣実績集計)", (
       (i) => i.id === "baseball_board"
     );
     expect(boardIdx).toBe(relatedIdx + 1);
+  });
+
+  it("classifies member categories (staff/father/mother/player/other) and filters skill list according to TeamUmpireSettings", () => {
+    const demo = buildDemoUmpireHubBundle("2026-11-01");
+    const defaultSettings = parseTeamUmpireSettings(null);
+    expect(defaultSettings.enabledSkillCategories).toEqual([
+      "staff",
+      "father",
+      "other",
+    ]);
+
+    const profileMap = new Map(
+      demo.skillProfiles.map((p) => [p.memberId, p])
+    );
+
+    const defaultVisibleIds = demo.adultMembers
+      .filter((m) =>
+        isMemberVisibleInUmpireSkillList({
+          member: m,
+          profile: profileMap.get(m.id) || null,
+          settings: defaultSettings,
+        })
+      )
+      .map((m) => m.id);
+
+    // 標準設定（スタッフ・父・その他）では監督・パパ・OBは表示され、母（スコアラー兼務含む）や選手は非表示
+    expect(defaultVisibleIds).toContain("demo-m-1"); // 山下 監督 (staff)
+    expect(defaultVisibleIds).toContain("demo-m-2"); // 田中 パパ (staff & father, role: umpire)
+    expect(defaultVisibleIds).toContain("demo-m-4"); // 鈴木 パパ (father)
+    expect(defaultVisibleIds).toContain("demo-m-11"); // 中村 OB (other)
+    expect(defaultVisibleIds).not.toContain("demo-m-9"); // 佐藤 ママ (mother + scorer)
+    expect(defaultVisibleIds).not.toContain("player:demo-p-1"); // 鈴木 蓮 (player)
+
+    // 「母」と「選手」をONにすると両方表示される
+    const withMotherAndPlayer = parseTeamUmpireSettings({
+      enabledSkillCategories: ["staff", "father", "mother", "player"],
+    });
+    const expandedVisibleIds = demo.adultMembers
+      .filter((m) =>
+        isMemberVisibleInUmpireSkillList({
+          member: m,
+          profile: profileMap.get(m.id) || null,
+          settings: withMotherAndPlayer,
+        })
+      )
+      .map((m) => m.id);
+    expect(expandedVisibleIds).toContain("demo-m-9");
+    expect(expandedVisibleIds).toContain("player:demo-p-1");
+
+    // 氏名のキーワードなし保護者でも手動カテゴリー上書き（memberCategory: "mother"）で正確に母として扱われる
+    const ambiguousParent = classifyUmpireMemberCategories({
+      memberType: "parent",
+      role: "parent",
+      name: "佐藤 美咲",
+      hasKids: true,
+      categoryOverride: "mother",
+    });
+    expect(ambiguousParent.effectiveCategories).toEqual(["mother"]);
+    expect(ambiguousParent.primaryCategory).toBe("mother");
+
+    // 父のみ有効にしても、役職「審判」メンバーは alwaysIncludeUmpireRole=true により常時表示される
+    const pureUmpireStaff = {
+      id: "m-ump-staff",
+      name: "佐々木 審判員",
+      nameKana: "ささき",
+      memberType: "other",
+      role: "umpire",
+      subRoles: [],
+      isFatherOrStaff: true,
+      isMe: false,
+      ...classifyUmpireMemberCategories({
+        memberType: "other",
+        role: "umpire",
+        name: "佐々木 審判員",
+        hasKids: false,
+      }),
+    };
+    expect(
+      isMemberVisibleInUmpireSkillList({
+        member: pureUmpireStaff,
+        profile: null,
+        settings: parseTeamUmpireSettings({
+          enabledSkillCategories: ["father"],
+          alwaysIncludeUmpireRole: true,
+        }),
+      })
+    ).toBe(true);
   });
 });

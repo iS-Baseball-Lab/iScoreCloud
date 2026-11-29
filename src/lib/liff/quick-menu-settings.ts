@@ -143,6 +143,7 @@ const AMBER_DOCS_ITEM_IDS: ReadonlySet<QuickMenuItemId> = new Set([
   "faq",
   "documents",
   "links",
+  "umpire",
 ]);
 
 const SLATE_SETTINGS_ITEM_IDS: ReadonlySet<QuickMenuItemId> = new Set([
@@ -341,17 +342,6 @@ export const QUICK_MENU_CATALOG: readonly QuickMenuItemDef[] = [
     tone: "primary",
     icon: Gamepad2,
   },
-  {
-    id: "umpire",
-    label: "審判サポート・派遣",
-    shortLabel: "審判サポート",
-    description: "立ち位置図解・判定カンペ・割当実績",
-    badge: "審判",
-    href: "/liff/umpire",
-    category: "schedule_match",
-    tone: "amber",
-    icon: Scale,
-  },
 
   // 📖 選手・資料（チーム・選手 ➔ 写真・応援 ➔ ルール・資料）
   {
@@ -463,6 +453,17 @@ export const QUICK_MENU_CATALOG: readonly QuickMenuItemDef[] = [
     category: "player_docs",
     tone: "amber",
     icon: Link2,
+  },
+  {
+    id: "umpire",
+    label: "審判サポート・派遣",
+    shortLabel: "審判サポート",
+    description: "立ち位置図解・判定カンペ・割当実績",
+    badge: "審判",
+    href: "/liff/umpire",
+    category: "player_docs",
+    tone: "amber",
+    icon: Scale,
   },
 
   // ⚙️ 設定・管理（個人設定 ➔ 運用・規定 ➔ チーム管理）

@@ -2970,7 +2970,7 @@ function LiffAdminDashboardContent() {
                           規定の役職（呼称・権限のカスタマイズ）
                         </h3>
                         <p className="text-[10px] font-bold text-slate-300 truncate">
-                          規定8役職の呼び名と7つの機能権限をチームに合わせて調整
+                          規定{BUILTIN_ROLE_MASTER_LIST.length}役職の呼び名と7つの機能権限をチームに合わせて調整
                         </p>
                       </div>
                     </div>
@@ -3440,6 +3440,10 @@ function LiffAdminDashboardContent() {
                         val === "staff"
                       ) {
                         setFormMemberType("staff");
+                      } else if (val === "umpire") {
+                        if (!editingMember) {
+                          setFormMemberType("staff");
+                        }
                       } else if (val === "player") {
                         setFormMemberType("player");
                       } else if (val === "parent") {

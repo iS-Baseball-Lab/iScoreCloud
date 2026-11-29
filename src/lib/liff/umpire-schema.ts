@@ -236,14 +236,88 @@ export const UMPIRE_UNIFORM_PRESETS: readonly string[] = [
   "球審防具一式（チーム共用バッグ持参）＋ハケ・インジケーター",
 ];
 
+export type UmpireMemberCategoryKey =
+  | "staff"
+  | "father"
+  | "mother"
+  | "player"
+  | "other";
+
+export type UmpireMemberCategoryOverride = "auto" | UmpireMemberCategoryKey;
+
+export interface UmpireMemberCategoryMeta {
+  id: UmpireMemberCategoryKey;
+  label: string;
+  shortLabel: string;
+  emoji: string;
+  description: string;
+  badgeTone: "primary" | "teal" | "amber" | "emerald" | "slate";
+}
+
+export const UMPIRE_MEMBER_CATEGORY_OPTIONS: ReadonlyArray<UmpireMemberCategoryMeta> = [
+  {
+    id: "staff",
+    label: "スタッフ（監督・コーチ・審判等）",
+    shortLabel: "スタッフ",
+    emoji: "🧢",
+    description: "監督・コーチ・審判・スコアラー・スタッフ",
+    badgeTone: "primary",
+  },
+  {
+    id: "father",
+    label: "父（お父さん保護者）",
+    shortLabel: "父",
+    emoji: "👨",
+    description: "お子様が在籍するお父さん（お父さんコーチも該当）",
+    badgeTone: "teal",
+  },
+  {
+    id: "mother",
+    label: "母（お母さん保護者）",
+    shortLabel: "母",
+    emoji: "👩",
+    description: "お子様が在籍するお母さん",
+    badgeTone: "amber",
+  },
+  {
+    id: "player",
+    label: "選手（草野球・学生の選手審判等）",
+    shortLabel: "選手",
+    emoji: "⚾",
+    description: "在籍選手（草野球・中学・高校等の選手審判に対応）",
+    badgeTone: "emerald",
+  },
+  {
+    id: "other",
+    label: "その他（OB・外部協力者等）",
+    shortLabel: "その他",
+    emoji: "👤",
+    description: "OB・審判協力者など上記以外のメンバー",
+    badgeTone: "slate",
+  },
+];
+
+export const DEFAULT_ENABLED_UMPIRE_SKILL_CATEGORIES: ReadonlyArray<UmpireMemberCategoryKey> =
+  ["staff", "father", "other"];
+
+export interface TeamUmpireSettings {
+  enabledSkillCategories: UmpireMemberCategoryKey[];
+  alwaysIncludeUmpireRole: boolean;
+  alwaysIncludeRegisteredSkills: boolean;
+}
+
 export interface UmpireAdultMemberSummary {
   id: string;
   name: string;
   nameKana: string;
   memberType: string;
   role: string;
+  subRoles?: string[];
   subLabel?: string | null;
   childSummary?: string | null;
+  effectiveCategories?: UmpireMemberCategoryKey[];
+  primaryCategory?: UmpireMemberCategoryKey;
+  hasUmpireRole?: boolean;
   isFatherOrStaff: boolean;
   isMe: boolean;
 }
@@ -252,6 +326,7 @@ export interface TeamUmpireSkillProfile {
   id: string;
   memberId: string;
   memberName: string;
+  memberCategory?: UmpireMemberCategoryOverride;
   certification: UmpireCertificationId;
   canPlate: boolean;
   plateScope: UmpirePlateScope;
@@ -343,6 +418,7 @@ export interface MemberUmpireTrackRecord {
 
 export interface UmpireHubBundle {
   myMemberId: string | null;
+  umpireSettings: TeamUmpireSettings;
   adultMembers: UmpireAdultMemberSummary[];
   skillProfiles: TeamUmpireSkillProfile[];
   matchPlans: MatchUmpirePlanItem[];
@@ -350,6 +426,9 @@ export interface UmpireHubBundle {
   trackRecords: MemberUmpireTrackRecord[];
 }
 
+const VALID_MEMBER_CATEGORIES = new Set<UmpireMemberCategoryKey>(
+  UMPIRE_MEMBER_CATEGORY_OPTIONS.map((c) => c.id)
+);
 const VALID_CERTS = new Set<UmpireCertificationId>(
   UMPIRE_CERTIFICATION_OPTIONS.map((o) => o.id)
 );
@@ -390,6 +469,319 @@ const VALID_POSITION_CODES = new Set<UmpirePositionCode>([
   "SUB",
   "CLINIC",
 ]);
+
+export function getUmpireMemberCategoryMeta(
+  cat: UmpireMemberCategoryKey
+): UmpireMemberCategoryMeta {
+  return (
+    UMPIRE_MEMBER_CATEGORY_OPTIONS.find((c) => c.id === cat) ||
+    UMPIRE_MEMBER_CATEGORY_OPTIONS[UMPIRE_MEMBER_CATEGORY_OPTIONS.length - 1]
+  );
+}
+
+export function normalizeUmpireMemberCategoryOverride(
+  raw: unknown
+): UmpireMemberCategoryOverride {
+  if (
+    typeof raw === "string" &&
+    VALID_MEMBER_CATEGORIES.has(raw as UmpireMemberCategoryKey)
+  ) {
+    return raw as UmpireMemberCategoryKey;
+  }
+  return "auto";
+}
+
+export function parseTeamUmpireSettings(raw: unknown): TeamUmpireSettings {
+  let obj: Record<string, unknown> | null = null;
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    obj = raw as Record<string, unknown>;
+  } else if (typeof raw === "string" && raw.trim().startsWith("{")) {
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        obj = parsed as Record<string, unknown>;
+      }
+    } catch {
+      obj = null;
+    }
+  }
+
+  let enabledSkillCategories: UmpireMemberCategoryKey[] = [
+    ...DEFAULT_ENABLED_UMPIRE_SKILL_CATEGORIES,
+  ];
+  if (obj && Array.isArray(obj.enabledSkillCategories)) {
+    const requested = new Set<UmpireMemberCategoryKey>();
+    for (const item of obj.enabledSkillCategories) {
+      if (
+        typeof item === "string" &&
+        VALID_MEMBER_CATEGORIES.has(item as UmpireMemberCategoryKey)
+      ) {
+        requested.add(item as UmpireMemberCategoryKey);
+      }
+    }
+    if (requested.size > 0) {
+      enabledSkillCategories = UMPIRE_MEMBER_CATEGORY_OPTIONS.map(
+        (c) => c.id
+      ).filter((id) => requested.has(id));
+    }
+  }
+
+  return {
+    enabledSkillCategories,
+    alwaysIncludeUmpireRole:
+      obj && typeof obj.alwaysIncludeUmpireRole === "boolean"
+        ? obj.alwaysIncludeUmpireRole
+        : true,
+    alwaysIncludeRegisteredSkills:
+      obj && typeof obj.alwaysIncludeRegisteredSkills === "boolean"
+        ? obj.alwaysIncludeRegisteredSkills
+        : true,
+  };
+}
+
+export function serializeTeamUmpireSettings(
+  settings: Partial<TeamUmpireSettings> | null | undefined
+): string {
+  return JSON.stringify(parseTeamUmpireSettings(settings || {}));
+}
+
+function normalizeSubRoleStrings(
+  raw: readonly string[] | string | null | undefined
+): string[] {
+  if (!raw) return [];
+  if (Array.isArray(raw)) {
+    return raw
+      .filter((s): s is string => typeof s === "string")
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean);
+  }
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) return [];
+    if (trimmed.startsWith("[")) {
+      try {
+        const parsed = JSON.parse(trimmed) as unknown;
+        if (Array.isArray(parsed)) {
+          return parsed
+            .filter((s): s is string => typeof s === "string")
+            .map((s) => s.trim().toLowerCase())
+            .filter(Boolean);
+        }
+      } catch {
+        // fallback to comma split
+      }
+    }
+    return trimmed
+      .split(",")
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean);
+  }
+  return [];
+}
+
+export interface ClassifyUmpireMemberInput {
+  memberType?: string | null;
+  role?: string | null;
+  subRoles?: readonly string[] | string | null;
+  name?: string | null;
+  subLabel?: string | null;
+  hasKids?: boolean;
+  categoryOverride?: UmpireMemberCategoryOverride | string | null;
+}
+
+export interface ClassifiedUmpireMemberResult {
+  autoCategories: UmpireMemberCategoryKey[];
+  effectiveCategories: UmpireMemberCategoryKey[];
+  primaryCategory: UmpireMemberCategoryKey;
+  hasUmpireRole: boolean;
+}
+
+/**
+ * チームメンバーの属性（memberType・役職・兼務・氏名・親子紐付け・個別区分上書き）から
+ * 審判スキル設定一覧用のメンバーカテゴリー（スタッフ / 父 / 母 / 選手 / その他）を判定する
+ */
+export function classifyUmpireMemberCategories(
+  input: ClassifyUmpireMemberInput
+): ClassifiedUmpireMemberResult {
+  const memberType = (input.memberType || "").trim().toLowerCase();
+  const roleLower = (input.role || "").trim().toLowerCase();
+  const subRoleList = normalizeSubRoleStrings(input.subRoles);
+  const allRoles = new Set<string>(
+    [roleLower, ...subRoleList].filter(Boolean)
+  );
+  const cleanName = (input.name || "").trim();
+  const cleanSubLabel = (input.subLabel || "").trim();
+  const hasKids = Boolean(input.hasKids);
+
+  const hasUmpireRole =
+    allRoles.has("umpire") || cleanSubLabel === "審判";
+
+  const isMotherAuto =
+    memberType === "mother" ||
+    allRoles.has("mother") ||
+    /(?:母|ママ|お母さん|妻)/.test(cleanName);
+
+  const isFatherKeyword = /(?:父|パパ|お父さん|夫)/.test(cleanName);
+
+  // 母メンバーが「スコアラー」「管理者」を兼務しているケースでは、母OFF時に誤ってスタッフ枠へ混入しないよう配慮
+  const isStaffRoleOrKeyword = isMotherAuto
+    ? memberType === "staff" ||
+      allRoles.has("manager") ||
+      allRoles.has("coach") ||
+      allRoles.has("umpire") ||
+      /(?:監督|コーチ|代表)/.test(cleanName)
+    : memberType === "staff" ||
+      allRoles.has("manager") ||
+      allRoles.has("admin") ||
+      allRoles.has("coach") ||
+      allRoles.has("scorer") ||
+      allRoles.has("umpire") ||
+      allRoles.has("staff") ||
+      /(?:監督|コーチ|代表)/.test(cleanName);
+
+  const isPlayerAuto =
+    memberType === "player" || allRoles.has("player");
+
+  const isParentContext =
+    memberType === "parent" ||
+    hasKids ||
+    (memberType !== "other" &&
+      memberType !== "staff" &&
+      memberType !== "player" &&
+      allRoles.has("parent"));
+
+  const autoSet = new Set<UmpireMemberCategoryKey>();
+  if (isStaffRoleOrKeyword) {
+    autoSet.add("staff");
+  }
+  if (isMotherAuto) {
+    autoSet.add("mother");
+  } else if (isFatherKeyword || (isParentContext && !isPlayerAuto)) {
+    autoSet.add("father");
+  }
+  if (isPlayerAuto) {
+    autoSet.add("player");
+  }
+  if (autoSet.size === 0) {
+    autoSet.add("other");
+  }
+
+  const autoCategories = UMPIRE_MEMBER_CATEGORY_OPTIONS.map(
+    (c) => c.id
+  ).filter((id) => autoSet.has(id));
+
+  const override = normalizeUmpireMemberCategoryOverride(
+    input.categoryOverride
+  );
+  const effectiveCategories: UmpireMemberCategoryKey[] =
+    override !== "auto" ? [override] : autoCategories;
+
+  let primaryCategory: UmpireMemberCategoryKey = "other";
+  if (override !== "auto") {
+    primaryCategory = override;
+  } else if (isMotherAuto && autoSet.has("mother")) {
+    primaryCategory = "mother";
+  } else if (autoSet.has("staff")) {
+    primaryCategory = "staff";
+  } else if (autoSet.has("father")) {
+    primaryCategory = "father";
+  } else if (autoSet.has("player")) {
+    primaryCategory = "player";
+  } else {
+    primaryCategory = autoCategories[0] || "other";
+  }
+
+  return {
+    autoCategories,
+    effectiveCategories,
+    primaryCategory,
+    hasUmpireRole,
+  };
+}
+
+export function hasRegisteredUmpireSkill(
+  profile: TeamUmpireSkillProfile | null | undefined
+): boolean {
+  if (!profile) return false;
+  return (
+    profile.certification !== "none" ||
+    profile.canPlate ||
+    profile.plateScope !== "none" ||
+    profile.canFirstThird ||
+    profile.canSecond ||
+    profile.canLeagueDispatch ||
+    profile.ownedGear.length > 0 ||
+    Boolean(profile.availabilityNote && profile.availabilityNote.trim())
+  );
+}
+
+export function resolveMemberEffectiveCategories(
+  member: UmpireAdultMemberSummary,
+  profile?: TeamUmpireSkillProfile | null
+): {
+  effectiveCategories: UmpireMemberCategoryKey[];
+  primaryCategory: UmpireMemberCategoryKey;
+  hasUmpireRole: boolean;
+} {
+  const override = normalizeUmpireMemberCategoryOverride(
+    profile?.memberCategory
+  );
+  if (override !== "auto") {
+    return {
+      effectiveCategories: [override],
+      primaryCategory: override,
+      hasUmpireRole: Boolean(
+        member.hasUmpireRole ||
+          member.role === "umpire" ||
+          member.subRoles?.includes("umpire") ||
+          member.subLabel === "審判"
+      ),
+    };
+  }
+  if (member.effectiveCategories && member.effectiveCategories.length > 0) {
+    return {
+      effectiveCategories: member.effectiveCategories,
+      primaryCategory:
+        member.primaryCategory || member.effectiveCategories[0] || "other",
+      hasUmpireRole: Boolean(member.hasUmpireRole),
+    };
+  }
+  return classifyUmpireMemberCategories({
+    memberType: member.memberType,
+    role: member.role,
+    subRoles: member.subRoles,
+    name: member.name,
+    subLabel: member.subLabel,
+    hasKids: Boolean(member.childSummary),
+  });
+}
+
+/**
+ * チームの審判カテゴリー表示設定に基づき、スキル設定一覧（および候補ピッカー）に表示するか判定する
+ */
+export function isMemberVisibleInUmpireSkillList(params: {
+  member: UmpireAdultMemberSummary;
+  profile?: TeamUmpireSkillProfile | null;
+  settings: TeamUmpireSettings;
+}): boolean {
+  const { member, profile, settings } = params;
+  const enabledSet = new Set(settings.enabledSkillCategories);
+  const resolved = resolveMemberEffectiveCategories(member, profile);
+
+  if (resolved.effectiveCategories.some((cat) => enabledSet.has(cat))) {
+    return true;
+  }
+  if (settings.alwaysIncludeUmpireRole && resolved.hasUmpireRole) {
+    return true;
+  }
+  if (
+    settings.alwaysIncludeRegisteredSkills &&
+    hasRegisteredUmpireSkill(profile)
+  ) {
+    return true;
+  }
+  return false;
+}
 
 export function normalizeUmpireCertification(raw: unknown): UmpireCertificationId {
   if (typeof raw === "string" && VALID_CERTS.has(raw as UmpireCertificationId)) {
@@ -1281,16 +1673,21 @@ export function buildUmpireTrackRecordCsv(
  * 体験デモ（demo-team）用の初期データバンドル
  */
 export function buildDemoUmpireHubBundle(todayDateKey = "2026-11-01"): UmpireHubBundle {
-  const adultMembers: UmpireAdultMemberSummary[] = [
+  const rawMembers: Array<
+    Omit<
+      UmpireAdultMemberSummary,
+      "effectiveCategories" | "primaryCategory" | "hasUmpireRole" | "isFatherOrStaff"
+    >
+  > = [
     {
       id: "demo-m-1",
       name: "山下 監督",
       nameKana: "やました かんとく",
       memberType: "staff",
       role: "manager",
+      subRoles: [],
       subLabel: "指導者",
       childSummary: null,
-      isFatherOrStaff: true,
       isMe: false,
     },
     {
@@ -1298,10 +1695,10 @@ export function buildDemoUmpireHubBundle(todayDateKey = "2026-11-01"): UmpireHub
       name: "田中 パパ",
       nameKana: "たなか ぱぱ",
       memberType: "staff",
-      role: "coach",
+      role: "umpire",
+      subRoles: ["coach"],
       subLabel: "審判",
       childSummary: "田中 健太",
-      isFatherOrStaff: true,
       isMe: false,
     },
     {
@@ -1310,9 +1707,9 @@ export function buildDemoUmpireHubBundle(todayDateKey = "2026-11-01"): UmpireHub
       nameKana: "わたなべ ぱぱ",
       memberType: "staff",
       role: "coach",
+      subRoles: ["umpire"],
       subLabel: "審判",
       childSummary: "渡辺 陽向",
-      isFatherOrStaff: true,
       isMe: false,
     },
     {
@@ -1321,9 +1718,9 @@ export function buildDemoUmpireHubBundle(todayDateKey = "2026-11-01"): UmpireHub
       nameKana: "すずき ぱぱ",
       memberType: "parent",
       role: "parent",
+      subRoles: [],
       subLabel: "2班",
       childSummary: "鈴木 蓮",
-      isFatherOrStaff: true,
       isMe: true,
     },
     {
@@ -1332,9 +1729,9 @@ export function buildDemoUmpireHubBundle(todayDateKey = "2026-11-01"): UmpireHub
       nameKana: "たかはし ちち",
       memberType: "parent",
       role: "parent",
+      subRoles: [],
       subLabel: "2班",
       childSummary: "高橋 陸",
-      isFatherOrStaff: true,
       isMe: false,
     },
     {
@@ -1343,12 +1740,87 @@ export function buildDemoUmpireHubBundle(todayDateKey = "2026-11-01"): UmpireHub
       nameKana: "やまもと ちち",
       memberType: "parent",
       role: "parent",
+      subRoles: [],
       subLabel: "1班",
       childSummary: "山本 大翔",
-      isFatherOrStaff: true,
+      isMe: false,
+    },
+    {
+      id: "demo-m-9",
+      name: "佐藤 ママ",
+      nameKana: "さとう まま",
+      memberType: "parent",
+      role: "parent",
+      subRoles: ["scorer"],
+      subLabel: "1班",
+      childSummary: "佐藤 翔太",
+      isMe: false,
+    },
+    {
+      id: "demo-m-10",
+      name: "鈴木 ママ",
+      nameKana: "すずき まま",
+      memberType: "parent",
+      role: "parent",
+      subRoles: [],
+      subLabel: "2班",
+      childSummary: "鈴木 蓮",
+      isMe: false,
+    },
+    {
+      id: "demo-m-11",
+      name: "中村 OB",
+      nameKana: "なかむら おーびー",
+      memberType: "other",
+      role: "other",
+      subRoles: [],
+      subLabel: "審判協力",
+      childSummary: null,
+      isMe: false,
+    },
+    {
+      id: "player:demo-p-1",
+      name: "鈴木 蓮",
+      nameKana: "すずき れん",
+      memberType: "player",
+      role: "player",
+      subRoles: [],
+      subLabel: "#6",
+      childSummary: null,
+      isMe: false,
+    },
+    {
+      id: "player:demo-p-2",
+      name: "田中 健太",
+      nameKana: "たなか けんた",
+      memberType: "player",
+      role: "player",
+      subRoles: [],
+      subLabel: "#10",
+      childSummary: null,
       isMe: false,
     },
   ];
+
+  const adultMembers: UmpireAdultMemberSummary[] = rawMembers.map((m) => {
+    const cls = classifyUmpireMemberCategories({
+      memberType: m.memberType,
+      role: m.role,
+      subRoles: m.subRoles,
+      name: m.name,
+      subLabel: m.subLabel,
+      hasKids: Boolean(m.childSummary),
+    });
+    return {
+      ...m,
+      effectiveCategories: cls.effectiveCategories,
+      primaryCategory: cls.primaryCategory,
+      hasUmpireRole: cls.hasUmpireRole,
+      isFatherOrStaff:
+        cls.effectiveCategories.includes("staff") ||
+        cls.effectiveCategories.includes("father"),
+    };
+  });
 
   const skillProfiles: TeamUmpireSkillProfile[] = [
     {
@@ -1576,6 +2048,7 @@ export function buildDemoUmpireHubBundle(todayDateKey = "2026-11-01"): UmpireHub
 
   return {
     myMemberId: "demo-m-4",
+    umpireSettings: parseTeamUmpireSettings(null),
     adultMembers,
     skillProfiles,
     matchPlans,

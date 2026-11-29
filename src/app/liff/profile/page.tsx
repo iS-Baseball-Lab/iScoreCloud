@@ -133,6 +133,8 @@ const ROLE_BADGE_LABELS: Record<string, string> = {
   COACH: "コーチ",
   scorer: "スコアラー",
   SCORER: "スコアラー",
+  umpire: "審判",
+  UMPIRE: "審判",
   staff: "スタッフ",
   parent: "保護者",
   player: "選手",

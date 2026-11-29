@@ -1509,6 +1509,7 @@ function classifyAdultRoleGroup(
     m.role === "manager" ||
     m.role === "coach" ||
     m.role === "scorer" ||
+    m.role === "umpire" ||
     m.role === "admin" ||
     name.includes("監督") ||
     name.includes("コーチ") ||

@@ -6,6 +6,7 @@ export const ROLES = {
   MANAGER: "manager",   // 代表・監督
   COACH: "coach",       // コーチ
   SCORER: "scorer",     // スコアラー
+  UMPIRE: "umpire",     // 審判
   STAFF: "staff",       // スタッフ（マネージャーや用具係など）
   PARENT: "parent",     // 保護者（選手サポート・内部データ閲覧）
   PLAYER: "player",     // 選手
@@ -184,6 +185,22 @@ export const BUILTIN_ROLE_MASTER_LIST: ReadonlyArray<BuiltinRoleMasterItem> = [
       canManagePlayers: true,
       canEditScore: true,
       canEditSchedule: false,
+      canEditCarpool: false,
+      canMutate: true,
+    },
+  },
+  {
+    role: ROLES.UMPIRE,
+    defaultLabel: "審判",
+    badgeTone: "amber",
+    summary: "試合・連盟派遣の審判割当・スキル管理、試合規定やルール資料の整備を担当",
+    priority: 3.5,
+    defaultPermissions: {
+      canManageTeam: false,
+      canManageOps: true,
+      canManagePlayers: false,
+      canEditScore: false,
+      canEditSchedule: true,
       canEditCarpool: false,
       canMutate: true,
     },
@@ -429,6 +446,7 @@ export const DEFAULT_ROLE_LABELS: Record<Role, string> = {
   [ROLES.MANAGER]: "監督",
   [ROLES.COACH]: "コーチ",
   [ROLES.SCORER]: "スコアラー",
+  [ROLES.UMPIRE]: "審判",
   [ROLES.STAFF]: "スタッフ",
   [ROLES.PARENT]: "保護者",
   [ROLES.PLAYER]: "選手",

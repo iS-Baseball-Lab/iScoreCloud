@@ -3427,7 +3427,7 @@ app.get("/attendance-matrix", async (c) => {
         name.includes("お母さん");
 
       const isManagerOrAdmin = m.role === "manager" || m.role === "admin";
-      const isScorerOrCoach = m.role === "coach" || m.role === "scorer";
+      const isScorerOrCoach = m.role === "coach" || m.role === "scorer" || m.role === "umpire";
       const isStaffKeyword = name.includes("監督") || name.includes("コーチ") || name.includes("代表");
       const isStaffExplicit = m.memberType === "staff" || isStaffKeyword;
       const isParentExplicit = m.memberType === "parent" || hasKids;
@@ -3450,6 +3450,8 @@ app.get("/attendance-matrix", async (c) => {
           ? "IT管理者"
           : m.role === "scorer"
           ? "スコアラー"
+          : m.role === "umpire"
+          ? "審判"
           : "スタッフ";
         staffList.push({
           id: m.id,

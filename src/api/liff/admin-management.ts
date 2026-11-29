@@ -308,6 +308,7 @@ const VALID_ROLES_SET = new Set<string>([
   ROLES.MANAGER,
   ROLES.COACH,
   ROLES.SCORER,
+  ROLES.UMPIRE,
   ROLES.STAFF,
   ROLES.PARENT,
   ROLES.PLAYER,
@@ -915,10 +916,11 @@ liffAdminMgmtRouter.post("/teams/squad", async (c) => {
         r === "manager" ||
         r === "coach" ||
         r === "scorer" ||
+        r === "umpire" ||
         r === "staff" ||
         m.memberType === "staff" ||
         subs.some((sr) =>
-          ["admin", "manager", "coach", "scorer", "staff"].includes(
+          ["admin", "manager", "coach", "scorer", "umpire", "staff"].includes(
             sr.toLowerCase()
           )
         );

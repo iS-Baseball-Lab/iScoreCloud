@@ -80,6 +80,7 @@ const REQUIRED_COLUMNS: Record<string, Array<{ name: string; ddl: string }>> = {
     { name: "equipment_sets_json", ddl: "ALTER TABLE teams ADD COLUMN equipment_sets_json text" },
     { name: "hub_ticker_json", ddl: "ALTER TABLE teams ADD COLUMN hub_ticker_json text" },
     { name: "role_permissions_json", ddl: "ALTER TABLE teams ADD COLUMN role_permissions_json text" },
+    { name: "umpire_settings_json", ddl: "ALTER TABLE teams ADD COLUMN umpire_settings_json text" },
   ],
   matches: [
     { name: "my_lineup", ddl: "ALTER TABLE matches ADD COLUMN my_lineup text DEFAULT '[]'" },
@@ -148,6 +149,9 @@ const REQUIRED_COLUMNS: Record<string, Array<{ name: string; ddl: string }>> = {
     { name: "interim_deadline_date", ddl: "ALTER TABLE team_special_events ADD COLUMN interim_deadline_date text" },
     { name: "include_staff", ddl: "ALTER TABLE team_special_events ADD COLUMN include_staff integer NOT NULL DEFAULT 1" },
     { name: "venue_site_url", ddl: "ALTER TABLE team_special_events ADD COLUMN venue_site_url text" },
+  ],
+  team_umpire_profiles: [
+    { name: "member_category", ddl: "ALTER TABLE team_umpire_profiles ADD COLUMN member_category text" },
   ],
 };
 
@@ -443,6 +447,7 @@ const REQUIRED_TABLES: Array<{ name: string; ddl: string }> = [
       team_id text NOT NULL,
       member_id text NOT NULL,
       member_name text NOT NULL,
+      member_category text,
       certification text NOT NULL DEFAULT 'none',
       can_plate integer NOT NULL DEFAULT 0,
       plate_scope text NOT NULL DEFAULT 'none',

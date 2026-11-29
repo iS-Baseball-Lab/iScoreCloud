@@ -16,6 +16,7 @@ import {
 } from "@/db/schema";
 import {
   buildDemoUmpireHubBundle,
+  classifyUmpireMemberCategories,
   computeMemberUmpireTrackRecords,
   normalizeArrangementMode,
   normalizeCrewSize,
@@ -25,24 +26,37 @@ import {
   normalizeMatchUmpireSlots,
   normalizeOwnedGearList,
   normalizeUmpireCertification,
+  normalizeUmpireMemberCategoryOverride,
   normalizeUmpirePlateScope,
+  parseTeamUmpireSettings,
   resolveEffectiveMatchUmpirePlan,
+  serializeTeamUmpireSettings,
   syncMatchDayOpsWithUmpirePlan,
   type MatchUmpirePlanItem,
   type TeamUmpireSkillProfile,
   type UmpireAdultMemberSummary,
   type UmpireDispatchRecordItem,
+  type UmpireMemberCategoryKey,
 } from "@/lib/liff/umpire-schema";
 import { ensureAllSchemasOnce } from "@/lib/db-helper";
 import {
   isDemoEntityId,
   isDemoTeamId,
+  parseSubRolesList,
   resolveCallerTeamAccess,
   type CallerTeamAccess,
 } from "@/lib/team-access";
 import type { WorkerEnv } from "@/types/api";
 
 const liffUmpireRouter = new Hono<{ Bindings: WorkerEnv }>();
+
+const CATEGORY_SORT_ORDER: Record<UmpireMemberCategoryKey, number> = {
+  staff: 1,
+  father: 2,
+  other: 3,
+  mother: 4,
+  player: 5,
+};
 
 function getTodayJstDateKey(): string {
   const parts = new Intl.DateTimeFormat("ja-JP", {
@@ -62,14 +76,6 @@ function normalizeNameToken(raw: string | null | undefined): string {
     .replace(/[\s　()（）【】［］\[\]]+/g, "")
     .replace(/(?:さん|様)$/g, "")
     .trim();
-}
-
-function hasFatherTag(raw: string): boolean {
-  return /(?:父|パパ|お父さん|夫)/.test(raw);
-}
-
-function hasMotherTag(raw: string): boolean {
-  return /(?:母|ママ|お母さん|妻)/.test(raw);
 }
 
 function sanitizeOptionalDateStr(raw: unknown): string | null {
@@ -275,15 +281,36 @@ liffUmpireRouter.get("/", async (c) => {
       childNamesByParentId.set(rel.parentId, list);
     }
 
+    const umpireSettings = parseTeamUmpireSettings(
+      teamRows[0]?.umpireSettingsJson
+    );
+    const skillRowByMemberId = new Map(
+      skillRows.map((row) => [row.memberId, row])
+    );
+
     const callerMember = resolveCallerMemberInTeam(
       memberRows,
       access,
       queryUserName
     );
-    const myMemberId = callerMember?.id || null;
+    const candidateUserIdSet = new Set(
+      [access.primaryUserId, ...access.candidateUserIds].filter(Boolean)
+    );
+    const callerPlayer = !callerMember
+      ? playerRows.find(
+          (p) =>
+            p.isActive !== false &&
+            Boolean(p.userId && candidateUserIdSet.has(p.userId))
+        ) || null
+      : null;
+    const myMemberId = callerMember
+      ? callerMember.id
+      : callerPlayer
+      ? `player:${callerPlayer.id}`
+      : null;
 
-    // 大人・スタッフ（および草野球等の成人選手メンバー）を整理
-    const activeAdultRows = memberRows.filter(
+    // チーム所属メンバー（スタッフ / 父 / 母 / 選手 / その他）をカテゴリー判定付きで整理
+    const activeMemberRows = memberRows.filter(
       (m) =>
         (m.status === "active" || !m.status) &&
         Boolean(m.name && m.name.trim()) &&
@@ -291,9 +318,12 @@ liffUmpireRouter.get("/", async (c) => {
         m.role !== "pending"
     );
 
-    const dedupMap = new Map<string, (typeof activeAdultRows)[number]>();
-    for (const m of activeAdultRows) {
-      const key = m.id === myMemberId ? `self:${m.id}` : normalizeNameToken(m.name) || m.id;
+    const dedupMap = new Map<string, (typeof activeMemberRows)[number]>();
+    for (const m of activeMemberRows) {
+      const key =
+        m.id === myMemberId
+          ? `self:${m.id}`
+          : `${m.memberType || ""}:${normalizeNameToken(m.name) || m.id}`;
       const prev = dedupMap.get(key);
       if (!prev) {
         dedupMap.set(key, m);
@@ -302,41 +332,109 @@ liffUmpireRouter.get("/", async (c) => {
       }
     }
 
-    const adultMembers: UmpireAdultMemberSummary[] = Array.from(dedupMap.values())
-      .filter((m) => m.memberType !== "player" || m.role !== "player" || m.id === myMemberId)
-      .map((m) => {
-        const cleanName = (m.name || "").trim();
-        const roleLower = (m.role || "").toLowerCase();
-        const isMother = hasMotherTag(cleanName);
-        const isFatherOrStaff =
-          !isMother &&
-          (m.memberType === "staff" ||
-            roleLower === "manager" ||
-            roleLower === "admin" ||
-            roleLower === "coach" ||
-            roleLower === "scorer" ||
-            hasFatherTag(cleanName) ||
-            subLabelsMap[m.id] === "審判");
-        const children = childNamesByParentId.get(m.id) || [];
-        return {
-          id: m.id,
-          name: cleanName,
-          nameKana: (m.nameKana || "").trim(),
-          memberType: m.memberType || "parent",
-          role: m.role || "parent",
-          subLabel: subLabelsMap[m.id] || null,
-          childSummary: children.length > 0 ? children.join("・") : null,
-          isFatherOrStaff,
-          isMe: m.id === myMemberId,
-        };
-      })
-      .sort((a, b) => {
-        if (a.isMe !== b.isMe) return a.isMe ? -1 : 1;
-        if (a.isFatherOrStaff !== b.isFatherOrStaff) {
-          return a.isFatherOrStaff ? -1 : 1;
-        }
-        return (a.nameKana || a.name).localeCompare(b.nameKana || b.name, "ja");
+    const representedPlayerUserIds = new Set<string>();
+    const representedPlayerNames = new Set<string>();
+
+    const adultMembersList: UmpireAdultMemberSummary[] = Array.from(
+      dedupMap.values()
+    ).map((m) => {
+      const cleanName = (m.name || "").trim();
+      const subRoles = parseSubRolesList(m.subRoles);
+      const children = childNamesByParentId.get(m.id) || [];
+      const savedSkillRow = skillRowByMemberId.get(m.id);
+      const cls = classifyUmpireMemberCategories({
+        memberType: m.memberType,
+        role: m.role,
+        subRoles,
+        name: cleanName,
+        subLabel: subLabelsMap[m.id] || null,
+        hasKids: children.length > 0,
+        categoryOverride: savedSkillRow?.memberCategory || null,
       });
+
+      if (m.userId) representedPlayerUserIds.add(m.userId);
+      if (
+        cls.effectiveCategories.includes("player") &&
+        normalizeNameToken(cleanName)
+      ) {
+        representedPlayerNames.add(normalizeNameToken(cleanName));
+      }
+
+      return {
+        id: m.id,
+        name: cleanName,
+        nameKana: (m.nameKana || "").trim(),
+        memberType: m.memberType || "parent",
+        role: m.role || "parent",
+        subRoles,
+        subLabel: subLabelsMap[m.id] || null,
+        childSummary: children.length > 0 ? children.join("・") : null,
+        effectiveCategories: cls.effectiveCategories,
+        primaryCategory: cls.primaryCategory,
+        hasUmpireRole: cls.hasUmpireRole,
+        isFatherOrStaff:
+          cls.effectiveCategories.includes("staff") ||
+          cls.effectiveCategories.includes("father"),
+        isMe: m.id === myMemberId,
+      };
+    });
+
+    // 選手名簿（players）にのみ登録されている在籍選手も「選手」カテゴリー選択時に表示・設定できるよう統合
+    for (const p of playerRows) {
+      if (p.isActive === false) continue;
+      const cleanPlayerName = (p.name || "").trim();
+      if (!cleanPlayerName) continue;
+      const normPName = normalizeNameToken(cleanPlayerName);
+      if (p.userId && representedPlayerUserIds.has(p.userId)) continue;
+      if (normPName && representedPlayerNames.has(normPName)) continue;
+
+      const syntheticId = `player:${p.id}`;
+      const savedSkillRow = skillRowByMemberId.get(syntheticId);
+      const subLabel = p.uniformNumber ? `#${p.uniformNumber}` : null;
+      const cls = classifyUmpireMemberCategories({
+        memberType: "player",
+        role: "player",
+        subRoles: [],
+        name: cleanPlayerName,
+        subLabel,
+        hasKids: false,
+        categoryOverride: savedSkillRow?.memberCategory || null,
+      });
+
+      adultMembersList.push({
+        id: syntheticId,
+        name: cleanPlayerName,
+        nameKana: (p.nameKana || "").trim(),
+        memberType: "player",
+        role: "player",
+        subRoles: [],
+        subLabel,
+        childSummary: null,
+        effectiveCategories: cls.effectiveCategories,
+        primaryCategory: cls.primaryCategory,
+        hasUmpireRole: cls.hasUmpireRole,
+        isFatherOrStaff:
+          cls.effectiveCategories.includes("staff") ||
+          cls.effectiveCategories.includes("father"),
+        isMe: syntheticId === myMemberId,
+      });
+    }
+
+    const adultMembers: UmpireAdultMemberSummary[] = adultMembersList.sort(
+      (a, b) => {
+        if (a.isMe !== b.isMe) return a.isMe ? -1 : 1;
+        if (Boolean(a.hasUmpireRole) !== Boolean(b.hasUmpireRole)) {
+          return a.hasUmpireRole ? -1 : 1;
+        }
+        const orderA = CATEGORY_SORT_ORDER[a.primaryCategory || "other"] ?? 9;
+        const orderB = CATEGORY_SORT_ORDER[b.primaryCategory || "other"] ?? 9;
+        if (orderA !== orderB) return orderA - orderB;
+        return (a.nameKana || a.name).localeCompare(
+          b.nameKana || b.name,
+          "ja"
+        );
+      }
+    );
 
     const skillProfiles: TeamUmpireSkillProfile[] = skillRows.map((row) => {
       const cert = normalizeUmpireCertification(row.certification);
@@ -344,10 +442,14 @@ liffUmpireRouter.get("/", async (c) => {
         row.plateScope,
         Boolean(row.canPlate)
       );
+      const memberCategory = normalizeUmpireMemberCategoryOverride(
+        row.memberCategory
+      );
       return {
         id: row.id,
         memberId: row.memberId,
         memberName: row.memberName,
+        memberCategory,
         certification: cert,
         canPlate: plateScope !== "none" || Boolean(row.canPlate),
         plateScope,
@@ -428,6 +530,7 @@ liffUmpireRouter.get("/", async (c) => {
       isDemo: false,
       canManageAllSkills: canManageAllUmpireProfiles(access, teamId),
       myMemberId,
+      umpireSettings,
       adultMembers,
       skillProfiles,
       matchPlans,
@@ -441,6 +544,70 @@ liffUmpireRouter.get("/", async (c) => {
         success: false,
         error: "審判サポート情報の読み込みに失敗しました",
       },
+      500
+    );
+  }
+});
+
+// =========================================================
+// PUT /api/liff/umpire/settings
+// スキル設定一覧に表示するメンバーカテゴリー設定の保存
+// =========================================================
+liffUmpireRouter.put("/settings", async (c) => {
+  try {
+    const body = (await c.req.json()) as Record<string, unknown>;
+    const teamId = typeof body.teamId === "string" ? body.teamId.trim() : "";
+
+    if (!teamId) {
+      return c.json(
+        { success: false, error: "対象チームが指定されていません" },
+        400
+      );
+    }
+
+    const nextSettings = parseTeamUmpireSettings(body);
+
+    if (isDemoTeamId(teamId)) {
+      return c.json({
+        success: true,
+        isDemo: true,
+        umpireSettings: nextSettings,
+      });
+    }
+
+    await ensureAllSchemasOnce(c.env.DB);
+    const access = await resolveCallerTeamAccess(c);
+    if (
+      !access.canAccessTeam(teamId) ||
+      !canManageAllUmpireProfiles(access, teamId)
+    ) {
+      return c.json(
+        {
+          success: false,
+          error: "表示カテゴリー設定を変更する権限がありません",
+          isForbidden: true,
+        },
+        403
+      );
+    }
+
+    const db = drizzle(c.env.DB);
+    await db
+      .update(teams)
+      .set({
+        umpireSettingsJson: serializeTeamUmpireSettings(nextSettings),
+      })
+      .where(eq(teams.id, teamId))
+      .run();
+
+    return c.json({
+      success: true,
+      umpireSettings: nextSettings,
+    });
+  } catch (error) {
+    console.error("[PUT /api/liff/umpire/settings Error]:", error);
+    return c.json(
+      { success: false, error: "表示カテゴリー設定の保存に失敗しました" },
       500
     );
   }
@@ -485,16 +652,44 @@ liffUmpireRouter.put("/skills", async (c) => {
       .where(eq(teamMembers.teamId, teamId))
       .all();
 
-    const targetMember = memberRows.find((m) => m.id === memberId);
-    if (!targetMember) {
-      return c.json(
-        { success: false, error: "指定されたメンバーがチーム名簿に見つかりません" },
-        404
+    let resolvedMemberName = "";
+    let isSelf = false;
+    const candidateUserIdSet = new Set(
+      [access.primaryUserId, ...access.candidateUserIds].filter(Boolean)
+    );
+
+    if (memberId.startsWith("player:")) {
+      const playerId = memberId.slice("player:".length).trim();
+      const targetPlayer = playerId
+        ? await db
+            .select()
+            .from(players)
+            .where(and(eq(players.teamId, teamId), eq(players.id, playerId)))
+            .get()
+        : undefined;
+      if (!targetPlayer) {
+        return c.json(
+          { success: false, error: "指定された選手が名簿に見つかりません" },
+          404
+        );
+      }
+      resolvedMemberName = (targetPlayer.name || "").trim();
+      isSelf = Boolean(
+        targetPlayer.userId && candidateUserIdSet.has(targetPlayer.userId)
       );
+    } else {
+      const targetMember = memberRows.find((m) => m.id === memberId);
+      if (!targetMember) {
+        return c.json(
+          { success: false, error: "指定されたメンバーがチーム名簿に見つかりません" },
+          404
+        );
+      }
+      resolvedMemberName = (targetMember.name || "").trim();
+      const callerMember = resolveCallerMemberInTeam(memberRows, access, "");
+      isSelf = Boolean(callerMember && callerMember.id === targetMember.id);
     }
 
-    const callerMember = resolveCallerMemberInTeam(memberRows, access, "");
-    const isSelf = Boolean(callerMember && callerMember.id === targetMember.id);
     if (!isSelf && !canManageAllUmpireProfiles(access, teamId)) {
       return c.json(
         {
@@ -506,6 +701,10 @@ liffUmpireRouter.put("/skills", async (c) => {
       );
     }
 
+    const memberCategory = normalizeUmpireMemberCategoryOverride(
+      body.memberCategory
+    );
+    const dbMemberCategory = memberCategory === "auto" ? null : memberCategory;
     const certification = normalizeUmpireCertification(body.certification);
     const plateScope = normalizeUmpirePlateScope(
       body.plateScope,
@@ -525,11 +724,14 @@ liffUmpireRouter.put("/skills", async (c) => {
       typeof body.availabilityNote === "string"
         ? body.availabilityNote.trim().slice(0, 300)
         : "";
-    const finalName = (targetMember.name || rawMemberName || "メンバー").trim();
+    const finalName = (resolvedMemberName || rawMemberName || "メンバー").trim();
     const nowDate = new Date();
 
     const existing = await db
-      .select({ id: teamUmpireProfiles.id })
+      .select({
+        id: teamUmpireProfiles.id,
+        memberCategory: teamUmpireProfiles.memberCategory,
+      })
       .from(teamUmpireProfiles)
       .where(
         and(
@@ -539,13 +741,20 @@ liffUmpireRouter.put("/skills", async (c) => {
       )
       .get();
 
-    const profileId = existing?.id || `uprof_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
+    const profileId =
+      existing?.id ||
+      `uprof_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
+    const nextDbMemberCategory =
+      body.memberCategory !== undefined
+        ? dbMemberCategory
+        : existing?.memberCategory ?? null;
 
     if (existing) {
       await db
         .update(teamUmpireProfiles)
         .set({
           memberName: finalName,
+          memberCategory: nextDbMemberCategory,
           certification,
           canPlate,
           plateScope,
@@ -568,6 +777,7 @@ liffUmpireRouter.put("/skills", async (c) => {
           teamId,
           memberId,
           memberName: finalName,
+          memberCategory: nextDbMemberCategory,
           certification,
           canPlate,
           plateScope,
@@ -587,6 +797,7 @@ liffUmpireRouter.put("/skills", async (c) => {
       id: profileId,
       memberId,
       memberName: finalName,
+      memberCategory: normalizeUmpireMemberCategoryOverride(nextDbMemberCategory),
       certification,
       canPlate,
       plateScope,

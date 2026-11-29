@@ -27,14 +27,18 @@ import {
   UMPIRE_DISPATCH_STATUS_OPTIONS,
   UMPIRE_DISPATCH_TYPE_OPTIONS,
   UMPIRE_GEAR_OPTIONS,
+  UMPIRE_MEMBER_CATEGORY_OPTIONS,
   UMPIRE_PLATE_SCOPE_OPTIONS,
   UMPIRE_POSITION_META,
   UMPIRE_UNIFORM_PRESETS,
+  classifyUmpireMemberCategories,
   formatJaShortDate,
   getCertificationMeta,
   getSlotPositionDisplayLabel,
   getStandardPositionsForCrewSize,
+  getUmpireMemberCategoryMeta,
   normalizeMatchUmpireSlots,
+  normalizeUmpireMemberCategoryOverride,
   type MatchUmpireArrangementMode,
   type MatchUmpirePlanItem,
   type MatchUmpireSlot,
@@ -49,6 +53,7 @@ import {
   type UmpireDispatchStatus,
   type UmpireDispatchType,
   type UmpireGearId,
+  type UmpireMemberCategoryOverride,
   type UmpirePlateScope,
   type UmpirePositionCode,
 } from "@/lib/liff/umpire-schema";
@@ -59,6 +64,7 @@ import {
 export interface SaveUmpireSkillPayload {
   memberId: string;
   memberName: string;
+  memberCategory: UmpireMemberCategoryOverride;
   certification: UmpireCertificationId;
   plateScope: UmpirePlateScope;
   canFirstThird: boolean;
@@ -87,6 +93,8 @@ export function EditUmpireSkillModal({
   onSave,
 }: EditUmpireSkillModalProps) {
   const [mounted, setMounted] = useState(false);
+  const [memberCategory, setMemberCategory] =
+    useState<UmpireMemberCategoryOverride>("auto");
   const [certification, setCertification] =
     useState<UmpireCertificationId>("none");
   const [plateScope, setPlateScope] = useState<UmpirePlateScope>("none");
@@ -103,6 +111,9 @@ export function EditUmpireSkillModal({
 
   useEffect(() => {
     if (!isOpen || !member) return;
+    setMemberCategory(
+      normalizeUmpireMemberCategoryOverride(existingProfile?.memberCategory)
+    );
     setCertification(existingProfile?.certification || "none");
     setPlateScope(existingProfile?.plateScope || "none");
     setCanFirstThird(
@@ -133,6 +144,41 @@ export function EditUmpireSkillModal({
     []
   );
 
+  const categorySelectOptions: LiffSelectOption[] = useMemo(() => {
+    const autoClassified = member
+      ? classifyUmpireMemberCategories({
+          memberType: member.memberType,
+          role: member.role,
+          subRoles: member.subRoles,
+          name: member.name,
+          subLabel: member.subLabel,
+          hasKids: Boolean(member.childSummary),
+        })
+      : null;
+    const autoLabel = autoClassified
+      ? autoClassified.autoCategories
+          .map((c) => getUmpireMemberCategoryMeta(c).shortLabel)
+          .join("・")
+      : "自動";
+
+    return [
+      {
+        value: "auto",
+        label: "自動判定（名簿・役職から自動分類）",
+        sublabel: `現在の自動判定: ${autoLabel}`,
+        badge: `自動:${autoLabel}`,
+        badgeTone: "slate",
+      },
+      ...UMPIRE_MEMBER_CATEGORY_OPTIONS.map((cat) => ({
+        value: cat.id,
+        label: `${cat.emoji} ${cat.label}`,
+        sublabel: cat.description,
+        badge: cat.shortLabel,
+        badgeTone: cat.badgeTone,
+      })),
+    ];
+  }, [member]);
+
   if (!mounted || !isOpen || !member) return null;
 
   const toggleGear = (gearId: UmpireGearId) => {
@@ -161,6 +207,7 @@ export function EditUmpireSkillModal({
     await onSave({
       memberId: member.id,
       memberName: member.name,
+      memberCategory,
       certification,
       plateScope,
       canFirstThird,
@@ -208,6 +255,24 @@ export function EditUmpireSkillModal({
         </div>
 
         <div className="flex-1 overflow-y-auto p-4 space-y-4">
+          {/* 0. メンバー区分（カテゴリー） */}
+          <div className="space-y-1.5">
+            <label className="text-xs font-black text-foreground flex items-center gap-1.5">
+              <Users className="w-3.5 h-3.5 text-teal-500" />
+              <span>メンバー区分（表示カテゴリー）</span>
+            </label>
+            <LiffSelect
+              value={memberCategory}
+              onChange={(val) =>
+                setMemberCategory(val as UmpireMemberCategoryOverride)
+              }
+              options={categorySelectOptions}
+              title="メンバー区分（カテゴリー）を選択"
+              accent="amber"
+              searchable={false}
+            />
+          </div>
+
           {/* 1. 公認資格・経験レベル */}
           <div className="space-y-1.5">
             <label className="text-xs font-black text-foreground flex items-center gap-1.5">
@@ -498,7 +563,7 @@ export function MatchUmpirePlanModal({
             ? 1
             : 0
           : pos === "2B"
-          ? pb && pa?.canSecond
+          ? pa?.canSecond
             ? 2
             : pa?.canFirstThird
             ? 1

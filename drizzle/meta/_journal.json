@@ -449,6 +449,13 @@
       "when": 1795700000000,
       "tag": "0063_umpire_hub",
       "breakpoints": true
+    },
+    {
+      "idx": 64,
+      "version": "6",
+      "when": 1795750000000,
+      "tag": "0064_umpire_category_settings",
+      "breakpoints": true
     }
   ]
 }

@@ -19,6 +19,7 @@ const getRoleLabel = (role: string) => {
     case 'manager': return '監督/代表者';
     case 'coach': return 'コーチ';
     case 'scorer': return 'スコアラー';
+    case 'umpire': return '審判';
     case 'staff': return 'スタッフ';
     case 'player': return '選手';
     case 'parent': return '保護者';

@@ -16,6 +16,8 @@ export const teamUmpireProfiles = sqliteTable(
       .references(() => teams.id, { onDelete: "cascade" }),
     memberId: text("member_id").notNull(),
     memberName: text("member_name").notNull(),
+    // 'auto' | 'staff' | 'father' | 'mother' | 'player' | 'other'
+    memberCategory: text("member_category"),
     // 'jsbb_1' | 'jsbb_2' | 'jsbb_3' | 'league_cert' | 'club_exp' | 'beginner' | 'none'
     certification: text("certification").notNull().default("none"),
     canPlate: integer("can_plate", { mode: "boolean" }).notNull().default(false),

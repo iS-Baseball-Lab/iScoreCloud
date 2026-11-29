@@ -2,6 +2,7 @@
 
 import { describe, expect, it } from "vitest";
 import {
+  BUILTIN_ROLE_MASTER_LIST,
   CUSTOM_ROLE_PRESETS,
   ROLES,
   evaluateEffectiveRolePermissions,
@@ -250,5 +251,47 @@ describe("7軸チーム権限モデル & カスタム役職定義 (src/lib/roles
       false
     );
     expect(canEditCarpoolCurrentTeam(carpoolCoordinatorTeam, false)).toBe(true);
+  });
+
+  it("規定役職「審判 (ROLES.UMPIRE)」がビルトイン定義に含まれ、主役職・兼務の双方で運用規定・予定資料権限が付与される", () => {
+    const defs = parseTeamRoleDefinitions(null, null);
+    const umpireMaster = BUILTIN_ROLE_MASTER_LIST.find(
+      (r) => r.role === ROLES.UMPIRE
+    );
+    expect(umpireMaster).toBeDefined();
+    expect(umpireMaster?.defaultLabel).toBe("審判");
+    expect(isValidTeamRoleKey(ROLES.UMPIRE, defs)).toBe(true);
+    expect(resolveRoleLabel(ROLES.UMPIRE, defs)).toBe("審判");
+
+    const umpirePerms = evaluateEffectiveRolePermissions(
+      ROLES.UMPIRE,
+      [],
+      defs
+    );
+    expect(umpirePerms).toEqual({
+      canManageTeam: false,
+      canManageOps: true,
+      canManagePlayers: false,
+      canEditScore: false,
+      canEditSchedule: true,
+      canEditCarpool: false,
+      canMutate: true,
+    });
+
+    const parentWithUmpireSubRole: LiffTeamItem = {
+      id: "team-2",
+      name: "テストチーム",
+      shortName: "テスト",
+      role: "parent",
+      subRoles: ["umpire"],
+      isMember: true,
+    };
+    expect(canManageOpsCurrentTeam(parentWithUmpireSubRole, false)).toBe(true);
+    expect(canEditScheduleCurrentTeam(parentWithUmpireSubRole, false)).toBe(
+      true
+    );
+    expect(canMutateCurrentTeam(parentWithUmpireSubRole, false, true)).toBe(
+      true
+    );
   });
 });

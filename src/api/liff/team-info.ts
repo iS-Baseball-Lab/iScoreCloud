@@ -56,6 +56,7 @@ const STAFF_DISPLAY_ROLES = new Set<string>([
   ROLES.COACH,
   ROLES.ADMIN,
   ROLES.SCORER,
+  ROLES.UMPIRE,
   ROLES.STAFF,
 ]);
 
@@ -63,8 +64,9 @@ const STAFF_ROLE_PRIORITY: Record<string, number> = {
   [ROLES.MANAGER]: 1,
   [ROLES.COACH]: 2,
   [ROLES.SCORER]: 3,
-  [ROLES.STAFF]: 4,
-  [ROLES.ADMIN]: 5,
+  [ROLES.UMPIRE]: 4,
+  [ROLES.STAFF]: 5,
+  [ROLES.ADMIN]: 6,
 };
 
 const VALID_CATEGORY_SET = new Set<string>(

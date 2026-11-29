@@ -168,7 +168,7 @@ app.post('/', async (c) => {
       })
     }
 
-    const ALLOWED_INITIAL_ROLES = new Set(['admin', 'manager', 'coach', 'scorer', 'staff'])
+    const ALLOWED_INITIAL_ROLES = new Set(['admin', 'manager', 'coach', 'scorer', 'umpire', 'staff'])
     const initialRole = body.role && ALLOWED_INITIAL_ROLES.has(body.role) ? body.role : 'manager'
     const teamId = crypto.randomUUID()
     await db.insert(teams).values({

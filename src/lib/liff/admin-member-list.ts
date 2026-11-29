@@ -367,7 +367,7 @@ export function classifyAdminMemberCategory(
     effectivePerms.canEditCarpool;
 
   const hasCoachOrStaffBuiltin = allRoleKeys.some(
-    (k) => k === "coach" || k === "scorer" || k === "staff"
+    (k) => k === "coach" || k === "scorer" || k === "umpire" || k === "staff"
   );
 
   if (

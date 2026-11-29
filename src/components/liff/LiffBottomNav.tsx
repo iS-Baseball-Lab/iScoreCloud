@@ -231,17 +231,6 @@ const MENU_ITEMS: MenuItem[] = [
     category: "schedule_match" as const,
     subGroup: "match_record",
   },
-  {
-    title: "審判サポート・派遣",
-    subtitle: "立ち位置図解・判定カンペ・割当実績",
-    href: "/liff/umpire",
-    icon: Scale,
-    colorClass: "bg-amber-500/12 text-amber-600 dark:text-amber-400",
-    hoverBorderClass: "hover:border-amber-500/40",
-    category: "schedule_match" as const,
-    subGroup: "match_record",
-    fullWidth: true,
-  },
 
   // 📖 タブ2: 選手・資料（① チーム・選手）
   {
@@ -347,6 +336,17 @@ const MENU_ITEMS: MenuItem[] = [
     hoverBorderClass: "hover:border-amber-500/40",
     category: "player_docs" as const,
     subGroup: "docs_rules",
+  },
+  {
+    title: "審判サポート・派遣",
+    subtitle: "立ち位置図解・判定カンペ・割当実績",
+    href: "/liff/umpire",
+    icon: Scale,
+    colorClass: "bg-amber-500/12 text-amber-600 dark:text-amber-400",
+    hoverBorderClass: "hover:border-amber-500/40",
+    category: "player_docs" as const,
+    subGroup: "docs_rules",
+    fullWidth: true,
   },
 
   // ⚙️ タブ3: 設定・管理（① 個人設定 — 全員）
@@ -766,7 +766,8 @@ export function LiffBottomNav() {
       pathname?.startsWith("/liff/rules") ||
       pathname?.startsWith("/liff/faq") ||
       pathname?.startsWith("/liff/documents") ||
-      pathname?.startsWith("/liff/links")
+      pathname?.startsWith("/liff/links") ||
+      pathname?.startsWith("/liff/umpire")
     ) {
       setSelectedCategory("player_docs");
     } else {

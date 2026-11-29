@@ -19,6 +19,8 @@ import {
   Calendar,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Compass,
   Copy,
   Download,
@@ -31,6 +33,7 @@ import {
   Scale,
   Share2,
   ShieldCheck,
+  SlidersHorizontal,
   Trophy,
   UserCheck,
   Zap,
@@ -59,9 +62,11 @@ import { sharePlainTextViaLine } from "@/lib/liff/liff-client";
 import { LIFF_WEBVIEW_RESUMED_EVENT } from "@/lib/liff/runtime-recovery";
 import { cn } from "@/lib/utils";
 import {
+  DEFAULT_ENABLED_UMPIRE_SKILL_CATEGORIES,
   MATCH_ARRANGEMENT_MODE_OPTIONS,
   UMPIRE_DISPATCH_TYPE_OPTIONS,
   UMPIRE_GEAR_OPTIONS,
+  UMPIRE_MEMBER_CATEGORY_OPTIONS,
   UMPIRE_PLATE_SCOPE_OPTIONS,
   UMPIRE_POSITION_META,
   buildDemoUmpireHubBundle,
@@ -73,14 +78,20 @@ import {
   formatJaShortDate,
   getCertificationMeta,
   getSlotPositionDisplayLabel,
+  getUmpireMemberCategoryMeta,
   hasFullPlateArmorGear,
+  isMemberVisibleInUmpireSkillList,
   normalizeMatchDateKey,
+  parseTeamUmpireSettings,
+  resolveMemberEffectiveCategories,
   type MatchUmpirePlanItem,
+  type TeamUmpireSettings,
   type TeamUmpireSkillProfile,
   type UmpireAdultMemberSummary,
   type UmpireDispatchRecordItem,
   type UmpireHubBundle,
   type UmpireHubTabId,
+  type UmpireMemberCategoryKey,
 } from "@/lib/liff/umpire-schema";
 import type {
   SaveMatchUmpirePlanPayload,
@@ -120,6 +131,7 @@ interface UmpireHubApiResponse extends UmpireHubBundle {
 const DEMO_UMPIRE_STORAGE_KEY = "iscore_demo_umpire_hub_v1";
 
 interface StoredDemoUmpireOverrides {
+  umpireSettings?: TeamUmpireSettings;
   skillProfiles?: TeamUmpireSkillProfile[];
   matchPlans?: MatchUmpirePlanItem[];
   dispatches?: UmpireDispatchRecordItem[];
@@ -132,6 +144,9 @@ function loadDemoUmpireBundle(todayKey: string): UmpireHubBundle {
     const raw = localStorage.getItem(DEMO_UMPIRE_STORAGE_KEY);
     if (!raw) return base;
     const parsed = JSON.parse(raw) as StoredDemoUmpireOverrides;
+    const umpireSettings = parsed.umpireSettings
+      ? parseTeamUmpireSettings(parsed.umpireSettings)
+      : base.umpireSettings;
     const skillProfiles = Array.isArray(parsed.skillProfiles)
       ? parsed.skillProfiles
       : base.skillProfiles;
@@ -151,6 +166,7 @@ function loadDemoUmpireBundle(todayKey: string): UmpireHubBundle {
     });
     return {
       ...base,
+      umpireSettings,
       skillProfiles,
       matchPlans,
       dispatches,
@@ -240,6 +256,7 @@ function UmpireHubContent() {
     if (cached?.success && Array.isArray(cached.adultMembers)) {
       return {
         myMemberId: cached.myMemberId ?? null,
+        umpireSettings: parseTeamUmpireSettings(cached.umpireSettings),
         adultMembers: cached.adultMembers,
         skillProfiles: cached.skillProfiles || [],
         matchPlans: cached.matchPlans || [],
@@ -257,10 +274,17 @@ function UmpireHubContent() {
   );
   const [loadError, setLoadError] = useState<string | null>(null);
 
-  // 割当・派遣タブ内の表示ステート
+  // 割当・派遣・スキル一覧タブ内の表示ステート
   const [showPastMatches, setShowPastMatches] = useState<boolean>(false);
   const [selectedYear, setSelectedYear] = useState<string>("all");
   const [skillFilter, setSkillFilter] = useState<SkillFilterMode>("all");
+  const [categorySubFilter, setCategorySubFilter] = useState<
+    "all" | UmpireMemberCategoryKey
+  >("all");
+  const [isCategorySettingsOpen, setIsCategorySettingsOpen] =
+    useState<boolean>(false);
+  const [isSavingCategorySettings, setIsSavingCategorySettings] =
+    useState<boolean>(false);
 
   // モーダルステート
   const [editingSkillMember, setEditingSkillMember] =
@@ -281,6 +305,8 @@ function UmpireHubContent() {
   // チーム切替時のスコープ完全リセット＆キャッシュ即時復元
   useEffect(() => {
     setLoadError(null);
+    setCategorySubFilter("all");
+    setIsCategorySettingsOpen(false);
     handledDeepLinkRef.current = null;
     if (activeTeamId === "demo-team") {
       setBundle(loadDemoUmpireBundle(getClientTodayDateKey()));
@@ -291,6 +317,7 @@ function UmpireHubContent() {
     if (cached?.success && Array.isArray(cached.adultMembers)) {
       setBundle({
         myMemberId: cached.myMemberId ?? null,
+        umpireSettings: parseTeamUmpireSettings(cached.umpireSettings),
         adultMembers: cached.adultMembers,
         skillProfiles: cached.skillProfiles || [],
         matchPlans: cached.matchPlans || [],
@@ -319,6 +346,7 @@ function UmpireHubContent() {
           if (!res?.success) return;
           setBundle({
             myMemberId: res.myMemberId ?? null,
+            umpireSettings: parseTeamUmpireSettings(res.umpireSettings),
             adultMembers: res.adultMembers || [],
             skillProfiles: res.skillProfiles || [],
             matchPlans: res.matchPlans || [],
@@ -525,10 +553,49 @@ function UmpireHubContent() {
     return items.sort((a, b) => a.date.localeCompare(b.date));
   }, [bundle, myMember, upcomingMatches]);
 
-  const filteredSkillMembers = useMemo(() => {
+  const effectiveUmpireSettings = useMemo(
+    () => parseTeamUmpireSettings(bundle?.umpireSettings),
+    [bundle?.umpireSettings]
+  );
+
+  const categoryMemberCounts = useMemo(() => {
+    const counts: Record<UmpireMemberCategoryKey, number> = {
+      staff: 0,
+      father: 0,
+      mother: 0,
+      player: 0,
+      other: 0,
+    };
+    for (const m of bundle?.adultMembers || []) {
+      const prof = profileByMemberId.get(m.id) || null;
+      const resolved = resolveMemberEffectiveCategories(m, prof);
+      for (const cat of resolved.effectiveCategories) {
+        counts[cat] = (counts[cat] || 0) + 1;
+      }
+    }
+    return counts;
+  }, [bundle?.adultMembers, profileByMemberId]);
+
+  const visibleSkillMembers = useMemo(() => {
     const members = bundle?.adultMembers || [];
-    return members.filter((m) => {
+    return members.filter((m) =>
+      isMemberVisibleInUmpireSkillList({
+        member: m,
+        profile: profileByMemberId.get(m.id) || null,
+        settings: effectiveUmpireSettings,
+      })
+    );
+  }, [bundle?.adultMembers, effectiveUmpireSettings, profileByMemberId]);
+
+  const filteredSkillMembers = useMemo(() => {
+    return visibleSkillMembers.filter((m) => {
       const p = profileByMemberId.get(m.id);
+      if (categorySubFilter !== "all") {
+        const resolved = resolveMemberEffectiveCategories(m, p || null);
+        if (!resolved.effectiveCategories.includes(categorySubFilter)) {
+          return false;
+        }
+      }
       if (skillFilter === "plate") return Boolean(p?.canPlate);
       if (skillFilter === "base") {
         return Boolean(p?.canFirstThird || p?.canSecond || p?.canPlate);
@@ -545,24 +612,134 @@ function UmpireHubContent() {
       }
       return true;
     });
-  }, [bundle?.adultMembers, profileByMemberId, skillFilter]);
+  }, [categorySubFilter, profileByMemberId, skillFilter, visibleSkillMembers]);
 
   const skillSummaryCounts = useMemo(() => {
-    const profiles = bundle?.skillProfiles || [];
+    let plateCount = 0;
+    let baseCount = 0;
+    let dispatchCount = 0;
+    let armorCount = 0;
+    for (const m of visibleSkillMembers) {
+      const p = profileByMemberId.get(m.id);
+      if (!p) continue;
+      if (p.canPlate) plateCount += 1;
+      if (p.canFirstThird || p.canSecond || p.canPlate) baseCount += 1;
+      if (p.canLeagueDispatch) dispatchCount += 1;
+      if (hasFullPlateArmorGear(p.ownedGear)) armorCount += 1;
+    }
     return {
-      plateCount: profiles.filter((p) => p.canPlate).length,
-      baseCount: profiles.filter(
-        (p) => p.canFirstThird || p.canSecond || p.canPlate
-      ).length,
-      dispatchCount: profiles.filter((p) => p.canLeagueDispatch).length,
-      armorCount: profiles.filter((p) => hasFullPlateArmorGear(p.ownedGear))
-        .length,
+      plateCount,
+      baseCount,
+      dispatchCount,
+      armorCount,
     };
-  }, [bundle?.skillProfiles]);
+  }, [profileByMemberId, visibleSkillMembers]);
+
+  const modalCandidateMembers = useMemo(() => {
+    const allMembers = bundle?.adultMembers || [];
+    const visibleIds = new Set(visibleSkillMembers.map((m) => m.id));
+    if (editingMatchPlan) {
+      for (const s of editingMatchPlan.slots) {
+        if (s.memberId) visibleIds.add(s.memberId);
+      }
+    }
+    if (editingDispatch) {
+      for (const a of editingDispatch.assignments) {
+        if (a.memberId) visibleIds.add(a.memberId);
+      }
+    }
+    return allMembers.filter((m) => visibleIds.has(m.id));
+  }, [
+    bundle?.adultMembers,
+    editingDispatch,
+    editingMatchPlan,
+    visibleSkillMembers,
+  ]);
 
   // =========================================================
   // 保存・更新ハンドラ
   // =========================================================
+  const handleUpdateUmpireSettings = async (
+    nextSettingsInput: Partial<TeamUmpireSettings>
+  ) => {
+    if (!bundle) return;
+    const prevSettings = effectiveUmpireSettings;
+    const nextSettings = parseTeamUmpireSettings({
+      ...prevSettings,
+      ...nextSettingsInput,
+    });
+
+    if (
+      categorySubFilter !== "all" &&
+      !nextSettings.enabledSkillCategories.includes(categorySubFilter)
+    ) {
+      setCategorySubFilter("all");
+    }
+
+    setBundle((prev) =>
+      prev ? { ...prev, umpireSettings: nextSettings } : prev
+    );
+
+    if (isDemoTeam) {
+      saveDemoUmpireOverrides({
+        umpireSettings: nextSettings,
+        skillProfiles: bundle.skillProfiles,
+        matchPlans: bundle.matchPlans,
+        dispatches: bundle.dispatches,
+      });
+      toast.success("表示カテゴリー設定を更新しました（体験デモ）");
+      return;
+    }
+
+    setIsSavingCategorySettings(true);
+    try {
+      const res = await fetch("/api/liff/umpire/settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          teamId: activeTeamId,
+          ...nextSettings,
+        }),
+      });
+      const json = (await res.json()) as {
+        success: boolean;
+        umpireSettings?: TeamUmpireSettings;
+        error?: string;
+      };
+      if (!res.ok || !json.success) {
+        throw new Error(json.error || "表示カテゴリー設定の保存に失敗しました");
+      }
+      invalidateLiffApiCache();
+      toast.success("スキル一覧の表示カテゴリー設定を保存しました");
+    } catch (err) {
+      setBundle((prev) =>
+        prev ? { ...prev, umpireSettings: prevSettings } : prev
+      );
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : "表示カテゴリー設定の保存に失敗しました"
+      );
+    } finally {
+      setIsSavingCategorySettings(false);
+    }
+  };
+
+  const handleToggleEnabledCategory = (catId: UmpireMemberCategoryKey) => {
+    const current = effectiveUmpireSettings.enabledSkillCategories;
+    const isEnabled = current.includes(catId);
+    if (isEnabled && current.length <= 1) {
+      toast.error("少なくとも1つのカテゴリーを選択してください");
+      return;
+    }
+    const nextList = isEnabled
+      ? current.filter((c) => c !== catId)
+      : UMPIRE_MEMBER_CATEGORY_OPTIONS.map((c) => c.id).filter(
+          (id) => current.includes(id) || id === catId
+        );
+    void handleUpdateUmpireSettings({ enabledSkillCategories: nextList });
+  };
+
   const handleSaveSkill = async (payload: SaveUmpireSkillPayload) => {
     if (!bundle) return;
     setIsSavingModal(true);
@@ -573,6 +750,7 @@ function UmpireHubContent() {
           `uprof_${payload.memberId}`,
         memberId: payload.memberId,
         memberName: payload.memberName,
+        memberCategory: payload.memberCategory,
         certification: payload.certification,
         canPlate: payload.plateScope !== "none",
         plateScope: payload.plateScope,
@@ -591,6 +769,7 @@ function UmpireHubContent() {
           nextProf,
         ];
         saveDemoUmpireOverrides({
+          umpireSettings: effectiveUmpireSettings,
           skillProfiles: nextSkills,
           matchPlans: bundle.matchPlans,
           dispatches: bundle.dispatches,
@@ -654,6 +833,7 @@ function UmpireHubContent() {
           };
         });
         saveDemoUmpireOverrides({
+          umpireSettings: effectiveUmpireSettings,
           skillProfiles: bundle.skillProfiles,
           matchPlans: nextPlans,
           dispatches: bundle.dispatches,
@@ -727,6 +907,7 @@ function UmpireHubContent() {
           b.dispatchDate.localeCompare(a.dispatchDate)
         );
         saveDemoUmpireOverrides({
+          umpireSettings: effectiveUmpireSettings,
           skillProfiles: bundle.skillProfiles,
           matchPlans: bundle.matchPlans,
           dispatches: nextDispatches,
@@ -786,6 +967,7 @@ function UmpireHubContent() {
         d.id === disp.id ? { ...d, status: nextStatus as "scheduled" | "completed" } : d
       );
       saveDemoUmpireOverrides({
+        umpireSettings: effectiveUmpireSettings,
         skillProfiles: bundle.skillProfiles,
         matchPlans: bundle.matchPlans,
         dispatches: nextDispatches,
@@ -836,6 +1018,7 @@ function UmpireHubContent() {
       if (isDemoTeam) {
         const nextDispatches = bundle.dispatches.filter((d) => d.id !== id);
         saveDemoUmpireOverrides({
+          umpireSettings: effectiveUmpireSettings,
           skillProfiles: bundle.skillProfiles,
           matchPlans: bundle.matchPlans,
           dispatches: nextDispatches,
@@ -1803,9 +1986,269 @@ function UmpireHubContent() {
                           </p>
                         </div>
                       </div>
+
+                      {canManageAllSkills && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setIsCategorySettingsOpen((prev) => !prev)
+                          }
+                          className={cn(
+                            "px-2.5 py-1.5 rounded-xl border text-[10.5px] font-black inline-flex items-center gap-1 shrink-0 cursor-pointer transition-colors",
+                            isCategorySettingsOpen
+                              ? "bg-amber-500 text-slate-950 border-amber-400"
+                              : "bg-slate-800 hover:bg-slate-700 text-slate-100 border-slate-600"
+                          )}
+                        >
+                          <SlidersHorizontal className="w-3 h-3 shrink-0" />
+                          <span>表示カテゴリー設定</span>
+                          {isCategorySettingsOpen ? (
+                            <ChevronUp className="w-3 h-3 shrink-0" />
+                          ) : (
+                            <ChevronDown className="w-3 h-3 shrink-0" />
+                          )}
+                        </button>
+                      )}
                     </div>
 
                     <div className="p-3.5 space-y-3">
+                      {/* 表示対象メンバーカテゴリー サマリーバー ＆ インライン設定パネル */}
+                      <div className="rounded-xl border border-border bg-muted/40 p-2.5 space-y-2.5">
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                            <span className="text-[10.5px] font-black text-muted-foreground shrink-0">
+                              表示対象:
+                            </span>
+                            {effectiveUmpireSettings.enabledSkillCategories.map(
+                              (catKey) => {
+                                const meta = getUmpireMemberCategoryMeta(catKey);
+                                return (
+                                  <span
+                                    key={catKey}
+                                    className="px-2 py-0.5 rounded-md bg-card border border-border text-[10.5px] font-black text-foreground inline-flex items-center gap-1"
+                                  >
+                                    <span>{meta.emoji}</span>
+                                    <span>{meta.shortLabel}</span>
+                                  </span>
+                                );
+                              }
+                            )}
+                            <span className="text-[10px] font-bold text-muted-foreground tabular-nums">
+                              （計 {visibleSkillMembers.length} 名）
+                            </span>
+                          </div>
+
+                          {canManageAllSkills && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setIsCategorySettingsOpen((prev) => !prev)
+                              }
+                              className="text-[10.5px] font-black text-primary hover:underline inline-flex items-center gap-0.5 shrink-0 cursor-pointer"
+                            >
+                              <span>
+                                {isCategorySettingsOpen
+                                  ? "設定を閉じる"
+                                  : "カテゴリー変更"}
+                              </span>
+                              {isCategorySettingsOpen ? (
+                                <ChevronUp className="w-3 h-3" />
+                              ) : (
+                                <ChevronDown className="w-3 h-3" />
+                              )}
+                            </button>
+                          )}
+                        </div>
+
+                        {canManageAllSkills && isCategorySettingsOpen && (
+                          <div className="pt-2.5 border-t border-border space-y-3">
+                            <div className="flex items-center justify-between gap-2">
+                              <p className="text-[11px] font-black text-foreground">
+                                一覧・割当候補に表示するメンバーカテゴリー（複数選択可）
+                              </p>
+                              {isSavingCategorySettings && (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin text-primary shrink-0" />
+                              )}
+                            </div>
+
+                            {/* ワンタップ定番プリセット */}
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void handleUpdateUmpireSettings({
+                                    enabledSkillCategories: [
+                                      ...DEFAULT_ENABLED_UMPIRE_SKILL_CATEGORIES,
+                                    ],
+                                  })
+                                }
+                                className="px-2 py-1 rounded-lg bg-card hover:bg-muted border border-border text-[10px] font-black text-foreground cursor-pointer"
+                              >
+                                学童標準（スタッフ・父・他）
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void handleUpdateUmpireSettings({
+                                    enabledSkillCategories: [
+                                      "staff",
+                                      "father",
+                                      "mother",
+                                      "other",
+                                    ],
+                                  })
+                                }
+                                className="px-2 py-1 rounded-lg bg-card hover:bg-muted border border-border text-[10px] font-black text-foreground cursor-pointer"
+                              >
+                                スタッフ＋父＋母
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void handleUpdateUmpireSettings({
+                                    enabledSkillCategories: [
+                                      "staff",
+                                      "player",
+                                      "other",
+                                    ],
+                                  })
+                                }
+                                className="px-2 py-1 rounded-lg bg-card hover:bg-muted border border-border text-[10px] font-black text-foreground cursor-pointer"
+                              >
+                                草野球・学生（スタッフ・選手）
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void handleUpdateUmpireSettings({
+                                    enabledSkillCategories: [
+                                      "staff",
+                                      "father",
+                                      "mother",
+                                      "player",
+                                      "other",
+                                    ],
+                                  })
+                                }
+                                className="px-2 py-1 rounded-lg bg-card hover:bg-muted border border-border text-[10px] font-black text-foreground cursor-pointer"
+                              >
+                                全メンバー表示
+                              </button>
+                            </div>
+
+                            {/* 5カテゴリー個別トグルカード */}
+                            <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
+                              {UMPIRE_MEMBER_CATEGORY_OPTIONS.map((cat) => {
+                                const enabled =
+                                  effectiveUmpireSettings.enabledSkillCategories.includes(
+                                    cat.id
+                                  );
+                                const count = categoryMemberCounts[cat.id] || 0;
+                                return (
+                                  <button
+                                    key={cat.id}
+                                    type="button"
+                                    disabled={isSavingCategorySettings}
+                                    onClick={() =>
+                                      handleToggleEnabledCategory(cat.id)
+                                    }
+                                    className={cn(
+                                      "p-2.5 rounded-xl border text-left flex items-center justify-between gap-1.5 cursor-pointer transition-all",
+                                      enabled
+                                        ? "bg-card border-2 border-primary text-foreground shadow-2xs"
+                                        : "bg-card/70 hover:bg-card border-border text-muted-foreground"
+                                    )}
+                                  >
+                                    <div className="min-w-0">
+                                      <div className="flex items-center gap-1">
+                                        <span className="text-xs">
+                                          {cat.emoji}
+                                        </span>
+                                        <span className="text-xs font-black truncate">
+                                          {cat.shortLabel}
+                                        </span>
+                                      </div>
+                                      <span className="text-[9.5px] font-bold text-muted-foreground block tabular-nums">
+                                        該当 {count}名
+                                      </span>
+                                    </div>
+                                    <span
+                                      className={cn(
+                                        "w-4 h-4 rounded-full flex items-center justify-center shrink-0 border",
+                                        enabled
+                                          ? "bg-primary border-primary text-primary-foreground"
+                                          : "bg-muted border-border text-transparent"
+                                      )}
+                                    >
+                                      <Check className="w-2.5 h-2.5" />
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+
+                            {/* 補助条件トグル（役職「審判」・登録済み保護） */}
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                              <button
+                                type="button"
+                                disabled={isSavingCategorySettings}
+                                onClick={() =>
+                                  void handleUpdateUmpireSettings({
+                                    alwaysIncludeUmpireRole:
+                                      !effectiveUmpireSettings.alwaysIncludeUmpireRole,
+                                  })
+                                }
+                                className={cn(
+                                  "px-3 py-2 rounded-xl border text-left flex items-center justify-between gap-2 cursor-pointer",
+                                  effectiveUmpireSettings.alwaysIncludeUmpireRole
+                                    ? "bg-amber-500/12 border-amber-500/45 text-foreground"
+                                    : "bg-card border-border text-muted-foreground"
+                                )}
+                              >
+                                <span className="text-[11px] font-black">
+                                  ⚖️ 役職「審判」（兼務含む）は常時表示
+                                </span>
+                                <span className="text-[10px] font-black shrink-0">
+                                  {effectiveUmpireSettings.alwaysIncludeUmpireRole
+                                    ? "ON"
+                                    : "OFF"}
+                                </span>
+                              </button>
+
+                              <button
+                                type="button"
+                                disabled={isSavingCategorySettings}
+                                onClick={() =>
+                                  void handleUpdateUmpireSettings({
+                                    alwaysIncludeRegisteredSkills:
+                                      !effectiveUmpireSettings.alwaysIncludeRegisteredSkills,
+                                  })
+                                }
+                                className={cn(
+                                  "px-3 py-2 rounded-xl border text-left flex items-center justify-between gap-2 cursor-pointer",
+                                  effectiveUmpireSettings.alwaysIncludeRegisteredSkills
+                                    ? "bg-teal-500/12 border-teal-500/45 text-foreground"
+                                    : "bg-card border-border text-muted-foreground"
+                                )}
+                              >
+                                <span className="text-[11px] font-black">
+                                  🛡️ スキル・用具登録済みメンバーは常時表示
+                                </span>
+                                <span className="text-[10px] font-black shrink-0">
+                                  {effectiveUmpireSettings.alwaysIncludeRegisteredSkills
+                                    ? "ON"
+                                    : "OFF"}
+                                </span>
+                              </button>
+                            </div>
+
+                            <p className="text-[10px] font-bold text-muted-foreground">
+                              ※お名前だけで「父／母」等の判別が難しいメンバーは、各メンバーの「登録／編集」から個別にカテゴリーを指定できます。
+                            </p>
+                          </div>
+                        )}
+                      </div>
+
                       {/* 体制サマリー4枠 */}
                       <div className="grid grid-cols-4 gap-1.5">
                         <div className="rounded-xl border border-border bg-muted/40 p-2 text-center">
@@ -1854,11 +2297,52 @@ function UmpireHubContent() {
                         </div>
                       </div>
 
-                      {/* フィルタピル */}
+                      {/* カテゴリー別クイック絞り込みピル（2カテゴリー以上有効時） */}
+                      {effectiveUmpireSettings.enabledSkillCategories.length >
+                        1 && (
+                        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                          <button
+                            type="button"
+                            onClick={() => setCategorySubFilter("all")}
+                            className={cn(
+                              "px-2.5 py-1 rounded-full text-[10.5px] border shrink-0 cursor-pointer",
+                              categorySubFilter === "all"
+                                ? "bg-primary text-primary-foreground border-primary font-black"
+                                : "bg-card text-muted-foreground border-border font-bold"
+                            )}
+                          >
+                            全区分
+                          </button>
+                          {effectiveUmpireSettings.enabledSkillCategories.map(
+                            (catKey) => {
+                              const meta = getUmpireMemberCategoryMeta(catKey);
+                              const active = categorySubFilter === catKey;
+                              return (
+                                <button
+                                  key={catKey}
+                                  type="button"
+                                  onClick={() => setCategorySubFilter(catKey)}
+                                  className={cn(
+                                    "px-2.5 py-1 rounded-full text-[10.5px] border shrink-0 cursor-pointer inline-flex items-center gap-1",
+                                    active
+                                      ? "bg-primary text-primary-foreground border-primary font-black"
+                                      : "bg-card text-muted-foreground border-border font-bold"
+                                  )}
+                                >
+                                  <span>{meta.emoji}</span>
+                                  <span>{meta.shortLabel}</span>
+                                </button>
+                              );
+                            }
+                          )}
+                        </div>
+                      )}
+
+                      {/* スキル条件フィルタピル */}
                       <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
                         {(
                           [
-                            { id: "all", label: "全員" },
+                            { id: "all", label: "全スキル" },
                             { id: "plate", label: "球審OK" },
                             { id: "base", label: "塁審OK" },
                             { id: "dispatch", label: "連盟派遣OK" },
@@ -1885,7 +2369,7 @@ function UmpireHubContent() {
                         <EmptyState
                           icon={Award}
                           title="該当するメンバーがいません"
-                          description="フィルタ条件を切り替えるか、メンバーの審判スキルを登録してください"
+                          description="表示カテゴリー設定またはフィルタ条件を切り替えてください"
                         />
                       ) : (
                         <div className="divide-y divide-border rounded-xl border border-border bg-card overflow-hidden">
@@ -1893,6 +2377,14 @@ function UmpireHubContent() {
                             const prof = profileByMemberId.get(mem.id);
                             const certMeta = getCertificationMeta(
                               prof?.certification || "none"
+                            );
+                            const resolvedCat =
+                              resolveMemberEffectiveCategories(
+                                mem,
+                                prof || null
+                              );
+                            const primaryCatMeta = getUmpireMemberCategoryMeta(
+                              resolvedCat.primaryCategory
                             );
                             const canEditThisMember =
                               canMutate && (mem.isMe || canManageAllSkills);
@@ -1910,11 +2402,22 @@ function UmpireHubContent() {
                                           あなた
                                         </span>
                                       )}
-                                      {mem.subLabel && (
-                                        <span className="px-1.5 py-0.2 rounded bg-muted text-muted-foreground border border-border text-[9.5px] font-bold">
-                                          {mem.subLabel}
+                                      <span className="px-1.5 py-0.2 rounded bg-muted text-foreground border border-border text-[9.5px] font-bold">
+                                        {primaryCatMeta.emoji}{" "}
+                                        {primaryCatMeta.shortLabel}
+                                      </span>
+                                      {(mem.role === "umpire" ||
+                                        mem.subRoles?.includes("umpire")) && (
+                                        <span className="px-1.5 py-0.2 rounded bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/35 text-[9.5px] font-black">
+                                          役職:審判
                                         </span>
                                       )}
+                                      {mem.subLabel &&
+                                        mem.subLabel !== "審判" && (
+                                          <span className="px-1.5 py-0.2 rounded bg-muted text-muted-foreground border border-border text-[9.5px] font-bold">
+                                            {mem.subLabel}
+                                          </span>
+                                        )}
                                     </div>
                                     {mem.childSummary && (
                                       <p className="text-[10px] font-bold text-muted-foreground">
@@ -2045,7 +2548,7 @@ function UmpireHubContent() {
           isOpen={Boolean(editingMatchPlan)}
           onClose={() => setEditingMatchPlan(null)}
           plan={editingMatchPlan}
-          adultMembers={bundle.adultMembers}
+          adultMembers={modalCandidateMembers}
           skillProfiles={bundle.skillProfiles}
           trackRecords={computedTrackRecords}
           isSaving={isSavingModal}
@@ -2061,7 +2564,7 @@ function UmpireHubContent() {
             setEditingDispatch(null);
           }}
           editingItem={editingDispatch}
-          adultMembers={bundle.adultMembers}
+          adultMembers={modalCandidateMembers}
           skillProfiles={bundle.skillProfiles}
           grounds={grounds}
           canDelete={canManageAllSkills}

@@ -182,16 +182,17 @@ export interface LiffTeamItem {
   practiceMatchLabel?: string;
 }
 
-const STAFF_ROLES_SET = new Set(["admin", "manager", "coach", "scorer", "staff"]);
-const OPS_MANAGE_ROLES_SET = new Set(["admin", "manager", "coach", "scorer"]);
+const STAFF_ROLES_SET = new Set(["admin", "manager", "coach", "scorer", "umpire", "staff"]);
+const OPS_MANAGE_ROLES_SET = new Set(["admin", "manager", "coach", "scorer", "umpire"]);
 const SCORE_EDIT_ROLES_SET = new Set(["admin", "manager", "coach", "scorer"]);
-const SCHEDULE_EDIT_ROLES_SET = new Set(["admin", "manager", "coach", "staff"]);
+const SCHEDULE_EDIT_ROLES_SET = new Set(["admin", "manager", "coach", "umpire", "staff"]);
 const CARPOOL_EDIT_ROLES_SET = new Set(["admin", "manager", "coach", "staff"]);
 const MUTABLE_ROLES_SET = new Set([
   "admin",
   "manager",
   "coach",
   "scorer",
+  "umpire",
   "staff",
   "parent",
 ]);

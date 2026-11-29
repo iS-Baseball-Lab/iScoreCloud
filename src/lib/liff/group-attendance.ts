@@ -470,7 +470,7 @@ export function classifyTeamAttendanceRosters(params: {
       name.includes("お母さん");
 
     const isManagerOrAdmin = m.role === "manager" || m.role === "admin";
-    const isScorerOrCoach = m.role === "coach" || m.role === "scorer";
+    const isScorerOrCoach = m.role === "coach" || m.role === "scorer" || m.role === "umpire";
     const isStaffKeyword =
       name.includes("監督") || name.includes("コーチ") || name.includes("代表");
     const isStaffExplicit = m.memberType === "staff" || isStaffKeyword;
