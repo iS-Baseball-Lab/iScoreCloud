@@ -18,6 +18,7 @@ import {
   Megaphone,
   Music,
   PartyPopper,
+  Scale,
   ScanLine,
   Settings,
   Shield,
@@ -41,6 +42,7 @@ export type QuickMenuItemId =
   | "scorebook_import"
   | "related_teams"
   | "baseball_board"
+  | "umpire"
   | "team_info"
   | "players"
   | "stats"
@@ -338,6 +340,17 @@ export const QUICK_MENU_CATALOG: readonly QuickMenuItemDef[] = [
     category: "schedule_match",
     tone: "primary",
     icon: Gamepad2,
+  },
+  {
+    id: "umpire",
+    label: "審判サポート・派遣",
+    shortLabel: "審判サポート",
+    description: "立ち位置図解・判定カンペ・割当実績",
+    badge: "審判",
+    href: "/liff/umpire",
+    category: "schedule_match",
+    tone: "amber",
+    icon: Scale,
   },
 
   // 📖 選手・資料（チーム・選手 ➔ 写真・応援 ➔ ルール・資料）

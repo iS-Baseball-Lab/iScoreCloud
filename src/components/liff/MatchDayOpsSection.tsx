@@ -29,6 +29,7 @@ import {
   Share2,
   ParkingCircle,
   Trash2,
+  Scale,
 } from "lucide-react";
 import { toast } from "sonner";
 import { EmptyState } from "@/components/layout/EmptyState";
@@ -62,6 +63,7 @@ import {
 export type MatchDayOpsEditorTab = "guide" | "roles" | "carpool";
 
 interface MatchDayGuideAndRolesSectionProps {
+  matchId?: string;
   ops: MatchDayOps | null | undefined;
   scheduleSync: LiffMatchScheduleSyncInfo | null;
   myIdentity: LiffMyMatchIdentity | null;
@@ -73,6 +75,7 @@ interface MatchDayGuideAndRolesSectionProps {
 }
 
 export function MatchDayGuideAndRolesSection({
+  matchId,
   ops,
   scheduleSync,
   myIdentity,
@@ -262,10 +265,21 @@ export function MatchDayGuideAndRolesSection({
               <span className="w-7 h-7 rounded-lg bg-amber-500 text-slate-950 flex items-center justify-center shrink-0 mt-0.5">
                 <Zap className="w-4 h-4" />
               </span>
-              <div className="min-w-0 flex-1 space-y-1">
-                <p className="text-[11px] font-black text-amber-800 dark:text-amber-300 leading-none">
-                  本日あなたの担当ロール
-                </p>
+              <div className="min-w-0 flex-1 space-y-1.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <p className="text-[11px] font-black text-amber-800 dark:text-amber-300 leading-none">
+                    本日あなたの担当ロール
+                  </p>
+                  {myAssignedRoles.some((r) => r.roleKey === "umpire") && (
+                    <Link
+                      href="/liff/umpire?tab=positioning"
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-[#0f172a] text-amber-300 text-[10px] font-black shadow-2xs active:scale-95 transition-transform"
+                    >
+                      <Scale className="w-3 h-3 shrink-0" />
+                      <span>立ち位置図解・判定カンペ</span>
+                    </Link>
+                  )}
+                </div>
                 <div className="flex flex-wrap gap-1.5">
                   {myAssignedRoles.map((r) => (
                     <span
@@ -418,20 +432,35 @@ export function MatchDayGuideAndRolesSection({
 
               {/* ② お父さん・保護者の当日運営役割テーブル */}
               <div className="space-y-1.5">
-                <div className="flex items-center justify-between px-0.5">
+                <div className="flex items-center justify-between gap-2 px-0.5 flex-wrap">
                   <span className="text-[11px] font-black text-foreground flex items-center gap-1.5">
                     <ShieldCheck className="w-3.5 h-3.5 text-primary shrink-0" />
                     <span>審判・スコアラー・運営担当</span>
                   </span>
-                  {canEdit && (
-                    <button
-                      type="button"
-                      onClick={() => onOpenEditor("roles")}
-                      className="text-[11px] font-black text-primary hover:underline cursor-pointer"
+                  <div className="flex items-center gap-2.5">
+                    <Link
+                      href={
+                        matchId
+                          ? `/liff/umpire?tab=assignments&matchId=${encodeURIComponent(
+                              matchId
+                            )}`
+                          : "/liff/umpire?tab=positioning"
+                      }
+                      className="inline-flex items-center gap-1 text-[10.5px] font-black text-amber-700 dark:text-amber-400 hover:underline"
                     >
-                      {configuredRoles.length > 0 ? "役割を変更" : "＋ 担当を割り当てる"}
-                    </button>
-                  )}
+                      <Scale className="w-3 h-3 shrink-0" />
+                      <span>審判割当・カンペ</span>
+                    </Link>
+                    {canEdit && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenEditor("roles")}
+                        className="text-[11px] font-black text-primary hover:underline cursor-pointer"
+                      >
+                        {configuredRoles.length > 0 ? "役割を変更" : "＋ 担当を割り当てる"}
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 {configuredRoles.length === 0 ? (

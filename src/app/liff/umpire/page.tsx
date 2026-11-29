@@ -1,0 +1,2094 @@
+// filepath: src/app/liff/umpire/page.tsx
+"use client";
+
+import React, {
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import dynamic from "next/dynamic";
+import Link from "next/link";
+import { useSearchParams } from "next/navigation";
+import { toast } from "sonner";
+import {
+  Award,
+  BarChart3,
+  Calendar,
+  Check,
+  CheckCircle2,
+  Compass,
+  Copy,
+  Download,
+  Edit3,
+  ExternalLink,
+  Flag,
+  Loader2,
+  MapPin,
+  Plus,
+  Scale,
+  Share2,
+  ShieldCheck,
+  Trophy,
+  UserCheck,
+  Zap,
+} from "lucide-react";
+import { LiffHeader } from "@/components/liff/LiffHeader";
+import { LiffPageHeader } from "@/components/liff/LiffPageHeader";
+import { LiffDataLoadErrorCard } from "@/components/liff/LiffDataLoadErrorCard";
+import { LiffSelect } from "@/components/liff/LiffSelect";
+import { useTeamGrounds } from "@/components/liff/LiffLocationPicker";
+import { ImportantNoticeBanner } from "@/components/liff/ImportantNoticeBanner";
+import { EmptyState } from "@/components/layout/EmptyState";
+import { UmpireMechanicsDiagram } from "@/components/liff/UmpireMechanicsDiagram";
+import { UmpireCheatSheetSection } from "@/components/liff/UmpireCheatSheetSection";
+import {
+  useLiff,
+  useLiffPermissions,
+  usePracticeMatchLabel,
+  useScoreTeamDisplayName,
+} from "@/components/liff/LiffProvider";
+import {
+  fetchLiffJsonSWR,
+  invalidateLiffApiCache,
+  peekLiffApiCache,
+} from "@/lib/liff/api-cache";
+import { sharePlainTextViaLine } from "@/lib/liff/liff-client";
+import { LIFF_WEBVIEW_RESUMED_EVENT } from "@/lib/liff/runtime-recovery";
+import { cn } from "@/lib/utils";
+import {
+  MATCH_ARRANGEMENT_MODE_OPTIONS,
+  UMPIRE_DISPATCH_TYPE_OPTIONS,
+  UMPIRE_GEAR_OPTIONS,
+  UMPIRE_PLATE_SCOPE_OPTIONS,
+  UMPIRE_POSITION_META,
+  buildDemoUmpireHubBundle,
+  buildMatchUmpirePlanShareText,
+  buildUmpireDispatchShareText,
+  buildUmpireTrackRecordCsv,
+  buildUmpireTrackRecordShareText,
+  computeMemberUmpireTrackRecords,
+  formatJaShortDate,
+  getCertificationMeta,
+  getSlotPositionDisplayLabel,
+  hasFullPlateArmorGear,
+  normalizeMatchDateKey,
+  type MatchUmpirePlanItem,
+  type TeamUmpireSkillProfile,
+  type UmpireAdultMemberSummary,
+  type UmpireDispatchRecordItem,
+  type UmpireHubBundle,
+  type UmpireHubTabId,
+} from "@/lib/liff/umpire-schema";
+import type {
+  SaveMatchUmpirePlanPayload,
+  SaveUmpireSkillPayload,
+  UpsertUmpireDispatchPayload,
+} from "@/components/liff/UmpireManagementModals";
+
+const EditUmpireSkillModal = dynamic(
+  () =>
+    import("@/components/liff/UmpireManagementModals").then(
+      (m) => m.EditUmpireSkillModal
+    ),
+  { ssr: false }
+);
+const MatchUmpirePlanModal = dynamic(
+  () =>
+    import("@/components/liff/UmpireManagementModals").then(
+      (m) => m.MatchUmpirePlanModal
+    ),
+  { ssr: false }
+);
+const UpsertUmpireDispatchModal = dynamic(
+  () =>
+    import("@/components/liff/UmpireManagementModals").then(
+      (m) => m.UpsertUmpireDispatchModal
+    ),
+  { ssr: false }
+);
+
+interface UmpireHubApiResponse extends UmpireHubBundle {
+  success: boolean;
+  isDemo?: boolean;
+  canManageAllSkills?: boolean;
+  error?: string;
+}
+
+const DEMO_UMPIRE_STORAGE_KEY = "iscore_demo_umpire_hub_v1";
+
+interface StoredDemoUmpireOverrides {
+  skillProfiles?: TeamUmpireSkillProfile[];
+  matchPlans?: MatchUmpirePlanItem[];
+  dispatches?: UmpireDispatchRecordItem[];
+}
+
+function loadDemoUmpireBundle(todayKey: string): UmpireHubBundle {
+  const base = buildDemoUmpireHubBundle(todayKey);
+  if (typeof window === "undefined") return base;
+  try {
+    const raw = localStorage.getItem(DEMO_UMPIRE_STORAGE_KEY);
+    if (!raw) return base;
+    const parsed = JSON.parse(raw) as StoredDemoUmpireOverrides;
+    const skillProfiles = Array.isArray(parsed.skillProfiles)
+      ? parsed.skillProfiles
+      : base.skillProfiles;
+    const matchPlans = Array.isArray(parsed.matchPlans)
+      ? parsed.matchPlans
+      : base.matchPlans;
+    const dispatches = Array.isArray(parsed.dispatches)
+      ? parsed.dispatches
+      : base.dispatches;
+    const trackRecords = computeMemberUmpireTrackRecords({
+      adultMembers: base.adultMembers,
+      skillProfiles,
+      matchPlans,
+      dispatches,
+      yearFilter: "all",
+      todayDateKey: todayKey,
+    });
+    return {
+      ...base,
+      skillProfiles,
+      matchPlans,
+      dispatches,
+      trackRecords,
+    };
+  } catch {
+    return base;
+  }
+}
+
+function saveDemoUmpireOverrides(next: StoredDemoUmpireOverrides): void {
+  if (typeof window === "undefined") return;
+  try {
+    localStorage.setItem(DEMO_UMPIRE_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function buildUmpireApiUrl(teamId: string, userName: string): string {
+  const qs = new URLSearchParams({ teamId });
+  if (userName) qs.set("userName", userName);
+  return `/api/liff/umpire?${qs.toString()}`;
+}
+
+function getClientTodayDateKey(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+const HUB_TABS: ReadonlyArray<{
+  id: UmpireHubTabId;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+}> = [
+  { id: "positioning", label: "立ち位置図解", icon: Compass },
+  { id: "cheatsheet", label: "判定カンペ", icon: Scale },
+  { id: "assignments", label: "割当・派遣実績", icon: Flag },
+  { id: "skills", label: "スキル・用具", icon: Award },
+];
+
+type SkillFilterMode = "all" | "plate" | "base" | "dispatch" | "certified";
+
+function UmpireHubContent() {
+  const searchParams = useSearchParams();
+  const { liff, currentTeam, profile } = useLiff();
+  const { scoreTeamName: teamDisplayName } = useScoreTeamDisplayName("自チーム");
+  const practiceMatchLabel = usePracticeMatchLabel();
+  const perms = useLiffPermissions();
+
+  const activeTeamId = currentTeam?.id || "demo-team";
+  const isDemoTeam =
+    activeTeamId === "demo-team" || Boolean(currentTeam?.isDemo);
+  const userName = profile?.displayName || "";
+  const apiUrl = useMemo(
+    () => buildUmpireApiUrl(activeTeamId, userName),
+    [activeTeamId, userName]
+  );
+
+  const { grounds } = useTeamGrounds(activeTeamId);
+
+  const initialTabFromQuery = useMemo<UmpireHubTabId>(() => {
+    const raw = searchParams.get("tab");
+    if (
+      raw === "positioning" ||
+      raw === "cheatsheet" ||
+      raw === "assignments" ||
+      raw === "skills"
+    ) {
+      return raw;
+    }
+    if (searchParams.get("matchId")) return "assignments";
+    if (searchParams.get("editMe") === "1") return "skills";
+    return "positioning";
+  }, [searchParams]);
+
+  const [activeTab, setActiveTab] = useState<UmpireHubTabId>(initialTabFromQuery);
+  const [bundle, setBundle] = useState<UmpireHubBundle | null>(() => {
+    if (typeof window === "undefined") return null;
+    if (activeTeamId === "demo-team") {
+      return loadDemoUmpireBundle(getClientTodayDateKey());
+    }
+    const cached = peekLiffApiCache<UmpireHubApiResponse>(apiUrl);
+    if (cached?.success && Array.isArray(cached.adultMembers)) {
+      return {
+        myMemberId: cached.myMemberId ?? null,
+        adultMembers: cached.adultMembers,
+        skillProfiles: cached.skillProfiles || [],
+        matchPlans: cached.matchPlans || [],
+        dispatches: cached.dispatches || [],
+        trackRecords: cached.trackRecords || [],
+      };
+    }
+    return null;
+  });
+
+  const [serverCanManageAllSkills, setServerCanManageAllSkills] =
+    useState<boolean>(false);
+  const [isInitialLoading, setIsInitialLoading] = useState<boolean>(
+    () => bundle === null
+  );
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  // 割当・派遣タブ内の表示ステート
+  const [showPastMatches, setShowPastMatches] = useState<boolean>(false);
+  const [selectedYear, setSelectedYear] = useState<string>("all");
+  const [skillFilter, setSkillFilter] = useState<SkillFilterMode>("all");
+
+  // モーダルステート
+  const [editingSkillMember, setEditingSkillMember] =
+    useState<UmpireAdultMemberSummary | null>(null);
+  const [editingMatchPlan, setEditingMatchPlan] =
+    useState<MatchUmpirePlanItem | null>(null);
+  const [isDispatchModalOpen, setIsDispatchModalOpen] = useState<boolean>(false);
+  const [editingDispatch, setEditingDispatch] =
+    useState<UmpireDispatchRecordItem | null>(null);
+  const [isSavingModal, setIsSavingModal] = useState<boolean>(false);
+
+  const handledDeepLinkRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    setActiveTab(initialTabFromQuery);
+  }, [initialTabFromQuery]);
+
+  // チーム切替時のスコープ完全リセット＆キャッシュ即時復元
+  useEffect(() => {
+    setLoadError(null);
+    handledDeepLinkRef.current = null;
+    if (activeTeamId === "demo-team") {
+      setBundle(loadDemoUmpireBundle(getClientTodayDateKey()));
+      setIsInitialLoading(false);
+      return;
+    }
+    const cached = peekLiffApiCache<UmpireHubApiResponse>(apiUrl);
+    if (cached?.success && Array.isArray(cached.adultMembers)) {
+      setBundle({
+        myMemberId: cached.myMemberId ?? null,
+        adultMembers: cached.adultMembers,
+        skillProfiles: cached.skillProfiles || [],
+        matchPlans: cached.matchPlans || [],
+        dispatches: cached.dispatches || [],
+        trackRecords: cached.trackRecords || [],
+      });
+      setServerCanManageAllSkills(Boolean(cached.canManageAllSkills));
+      setIsInitialLoading(false);
+    } else {
+      setBundle(null);
+      setIsInitialLoading(true);
+    }
+  }, [activeTeamId, apiUrl]);
+
+  const loadData = useCallback(
+    async (forceRefresh = false) => {
+      if (activeTeamId === "demo-team") {
+        setBundle(loadDemoUmpireBundle(getClientTodayDateKey()));
+        setLoadError(null);
+        setIsInitialLoading(false);
+        return;
+      }
+
+      try {
+        const applyPayload = (res: UmpireHubApiResponse) => {
+          if (!res?.success) return;
+          setBundle({
+            myMemberId: res.myMemberId ?? null,
+            adultMembers: res.adultMembers || [],
+            skillProfiles: res.skillProfiles || [],
+            matchPlans: res.matchPlans || [],
+            dispatches: res.dispatches || [],
+            trackRecords: res.trackRecords || [],
+          });
+          setServerCanManageAllSkills(Boolean(res.canManageAllSkills));
+          setLoadError(null);
+          setIsInitialLoading(false);
+        };
+
+        const data = await fetchLiffJsonSWR<UmpireHubApiResponse>(apiUrl, {
+          forceRefresh,
+          onRevalidate: (fresh) => {
+            if (fresh?.success) applyPayload(fresh);
+          },
+        });
+
+        if (!data?.success) {
+          throw new Error(
+            data?.error || "審判サポート情報の読み込みに失敗しました"
+          );
+        }
+        applyPayload(data);
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : "審判サポート情報の取得に失敗しました";
+        setLoadError(msg);
+        setIsInitialLoading(false);
+      }
+    },
+    [activeTeamId, apiUrl]
+  );
+
+  useEffect(() => {
+    void loadData(false);
+  }, [loadData]);
+
+  useEffect(() => {
+    const onResume = () => {
+      void loadData(true);
+    };
+    window.addEventListener(LIFF_WEBVIEW_RESUMED_EVENT, onResume);
+    window.addEventListener("online", onResume);
+    return () => {
+      window.removeEventListener(LIFF_WEBVIEW_RESUMED_EVENT, onResume);
+      window.removeEventListener("online", onResume);
+    };
+  }, [loadData]);
+
+  const canManageAllSkills =
+    isDemoTeam ||
+    serverCanManageAllSkills ||
+    perms.canManageTeam ||
+    perms.canManageOps ||
+    perms.canManagePlayers ||
+    perms.canEditSchedule;
+
+  const canMutate = isDemoTeam || perms.canMutate;
+
+  // URLディープリンク（?matchId=... または ?editMe=1）による対象モーダル自動起動
+  useEffect(() => {
+    if (!bundle || !canMutate) return;
+    const qMatchId = searchParams.get("matchId");
+    const qEditMe = searchParams.get("editMe");
+    const qTab = searchParams.get("tab");
+    const sig = `${activeTeamId}:${qTab || ""}:${qMatchId || ""}:${qEditMe || ""}`;
+    if (handledDeepLinkRef.current === sig) return;
+
+    if (qMatchId && (!qTab || qTab === "assignments")) {
+      const targetPlan = bundle.matchPlans.find((m) => m.matchId === qMatchId);
+      if (targetPlan) {
+        handledDeepLinkRef.current = sig;
+        if (targetPlan.status === "finished") {
+          setShowPastMatches(true);
+        }
+        setEditingMatchPlan(targetPlan);
+      }
+    } else if (qEditMe === "1") {
+      const me =
+        bundle.adultMembers.find((m) => m.isMe) ||
+        (isDemoTeam ? bundle.adultMembers[0] : null);
+      if (me) {
+        handledDeepLinkRef.current = sig;
+        setEditingSkillMember(me);
+      }
+    }
+  }, [activeTeamId, bundle, canMutate, isDemoTeam, searchParams]);
+
+  const todayKey = useMemo(() => getClientTodayDateKey(), []);
+
+  const profileByMemberId = useMemo(() => {
+    const map = new Map<string, TeamUmpireSkillProfile>();
+    for (const p of bundle?.skillProfiles || []) {
+      map.set(p.memberId, p);
+    }
+    return map;
+  }, [bundle?.skillProfiles]);
+
+  const availableYears = useMemo(() => {
+    const years = new Set<string>();
+    years.add(String(new Date().getFullYear()));
+    for (const m of bundle?.matchPlans || []) {
+      const y = normalizeMatchDateKey(m.date).slice(0, 4);
+      if (/^\d{4}$/.test(y)) years.add(y);
+    }
+    for (const d of bundle?.dispatches || []) {
+      const y = normalizeMatchDateKey(d.dispatchDate).slice(0, 4);
+      if (/^\d{4}$/.test(y)) years.add(y);
+    }
+    return Array.from(years).sort((a, b) => b.localeCompare(a));
+  }, [bundle?.dispatches, bundle?.matchPlans]);
+
+  const computedTrackRecords = useMemo(() => {
+    if (!bundle) return [];
+    return computeMemberUmpireTrackRecords({
+      adultMembers: bundle.adultMembers,
+      skillProfiles: bundle.skillProfiles,
+      matchPlans: bundle.matchPlans,
+      dispatches: bundle.dispatches,
+      yearFilter: selectedYear,
+      todayDateKey: todayKey,
+    });
+  }, [bundle, selectedYear, todayKey]);
+
+  const upcomingMatches = useMemo(
+    () =>
+      (bundle?.matchPlans || [])
+        .filter((m) => m.status === "scheduled" || m.status === "live")
+        .sort((a, b) => a.date.localeCompare(b.date)),
+    [bundle?.matchPlans]
+  );
+
+  const pastMatches = useMemo(
+    () =>
+      (bundle?.matchPlans || [])
+        .filter((m) => m.status !== "scheduled" && m.status !== "live")
+        .sort((a, b) => b.date.localeCompare(a.date)),
+    [bundle?.matchPlans]
+  );
+
+  const myMember = useMemo(
+    () => bundle?.adultMembers.find((m) => m.isMe) || null,
+    [bundle?.adultMembers]
+  );
+
+  const myUpcomingDuties = useMemo(() => {
+    if (!bundle || !myMember) return [];
+    const items: Array<{
+      key: string;
+      date: string;
+      badge: string;
+      title: string;
+      roleText: string;
+    }> = [];
+
+    for (const m of upcomingMatches) {
+      if (m.arrangementMode === "league_assigned") continue;
+      const mySlot = m.slots.find(
+        (s) =>
+          s.source === "my_team" &&
+          (s.memberId === myMember.id || s.assigneeName === myMember.name)
+      );
+      if (mySlot) {
+        items.push({
+          key: `m-${m.matchId}`,
+          date: m.date,
+          badge: `${m.crewSize}人制`,
+          title: `vs ${m.opponent}`,
+          roleText: getSlotPositionDisplayLabel(mySlot.position, m.crewSize),
+        });
+      } else if (
+        !m.hasExplicitPlan &&
+        m.fallbackOpsAssignees.includes(myMember.name)
+      ) {
+        items.push({
+          key: `m-${m.matchId}`,
+          date: m.date,
+          badge: "試合担当",
+          title: `vs ${m.opponent}`,
+          roleText: "審判担当",
+        });
+      }
+    }
+
+    for (const d of bundle.dispatches) {
+      if (d.status !== "scheduled") continue;
+      const myAsg = d.assignments.find(
+        (a) => a.memberId === myMember.id || a.memberName === myMember.name
+      );
+      if (myAsg) {
+        items.push({
+          key: `d-${d.id}`,
+          date: d.dispatchDate,
+          badge: "連盟派遣",
+          title: d.title,
+          roleText: UMPIRE_POSITION_META[myAsg.position]?.label || "派遣審判",
+        });
+      }
+    }
+
+    return items.sort((a, b) => a.date.localeCompare(b.date));
+  }, [bundle, myMember, upcomingMatches]);
+
+  const filteredSkillMembers = useMemo(() => {
+    const members = bundle?.adultMembers || [];
+    return members.filter((m) => {
+      const p = profileByMemberId.get(m.id);
+      if (skillFilter === "plate") return Boolean(p?.canPlate);
+      if (skillFilter === "base") {
+        return Boolean(p?.canFirstThird || p?.canSecond || p?.canPlate);
+      }
+      if (skillFilter === "dispatch") return Boolean(p?.canLeagueDispatch);
+      if (skillFilter === "certified") {
+        return Boolean(
+          p &&
+            (p.certification === "jsbb_1" ||
+              p.certification === "jsbb_2" ||
+              p.certification === "jsbb_3" ||
+              p.certification === "league_cert")
+        );
+      }
+      return true;
+    });
+  }, [bundle?.adultMembers, profileByMemberId, skillFilter]);
+
+  const skillSummaryCounts = useMemo(() => {
+    const profiles = bundle?.skillProfiles || [];
+    return {
+      plateCount: profiles.filter((p) => p.canPlate).length,
+      baseCount: profiles.filter(
+        (p) => p.canFirstThird || p.canSecond || p.canPlate
+      ).length,
+      dispatchCount: profiles.filter((p) => p.canLeagueDispatch).length,
+      armorCount: profiles.filter((p) => hasFullPlateArmorGear(p.ownedGear))
+        .length,
+    };
+  }, [bundle?.skillProfiles]);
+
+  // =========================================================
+  // 保存・更新ハンドラ
+  // =========================================================
+  const handleSaveSkill = async (payload: SaveUmpireSkillPayload) => {
+    if (!bundle) return;
+    setIsSavingModal(true);
+    try {
+      const nextProf: TeamUmpireSkillProfile = {
+        id:
+          profileByMemberId.get(payload.memberId)?.id ||
+          `uprof_${payload.memberId}`,
+        memberId: payload.memberId,
+        memberName: payload.memberName,
+        certification: payload.certification,
+        canPlate: payload.plateScope !== "none",
+        plateScope: payload.plateScope,
+        canFirstThird: payload.canFirstThird,
+        canSecond: payload.canSecond,
+        canLeagueDispatch: payload.canLeagueDispatch,
+        experienceYears: payload.experienceYears,
+        ownedGear: payload.ownedGear,
+        availabilityNote: payload.availabilityNote,
+        updatedAtIso: new Date().toISOString(),
+      };
+
+      if (isDemoTeam) {
+        const nextSkills = [
+          ...bundle.skillProfiles.filter((p) => p.memberId !== payload.memberId),
+          nextProf,
+        ];
+        saveDemoUmpireOverrides({
+          skillProfiles: nextSkills,
+          matchPlans: bundle.matchPlans,
+          dispatches: bundle.dispatches,
+        });
+        setBundle(loadDemoUmpireBundle(todayKey));
+        setEditingSkillMember(null);
+        toast.success("審判スキル・所有用具を保存しました（体験デモ）");
+        return;
+      }
+
+      const res = await fetch("/api/liff/umpire/skills", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          teamId: activeTeamId,
+          ...payload,
+        }),
+      });
+      const json = (await res.json()) as { success: boolean; error?: string };
+      if (!res.ok || !json.success) {
+        throw new Error(json.error || "審判スキルの保存に失敗しました");
+      }
+
+      invalidateLiffApiCache();
+      await loadData(true);
+      setEditingSkillMember(null);
+      toast.success(`${payload.memberName} さんの審判スキルを保存しました`);
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : "審判スキルの保存に失敗しました"
+      );
+    } finally {
+      setIsSavingModal(false);
+    }
+  };
+
+  const handleSaveMatchPlan = async (payload: SaveMatchUmpirePlanPayload) => {
+    if (!bundle) return;
+    setIsSavingModal(true);
+    try {
+      if (isDemoTeam) {
+        const nextPlans = bundle.matchPlans.map((mp) => {
+          if (mp.matchId !== payload.matchId) return mp;
+          const myNames = Array.from(
+            new Set(
+              payload.slots
+                .filter((s) => s.source === "my_team" && s.assigneeName.trim())
+                .map((s) => s.assigneeName.trim())
+            )
+          );
+          return {
+            ...mp,
+            crewSize: payload.crewSize,
+            arrangementMode: payload.arrangementMode,
+            slots: payload.slots,
+            groundRuleMemo: payload.groundRuleMemo,
+            hasExplicitPlan: true,
+            isOpsNone: payload.arrangementMode === "league_assigned",
+            myTeamAssigneeNames:
+              payload.arrangementMode === "league_assigned" ? [] : myNames,
+          };
+        });
+        saveDemoUmpireOverrides({
+          skillProfiles: bundle.skillProfiles,
+          matchPlans: nextPlans,
+          dispatches: bundle.dispatches,
+        });
+        setBundle(loadDemoUmpireBundle(todayKey));
+        setEditingMatchPlan(null);
+        toast.success("試合の審判クルー割当を保存しました（体験デモ）");
+        return;
+      }
+
+      const res = await fetch(
+        `/api/liff/umpire/match-plan/${encodeURIComponent(payload.matchId)}`,
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            teamId: activeTeamId,
+            crewSize: payload.crewSize,
+            arrangementMode: payload.arrangementMode,
+            slots: payload.slots,
+            groundRuleMemo: payload.groundRuleMemo,
+          }),
+        }
+      );
+      const json = (await res.json()) as { success: boolean; error?: string };
+      if (!res.ok || !json.success) {
+        throw new Error(json.error || "審判割当の保存に失敗しました");
+      }
+
+      invalidateLiffApiCache();
+      await loadData(true);
+      setEditingMatchPlan(null);
+      toast.success("審判割当を保存し、試合詳細の当日のしおりへ同期しました！");
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : "審判割当の保存に失敗しました"
+      );
+    } finally {
+      setIsSavingModal(false);
+    }
+  };
+
+  const handleSaveDispatch = async (payload: UpsertUmpireDispatchPayload) => {
+    if (!bundle) return;
+    setIsSavingModal(true);
+    try {
+      if (isDemoTeam) {
+        const nextItem: UmpireDispatchRecordItem = {
+          id: payload.id || `demo-disp-${Date.now()}`,
+          dispatchDate: payload.dispatchDate,
+          startTime: payload.startTime,
+          endTime: payload.endTime,
+          dispatchType: payload.dispatchType,
+          status: payload.status,
+          title: payload.title,
+          leagueOrTournament: payload.leagueOrTournament,
+          venueName: payload.venueName,
+          matchCardText: payload.matchCardText,
+          crewSize: payload.crewSize,
+          assignments: payload.assignments,
+          belongingsOrUniform: payload.belongingsOrUniform,
+          importantNotice: payload.importantNotice,
+          notes: payload.notes,
+          createdByName: userName || "体験ユーザー",
+          updatedAtIso: new Date().toISOString(),
+        };
+        const nextDispatches = payload.id
+          ? bundle.dispatches.map((d) => (d.id === payload.id ? nextItem : d))
+          : [nextItem, ...bundle.dispatches];
+        nextDispatches.sort((a, b) =>
+          b.dispatchDate.localeCompare(a.dispatchDate)
+        );
+        saveDemoUmpireOverrides({
+          skillProfiles: bundle.skillProfiles,
+          matchPlans: bundle.matchPlans,
+          dispatches: nextDispatches,
+        });
+        setBundle(loadDemoUmpireBundle(todayKey));
+        setIsDispatchModalOpen(false);
+        setEditingDispatch(null);
+        toast.success(
+          payload.id
+            ? "審判派遣データを更新しました（体験デモ）"
+            : "審判派遣データを登録しました（体験デモ）"
+        );
+        return;
+      }
+
+      const isEdit = Boolean(payload.id);
+      const url = isEdit
+        ? `/api/liff/umpire/dispatches/${encodeURIComponent(payload.id!)}`
+        : "/api/liff/umpire/dispatches";
+      const res = await fetch(url, {
+        method: isEdit ? "PUT" : "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          teamId: activeTeamId,
+          ...payload,
+        }),
+      });
+      const json = (await res.json()) as { success: boolean; error?: string };
+      if (!res.ok || !json.success) {
+        throw new Error(json.error || "審判派遣データの保存に失敗しました");
+      }
+
+      invalidateLiffApiCache();
+      await loadData(true);
+      setIsDispatchModalOpen(false);
+      setEditingDispatch(null);
+      toast.success(
+        isEdit ? "審判派遣データを更新しました" : "審判派遣データを登録しました"
+      );
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : "審判派遣データの保存に失敗しました"
+      );
+    } finally {
+      setIsSavingModal(false);
+    }
+  };
+
+  const handleToggleDispatchCompleted = async (
+    disp: UmpireDispatchRecordItem
+  ) => {
+    if (!bundle || !canMutate) return;
+    const nextStatus = disp.status === "completed" ? "scheduled" : "completed";
+
+    if (isDemoTeam) {
+      const nextDispatches = bundle.dispatches.map((d) =>
+        d.id === disp.id ? { ...d, status: nextStatus as "scheduled" | "completed" } : d
+      );
+      saveDemoUmpireOverrides({
+        skillProfiles: bundle.skillProfiles,
+        matchPlans: bundle.matchPlans,
+        dispatches: nextDispatches,
+      });
+      setBundle(loadDemoUmpireBundle(todayKey));
+      toast.success(
+        nextStatus === "completed"
+          ? "実績確定に変更しました"
+          : "派遣予定に戻しました"
+      );
+      return;
+    }
+
+    try {
+      const res = await fetch(
+        `/api/liff/umpire/dispatches/${encodeURIComponent(disp.id)}`,
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            teamId: activeTeamId,
+            status: nextStatus,
+          }),
+        }
+      );
+      const json = (await res.json()) as { success: boolean; error?: string };
+      if (!res.ok || !json.success) {
+        throw new Error(json.error || "ステータスの変更に失敗しました");
+      }
+      invalidateLiffApiCache();
+      await loadData(true);
+      toast.success(
+        nextStatus === "completed"
+          ? "派遣実績として確定しました！"
+          : "派遣予定に戻しました"
+      );
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : "ステータスの変更に失敗しました"
+      );
+    }
+  };
+
+  const handleDeleteDispatch = async (id: string) => {
+    if (!bundle) return;
+    setIsSavingModal(true);
+    try {
+      if (isDemoTeam) {
+        const nextDispatches = bundle.dispatches.filter((d) => d.id !== id);
+        saveDemoUmpireOverrides({
+          skillProfiles: bundle.skillProfiles,
+          matchPlans: bundle.matchPlans,
+          dispatches: nextDispatches,
+        });
+        setBundle(loadDemoUmpireBundle(todayKey));
+        setIsDispatchModalOpen(false);
+        setEditingDispatch(null);
+        toast.success("審判派遣データを削除しました（体験デモ）");
+        return;
+      }
+
+      const res = await fetch(
+        `/api/liff/umpire/dispatches/${encodeURIComponent(
+          id
+        )}?teamId=${encodeURIComponent(activeTeamId)}`,
+        { method: "DELETE" }
+      );
+      const json = (await res.json()) as { success: boolean; error?: string };
+      if (!res.ok || !json.success) {
+        throw new Error(json.error || "削除に失敗しました");
+      }
+
+      invalidateLiffApiCache();
+      await loadData(true);
+      setIsDispatchModalOpen(false);
+      setEditingDispatch(null);
+      toast.success("審判派遣データを削除しました");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "削除に失敗しました");
+    } finally {
+      setIsSavingModal(false);
+    }
+  };
+
+  const handleCopyText = (text: string, label: string) => {
+    navigator.clipboard.writeText(text);
+    toast.success(`${label}をクリップボードにコピーしました`);
+  };
+
+  const handleShareLineText = async (text: string) => {
+    const outcome = await sharePlainTextViaLine({ text, liff });
+    if (outcome === "shared") {
+      toast.success("LINEで送信しました！");
+    }
+  };
+
+  const handleDownloadCsv = () => {
+    const csv = buildUmpireTrackRecordCsv(computedTrackRecords);
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    const yearSuffix = selectedYear === "all" ? "全期間" : `${selectedYear}年`;
+    a.href = url;
+    a.download = `審判実績集計_${teamDisplayName}_${yearSuffix}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast.success("審判実績CSVをダウンロードしました");
+  };
+
+  const maxTrackGames = useMemo(
+    () => Math.max(1, ...computedTrackRecords.map((r) => r.totalGames)),
+    [computedTrackRecords]
+  );
+
+  return (
+    <div className="flex flex-col flex-1">
+      <LiffHeader />
+
+      <div className="p-4 space-y-4">
+        <LiffPageHeader
+          title="審判サポート・派遣管理"
+          subtitle="立ち位置図解・判定カンペ・スキル＆割当実績"
+          icon={
+            <span className="w-9 h-9 rounded-2xl bg-[#0f172a] text-amber-300 border border-slate-700 flex items-center justify-center shadow-xs">
+              <Scale className="w-5 h-5" />
+            </span>
+          }
+          shareData={{
+            title: "審判サポート・立ち位置＆判定カンペ",
+            text: `${teamDisplayName} の審判サポートページ（2・3・4人制立ち位置図解・判定カンペ・審判割当＆派遣管理）`,
+            url: `/liff/umpire?tab=${activeTab}`,
+          }}
+        />
+
+        {/* ━━━ 4タブ切替ピルバー（現場で片手1タップ切替） ━━━ */}
+        <div className="grid grid-cols-4 gap-1 bg-card p-1 rounded-2xl border border-border shadow-xs">
+          {HUB_TABS.map((tab) => {
+            const TabIcon = tab.icon;
+            const isSelected = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveTab(tab.id)}
+                className={cn(
+                  "py-2 px-1 rounded-xl flex flex-col items-center justify-center gap-1 transition-all cursor-pointer select-none",
+                  isSelected
+                    ? "bg-[#0f172a] text-white dark:bg-primary dark:text-primary-foreground shadow-2xs font-black"
+                    : "text-muted-foreground hover:text-foreground hover:bg-muted/50 font-bold"
+                )}
+              >
+                <TabIcon
+                  className={cn(
+                    "w-4 h-4 shrink-0",
+                    isSelected ? "text-amber-300 dark:text-primary-foreground" : ""
+                  )}
+                />
+                <span className="text-[10px] sm:text-[11px] leading-none tracking-tight truncate max-w-full">
+                  {tab.label}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* ━━━ タブ1: 2・3・4人制 立ち位置＆ローテーション図解（通信不要で0ms即表示！） ━━━ */}
+        {activeTab === "positioning" && <UmpireMechanicsDiagram />}
+
+        {/* ━━━ タブ2: 現場即引き 判定カンペ・コール早見帖（通信不要で0ms即表示！） ━━━ */}
+        {activeTab === "cheatsheet" && (
+          <UmpireCheatSheetSection teamId={activeTeamId} />
+        )}
+
+        {/* ━━━ タブ3 & タブ4: D1データ連動領域 ━━━ */}
+        {(activeTab === "assignments" || activeTab === "skills") && (
+          <>
+            {isInitialLoading && !bundle ? (
+              <div className="rounded-2xl border border-border bg-card p-8 flex flex-col items-center justify-center gap-2 text-muted-foreground">
+                <Loader2 className="w-6 h-6 animate-spin text-primary" />
+                <p className="text-xs font-bold">審判データを読み込んでいます...</p>
+              </div>
+            ) : !bundle && loadError ? (
+              <LiffDataLoadErrorCard
+                title="審判データの読み込みに失敗しました"
+                description={loadError}
+                onRetry={() => void loadData(true)}
+              />
+            ) : bundle ? (
+              activeTab === "assignments" ? (
+                <div className="space-y-4">
+                  {/* ⚡ ログイン本人の今後の審判予定ハイライト */}
+                  {myUpcomingDuties.length > 0 && (
+                    <section className="rounded-2xl border-2 border-amber-500 bg-amber-500/10 p-3.5 space-y-2 shadow-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="w-7 h-7 rounded-xl bg-amber-500 text-slate-950 flex items-center justify-center shrink-0">
+                            <Zap className="w-4 h-4" />
+                          </span>
+                          <div className="min-w-0">
+                            <p className="text-xs font-black text-foreground">
+                              あなたの今後の審判担当予定（{myUpcomingDuties.length}件）
+                            </p>
+                            <p className="text-[10px] font-bold text-muted-foreground">
+                              試合前に立ち位置図解・判定カンペを確認できます
+                            </p>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab("positioning")}
+                          className="px-2.5 py-1.5 rounded-xl bg-[#0f172a] text-amber-300 text-[10.5px] font-black shrink-0 cursor-pointer"
+                        >
+                          立ち位置確認
+                        </button>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        {myUpcomingDuties.map((duty) => (
+                          <div
+                            key={duty.key}
+                            className="p-2.5 rounded-xl bg-card border border-amber-500/40 flex items-center justify-between gap-2 text-xs"
+                          >
+                            <div className="min-w-0">
+                              <span className="text-[10.5px] font-black text-muted-foreground mr-1.5">
+                                {formatJaShortDate(duty.date)}
+                              </span>
+                              <span className="font-black text-foreground">
+                                {duty.title}
+                              </span>
+                            </div>
+                            <span className="px-2 py-0.5 rounded bg-amber-500 text-slate-950 text-[10.5px] font-black shrink-0">
+                              {duty.badge}・{duty.roleText}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </section>
+                  )}
+
+                  {/* ━━━ ① 自チーム試合の審判クルー割当（2/3/4人制 ＆ 当日のしおり自動同期） ━━━ */}
+                  <section className="rounded-2xl border border-border bg-card shadow-xs overflow-hidden">
+                    <div className="bg-[#0f172a] text-slate-50 border-b-[3px] border-primary px-4 py-3 flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <Trophy className="w-4 h-4 text-amber-400 shrink-0" />
+                        <div className="min-w-0">
+                          <h2 className="text-xs sm:text-sm font-black text-white truncate">
+                            自チーム試合の審判割当
+                          </h2>
+                          <p className="text-[10px] font-bold text-slate-300 truncate">
+                            試合詳細「当日のしおり・審判枠」と自動双方向同期
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1 bg-slate-800 p-0.5 rounded-xl border border-slate-700 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setShowPastMatches(false)}
+                          className={cn(
+                            "px-2 py-1 rounded-lg text-[10px] cursor-pointer",
+                            !showPastMatches
+                              ? "bg-primary text-primary-foreground font-black"
+                              : "text-slate-300 font-bold"
+                          )}
+                        >
+                          予定({upcomingMatches.length})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setShowPastMatches(true)}
+                          className={cn(
+                            "px-2 py-1 rounded-lg text-[10px] cursor-pointer",
+                            showPastMatches
+                              ? "bg-primary text-primary-foreground font-black"
+                              : "text-slate-300 font-bold"
+                          )}
+                        >
+                          終了({pastMatches.length})
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="p-3.5 space-y-2.5">
+                      {(showPastMatches ? pastMatches : upcomingMatches).length ===
+                      0 ? (
+                        <EmptyState
+                          icon={Trophy}
+                          title={
+                            showPastMatches
+                              ? "過去の試合データがありません"
+                              : "予定されている試合がありません"
+                          }
+                          description="「試合・スコア」から試合日程を登録すると、ここで球審・塁審の編成と割当を行えます"
+                        />
+                      ) : (
+                        (showPastMatches ? pastMatches : upcomingMatches)
+                          .slice(0, showPastMatches ? 20 : 30)
+                          .map((mp) => {
+                            const matchTypeLabel =
+                              mp.matchType === "official"
+                                ? mp.tournamentName || "公式戦"
+                                : practiceMatchLabel;
+                            const modeMeta = MATCH_ARRANGEMENT_MODE_OPTIONS.find(
+                              (o) => o.id === mp.arrangementMode
+                            );
+                            const shareText = buildMatchUmpirePlanShareText(
+                              teamDisplayName,
+                              mp
+                            );
+
+                            return (
+                              <div
+                                key={mp.matchId}
+                                className="rounded-xl border border-border bg-muted/25 p-3 space-y-2.5"
+                              >
+                                <div className="flex items-start justify-between gap-2">
+                                  <div className="min-w-0 space-y-0.5">
+                                    <div className="flex items-center gap-1.5 flex-wrap">
+                                      <span className="text-xs font-black text-foreground tabular-nums">
+                                        {formatJaShortDate(mp.date)}
+                                      </span>
+                                      <span
+                                        className={cn(
+                                          "px-1.5 py-0.5 rounded text-[9.5px] font-black",
+                                          mp.matchType === "official"
+                                            ? "bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/35"
+                                            : "bg-primary/12 text-primary border border-primary/25"
+                                        )}
+                                      >
+                                        {matchTypeLabel}
+                                      </span>
+                                      <span className="px-1.5 py-0.5 rounded bg-[#0f172a] text-amber-300 text-[9.5px] font-black">
+                                        {mp.arrangementMode === "league_assigned"
+                                          ? "連盟派遣のみ"
+                                          : `${mp.crewSize}人制・${
+                                              modeMeta?.shortLabel || "相互"
+                                            }`}
+                                      </span>
+                                    </div>
+                                    <p className="text-xs sm:text-sm font-black text-foreground truncate">
+                                      vs {mp.opponent}
+                                    </p>
+                                    {mp.venueName && (
+                                      <p className="text-[10.5px] font-bold text-muted-foreground flex items-center gap-1">
+                                        <MapPin className="w-3 h-3 shrink-0" />
+                                        <span className="truncate">
+                                          {mp.venueName}
+                                        </span>
+                                      </p>
+                                    )}
+                                  </div>
+
+                                  <div className="flex items-center gap-1.5 shrink-0">
+                                    <Link
+                                      href={`/liff/matches?id=${encodeURIComponent(
+                                        mp.matchId
+                                      )}`}
+                                      className="px-2 py-1 rounded-lg bg-card hover:bg-muted border border-border text-[10.5px] font-bold text-foreground inline-flex items-center gap-1"
+                                    >
+                                      <span>試合詳細</span>
+                                      <ExternalLink className="w-3 h-3" />
+                                    </Link>
+                                    {canMutate && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setEditingMatchPlan(mp)}
+                                        className="px-2.5 py-1 rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground text-[10.5px] font-black inline-flex items-center gap-1 cursor-pointer"
+                                      >
+                                        <Edit3 className="w-3 h-3" />
+                                        <span>割当</span>
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+
+                                {/* スロット内訳ピル */}
+                                {mp.arrangementMode === "league_assigned" ? (
+                                  <p className="text-[11px] font-bold text-muted-foreground bg-card px-2.5 py-1.5 rounded-lg border border-border">
+                                    大会本部・連盟派遣審判のみ（自チームからの審判出し不要）
+                                  </p>
+                                ) : (
+                                  <div className="grid grid-cols-2 gap-1.5">
+                                    {mp.slots.map((s) => {
+                                      const posLabel =
+                                        getSlotPositionDisplayLabel(
+                                          s.position,
+                                          mp.crewSize
+                                        );
+                                      const valText =
+                                        s.source === "my_team" && s.assigneeName
+                                          ? s.assigneeName
+                                          : s.source === "opponent"
+                                          ? "相手チーム"
+                                          : s.source === "league"
+                                          ? "本部・連盟"
+                                          : "未定";
+                                      const isMyTeamFilled =
+                                        s.source === "my_team" &&
+                                        Boolean(s.assigneeName);
+
+                                      return (
+                                        <div
+                                          key={`${mp.matchId}-${s.position}`}
+                                          className={cn(
+                                            "px-2.5 py-1.5 rounded-lg border text-[11px] flex items-center justify-between gap-1.5",
+                                            isMyTeamFilled
+                                              ? "bg-card border-primary/35"
+                                              : "bg-card/70 border-border"
+                                          )}
+                                        >
+                                          <span className="font-black text-muted-foreground shrink-0">
+                                            {posLabel}
+                                          </span>
+                                          <span
+                                            className={cn(
+                                              "font-black truncate",
+                                              isMyTeamFilled
+                                                ? "text-primary"
+                                                : s.source === "unset"
+                                                ? "text-rose-600 dark:text-rose-400"
+                                                : "text-foreground"
+                                            )}
+                                          >
+                                            {valText}
+                                          </span>
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                )}
+
+                                {(mp.groundRuleMemo || mp.fallbackOpsNote) && (
+                                  <p className="text-[10.5px] font-bold text-muted-foreground px-0.5">
+                                    📌 {mp.groundRuleMemo || mp.fallbackOpsNote}
+                                  </p>
+                                )}
+
+                                <div className="flex items-center justify-end gap-1.5 pt-0.5">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleCopyText(shareText, "審判割当連絡文")
+                                    }
+                                    className="px-2.5 py-1 rounded-lg bg-card hover:bg-muted border border-border text-[10.5px] font-bold text-foreground inline-flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <Copy className="w-3 h-3" />
+                                    <span>コピー</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void handleShareLineText(shareText)
+                                    }
+                                    className="px-2.5 py-1 rounded-lg bg-[#06C755] hover:bg-[#05b34c] text-white text-[10.5px] font-black inline-flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <Share2 className="w-3 h-3" />
+                                    <span>LINE共有</span>
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })
+                      )}
+                    </div>
+                  </section>
+
+                  {/* ━━━ ② 連盟派遣・大会本部割当・審判講習会 ━━━ */}
+                  <section className="rounded-2xl border border-border bg-card shadow-xs overflow-hidden">
+                    <div className="bg-[#0f172a] text-slate-50 border-b-[3px] border-teal-500 px-4 py-3 flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <Flag className="w-4 h-4 text-teal-400 shrink-0" />
+                        <div className="min-w-0">
+                          <h2 className="text-xs sm:text-sm font-black text-white truncate">
+                            連盟派遣・他試合審判・講習会
+                          </h2>
+                          <p className="text-[10px] font-bold text-slate-300 truncate">
+                            他会場への義務派遣・本部割当・伝達講習の予定と実績
+                          </p>
+                        </div>
+                      </div>
+
+                      {canMutate && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingDispatch(null);
+                            setIsDispatchModalOpen(true);
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-[11px] font-black shrink-0 cursor-pointer active:scale-95 transition-all"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>派遣登録</span>
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="p-3.5 space-y-2.5">
+                      {bundle.dispatches.length === 0 ? (
+                        <div className="space-y-2.5">
+                          <EmptyState
+                            icon={Flag}
+                            title="連盟派遣・講習記録はまだありません"
+                            description="区大会・連盟公式戦への他会場審判派遣や、春季・秋季審判講習会の参加実績を記録できます"
+                          />
+                          {canMutate && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingDispatch(null);
+                                setIsDispatchModalOpen(true);
+                              }}
+                              className="w-full py-2.5 rounded-xl bg-primary text-primary-foreground text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer"
+                            >
+                              <Plus className="w-4 h-4" />
+                              <span>最初の審判派遣・講習を登録する</span>
+                            </button>
+                          )}
+                        </div>
+                      ) : (
+                        bundle.dispatches.map((disp) => {
+                          const typeMeta = UMPIRE_DISPATCH_TYPE_OPTIONS.find(
+                            (t) => t.id === disp.dispatchType
+                          );
+                          const shareText = buildUmpireDispatchShareText(
+                            teamDisplayName,
+                            disp
+                          );
+
+                          return (
+                            <div
+                              key={disp.id}
+                              className="rounded-xl border border-border bg-muted/25 p-3 space-y-2.5"
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="min-w-0 space-y-0.5">
+                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                    <span className="text-xs font-black text-foreground tabular-nums">
+                                      {formatJaShortDate(disp.dispatchDate)}
+                                      {disp.startTime
+                                        ? ` ${disp.startTime}〜${disp.endTime || ""}`
+                                        : ""}
+                                    </span>
+                                    <span className="px-2 py-0.5 rounded bg-teal-500/15 text-teal-800 dark:text-teal-300 border border-teal-500/35 text-[9.5px] font-black">
+                                      {typeMeta?.shortLabel || "連盟派遣"}
+                                    </span>
+                                    <span
+                                      className={cn(
+                                        "px-2 py-0.5 rounded text-[9.5px] font-black border",
+                                        disp.status === "completed"
+                                          ? "bg-emerald-500/15 text-emerald-800 dark:text-emerald-300 border-emerald-500/35"
+                                          : disp.status === "cancelled"
+                                          ? "bg-rose-500/12 text-rose-700 dark:text-rose-300 border-rose-500/30"
+                                          : "bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-500/35"
+                                      )}
+                                    >
+                                      {disp.status === "completed"
+                                        ? "実績確定"
+                                        : disp.status === "cancelled"
+                                        ? "中止・取消"
+                                        : "派遣予定"}
+                                    </span>
+                                  </div>
+
+                                  <p className="text-xs sm:text-sm font-black text-foreground leading-snug">
+                                    {disp.title}
+                                  </p>
+
+                                  <div className="flex items-center gap-2 flex-wrap text-[10.5px] font-bold text-muted-foreground">
+                                    {disp.venueName && (
+                                      <span className="inline-flex items-center gap-0.5">
+                                        <MapPin className="w-3 h-3 shrink-0" />
+                                        {disp.venueName}
+                                      </span>
+                                    )}
+                                    {disp.leagueOrTournament && (
+                                      <span>🏆 {disp.leagueOrTournament}</span>
+                                    )}
+                                    {disp.matchCardText && (
+                                      <span>⚾ {disp.matchCardText}</span>
+                                    )}
+                                  </div>
+                                </div>
+
+                                {canMutate && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingDispatch(disp);
+                                      setIsDispatchModalOpen(true);
+                                    }}
+                                    className="px-2.5 py-1 rounded-lg bg-card hover:bg-muted border border-border text-[10.5px] font-black text-foreground inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                                  >
+                                    <Edit3 className="w-3 h-3" />
+                                    <span>編集</span>
+                                  </button>
+                                )}
+                              </div>
+
+                              {/* 派遣メンバーピル */}
+                              <div className="flex flex-wrap gap-1.5">
+                                {disp.assignments.map((asg, idx) => (
+                                  <span
+                                    key={`${disp.id}-asg-${idx}`}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-card border border-border text-[11px] font-black text-foreground"
+                                  >
+                                    <span>{asg.memberName}</span>
+                                    <span className="px-1.5 py-0.2 rounded bg-primary/12 text-primary text-[10px]">
+                                      {UMPIRE_POSITION_META[asg.position]?.shortLabel ||
+                                        asg.position}
+                                      {asg.position !== "CLINIC" &&
+                                      asg.gameCount > 1
+                                        ? `×${asg.gameCount}`
+                                        : ""}
+                                    </span>
+                                  </span>
+                                ))}
+                              </div>
+
+                              {disp.belongingsOrUniform && (
+                                <p className="text-[10.5px] font-bold text-foreground/85 bg-card px-2.5 py-1.5 rounded-lg border border-border">
+                                  👕 {disp.belongingsOrUniform}
+                                </p>
+                              )}
+
+                              <ImportantNoticeBanner notice={disp.importantNotice} />
+
+                              {disp.notes && (
+                                <p className="text-[10.5px] font-bold text-muted-foreground">
+                                  📝 {disp.notes}
+                                </p>
+                              )}
+
+                              <div className="flex items-center justify-between gap-2 pt-0.5 flex-wrap">
+                                {canMutate && disp.status !== "cancelled" ? (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void handleToggleDispatchCompleted(disp)
+                                    }
+                                    className={cn(
+                                      "px-2.5 py-1 rounded-lg text-[10.5px] font-black inline-flex items-center gap-1 border cursor-pointer",
+                                      disp.status === "completed"
+                                        ? "bg-emerald-500/12 text-emerald-800 dark:text-emerald-300 border-emerald-500/35"
+                                        : "bg-card hover:bg-muted text-foreground border-border"
+                                    )}
+                                  >
+                                    <CheckCircle2 className="w-3.5 h-3.5" />
+                                    <span>
+                                      {disp.status === "completed"
+                                        ? "実績確定済"
+                                        : "1タップで実績確定"}
+                                    </span>
+                                  </button>
+                                ) : (
+                                  <span />
+                                )}
+
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleCopyText(shareText, "派遣案内文")
+                                    }
+                                    className="px-2.5 py-1 rounded-lg bg-card hover:bg-muted border border-border text-[10.5px] font-bold text-foreground inline-flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <Copy className="w-3 h-3" />
+                                    <span>コピー</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void handleShareLineText(shareText)
+                                    }
+                                    className="px-2.5 py-1 rounded-lg bg-[#06C755] hover:bg-[#05b34c] text-white text-[10.5px] font-black inline-flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <Share2 className="w-3 h-3" />
+                                    <span>LINE共有</span>
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+                  </section>
+
+                  {/* ━━━ ③ 年間審判実績ランキング ＆ 負担バランス可視化 ━━━ */}
+                  <section className="rounded-2xl border border-border bg-card shadow-xs overflow-hidden">
+                    <div className="bg-[#0f172a] text-slate-50 border-b-[3px] border-amber-500 px-4 py-3 flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <BarChart3 className="w-4 h-4 text-amber-400 shrink-0" />
+                        <div className="min-w-0">
+                          <h2 className="text-xs sm:text-sm font-black text-white truncate">
+                            審判実績・負担バランス集計
+                          </h2>
+                          <p className="text-[10px] font-bold text-slate-300 truncate">
+                            チーム試合＋連盟派遣＋講習会を自動合算
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="w-28 shrink-0">
+                        <LiffSelect
+                          value={selectedYear}
+                          onChange={setSelectedYear}
+                          options={[
+                            { value: "all", label: "全期間" },
+                            ...availableYears.map((y) => ({
+                              value: y,
+                              label: `${y}年`,
+                            })),
+                          ]}
+                          title="集計対象年を選択"
+                          accent="amber"
+                          size="xs"
+                          variant="dark"
+                          searchable={false}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="p-3.5 space-y-3">
+                      {/* KPI 4分割ソリッドタイル */}
+                      <div className="grid grid-cols-4 gap-1.5">
+                        <div className="rounded-xl border border-border bg-muted/40 p-2 text-center">
+                          <span className="text-[9.5px] font-bold text-muted-foreground block">
+                            延べ担当
+                          </span>
+                          <span className="text-sm font-black text-primary tabular-nums">
+                            {computedTrackRecords.reduce(
+                              (s, r) => s + r.totalGames,
+                              0
+                            )}
+                          </span>
+                          <span className="text-[9px] font-bold text-muted-foreground ml-0.5">
+                            枠
+                          </span>
+                        </div>
+                        <div className="rounded-xl border border-border bg-muted/40 p-2 text-center">
+                          <span className="text-[9.5px] font-bold text-muted-foreground block">
+                            自試合
+                          </span>
+                          <span className="text-sm font-black text-foreground tabular-nums">
+                            {computedTrackRecords.reduce(
+                              (s, r) => s + r.teamMatchGames,
+                              0
+                            )}
+                          </span>
+                          <span className="text-[9px] font-bold text-muted-foreground ml-0.5">
+                            枠
+                          </span>
+                        </div>
+                        <div className="rounded-xl border border-border bg-muted/40 p-2 text-center">
+                          <span className="text-[9.5px] font-bold text-muted-foreground block">
+                            連盟派遣
+                          </span>
+                          <span className="text-sm font-black text-teal-600 dark:text-teal-400 tabular-nums">
+                            {computedTrackRecords.reduce(
+                              (s, r) => s + r.dispatchGames,
+                              0
+                            )}
+                          </span>
+                          <span className="text-[9px] font-bold text-muted-foreground ml-0.5">
+                            枠
+                          </span>
+                        </div>
+                        <div className="rounded-xl border border-border bg-muted/40 p-2 text-center">
+                          <span className="text-[9.5px] font-bold text-muted-foreground block">
+                            講習受講
+                          </span>
+                          <span className="text-sm font-black text-amber-600 dark:text-amber-400 tabular-nums">
+                            {computedTrackRecords.reduce(
+                              (s, r) => s + r.clinicCount,
+                              0
+                            )}
+                          </span>
+                          <span className="text-[9px] font-bold text-muted-foreground ml-0.5">
+                            名
+                          </span>
+                        </div>
+                      </div>
+
+                      {computedTrackRecords.length === 0 ? (
+                        <EmptyState
+                          icon={BarChart3}
+                          title="対象期間の審判記録がありません"
+                          description="試合の審判割当または連盟派遣を登録すると自動で集計されます"
+                        />
+                      ) : (
+                        <>
+                          <div className="divide-y divide-border rounded-xl border border-border bg-card overflow-hidden">
+                            {computedTrackRecords.map((rec) => {
+                              const certMeta = getCertificationMeta(
+                                rec.certification
+                              );
+                              const barPct = Math.round(
+                                (rec.totalGames / maxTrackGames) * 100
+                              );
+                              return (
+                                <div
+                                  key={rec.memberKey}
+                                  className="p-3 space-y-1.5"
+                                >
+                                  <div className="flex items-center justify-between gap-2">
+                                    <div className="flex items-center gap-1.5 min-w-0">
+                                      <span className="text-xs font-black text-foreground truncate">
+                                        {rec.memberName}
+                                      </span>
+                                      {rec.certification !== "none" && (
+                                        <span className="px-1.5 py-0.2 rounded bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/35 text-[9.5px] font-black shrink-0">
+                                          {certMeta.shortLabel}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="flex items-center gap-1 shrink-0">
+                                      <span className="text-xs font-black text-foreground tabular-nums">
+                                        計 {rec.totalGames} 試合
+                                      </span>
+                                      {rec.upcomingGames > 0 && (
+                                        <span className="text-[10px] font-bold text-muted-foreground">
+                                          (予定{rec.upcomingGames})
+                                        </span>
+                                      )}
+                                    </div>
+                                  </div>
+
+                                  {/* ソリッド負荷ゲージバー（グラデーションゼロ） */}
+                                  <div className="h-2 w-full rounded-full bg-muted overflow-hidden">
+                                    <div
+                                      className="h-full bg-primary rounded-full transition-all"
+                                      style={{ width: `${Math.max(4, barPct)}%` }}
+                                    />
+                                  </div>
+
+                                  <div className="flex items-center gap-1.5 flex-wrap text-[10px] font-bold text-muted-foreground">
+                                    <span className="px-1.5 py-0.5 rounded bg-muted text-foreground">
+                                      球審 {rec.plateCount}
+                                    </span>
+                                    <span className="px-1.5 py-0.5 rounded bg-muted text-foreground">
+                                      塁審 {rec.baseCount}
+                                    </span>
+                                    <span className="px-1.5 py-0.5 rounded bg-teal-500/12 text-teal-700 dark:text-teal-300">
+                                      派遣 {rec.dispatchGames}
+                                    </span>
+                                    {rec.clinicCount > 0 && (
+                                      <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-800 dark:text-amber-300">
+                                        講習 {rec.clinicCount}
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+
+                          {/* 共有＆CSV出力バー */}
+                          <div className="grid grid-cols-3 gap-2 pt-1">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleCopyText(
+                                  buildUmpireTrackRecordShareText({
+                                    teamName: teamDisplayName,
+                                    yearLabel:
+                                      selectedYear === "all"
+                                        ? "全期間"
+                                        : `${selectedYear}年`,
+                                    records: computedTrackRecords,
+                                  }),
+                                  "審判実績集計"
+                                )
+                              }
+                              className="py-2 px-2 rounded-xl bg-card hover:bg-muted border border-border text-[11px] font-black text-foreground flex items-center justify-center gap-1 cursor-pointer"
+                            >
+                              <Copy className="w-3.5 h-3.5" />
+                              <span>集計コピー</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void handleShareLineText(
+                                  buildUmpireTrackRecordShareText({
+                                    teamName: teamDisplayName,
+                                    yearLabel:
+                                      selectedYear === "all"
+                                        ? "全期間"
+                                        : `${selectedYear}年`,
+                                    records: computedTrackRecords,
+                                  })
+                                )
+                              }
+                              className="py-2 px-2 rounded-xl bg-[#06C755] hover:bg-[#05b34c] text-white text-[11px] font-black flex items-center justify-center gap-1 cursor-pointer"
+                            >
+                              <Share2 className="w-3.5 h-3.5" />
+                              <span>LINE共有</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={handleDownloadCsv}
+                              className="py-2 px-2 rounded-xl bg-card hover:bg-muted border border-border text-[11px] font-black text-foreground flex items-center justify-center gap-1 cursor-pointer"
+                            >
+                              <Download className="w-3.5 h-3.5 text-primary" />
+                              <span>CSV出力</span>
+                            </button>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  </section>
+                </div>
+              ) : (
+                /* ━━━ タブ4: 審判スキル・資格・所有用具台帳 ━━━ */
+                <div className="space-y-4">
+                  {/* 本人セルフ登録カード */}
+                  {myMember && canMutate && (
+                    <section className="rounded-2xl border border-border bg-card shadow-xs overflow-hidden">
+                      <div className="bg-[#0f172a] text-slate-50 border-b-[3px] border-amber-500 px-4 py-3 flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <UserCheck className="w-4 h-4 text-amber-400 shrink-0" />
+                          <span className="text-xs sm:text-sm font-black text-white truncate">
+                            あなたの審判スキル・所有用具
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setEditingSkillMember(myMember)}
+                          className="px-2.5 py-1 rounded-xl bg-amber-500 text-slate-950 text-[11px] font-black inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                        >
+                          <Edit3 className="w-3 h-3" />
+                          <span>
+                            {profileByMemberId.has(myMember.id)
+                              ? "変更する"
+                              : "登録する"}
+                          </span>
+                        </button>
+                      </div>
+
+                      <div className="p-3.5">
+                        {(() => {
+                          const myProf = profileByMemberId.get(myMember.id);
+                          if (!myProf) {
+                            return (
+                              <p className="text-xs font-bold text-muted-foreground">
+                                「1・3塁審ならできる」「インジケーターを持っている」「練習中」など、現在の状況をお気軽にご登録ください！
+                              </p>
+                            );
+                          }
+                          const certMeta = getCertificationMeta(
+                            myProf.certification
+                          );
+                          const plateMeta = UMPIRE_PLATE_SCOPE_OPTIONS.find(
+                            (o) => o.id === myProf.plateScope
+                          );
+                          return (
+                            <div className="space-y-2">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="px-2 py-0.5 rounded bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/35 text-[10.5px] font-black">
+                                  {certMeta.shortLabel}
+                                </span>
+                                <span className="px-2 py-0.5 rounded bg-primary/12 text-primary border border-primary/25 text-[10.5px] font-black">
+                                  {plateMeta?.shortLabel || "塁審のみ"}
+                                </span>
+                                {myProf.canFirstThird && (
+                                  <span className="px-2 py-0.5 rounded bg-teal-500/12 text-teal-700 dark:text-teal-300 text-[10.5px] font-black">
+                                    1・3塁審OK
+                                  </span>
+                                )}
+                                {myProf.canSecond && (
+                                  <span className="px-2 py-0.5 rounded bg-teal-500/12 text-teal-700 dark:text-teal-300 text-[10.5px] font-black">
+                                    2塁審OK
+                                  </span>
+                                )}
+                                {myProf.canLeagueDispatch && (
+                                  <span className="px-2 py-0.5 rounded bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 text-[10.5px] font-black">
+                                    連盟派遣OK
+                                  </span>
+                                )}
+                              </div>
+                              {myProf.ownedGear.length > 0 && (
+                                <p className="text-[11px] font-bold text-muted-foreground">
+                                  🧰 所有用具:{" "}
+                                  {myProf.ownedGear
+                                    .map(
+                                      (gid) =>
+                                        UMPIRE_GEAR_OPTIONS.find(
+                                          (g) => g.id === gid
+                                        )?.shortLabel || gid
+                                    )
+                                    .join("・")}
+                                </p>
+                              )}
+                            </div>
+                          );
+                        })()}
+                      </div>
+                    </section>
+                  )}
+
+                  {/* チーム全体の審判スキル＆所有用具台帳 */}
+                  <section className="rounded-2xl border border-border bg-card shadow-xs overflow-hidden">
+                    <div className="bg-[#0f172a] text-slate-50 border-b-[3px] border-primary px-4 py-3 flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <ShieldCheck className="w-4 h-4 text-sky-400 shrink-0" />
+                        <div className="min-w-0">
+                          <h2 className="text-xs sm:text-sm font-black text-white truncate">
+                            チーム審判スキル・所有用具台帳
+                          </h2>
+                          <p className="text-[10px] font-bold text-slate-300 truncate">
+                            球審可否・連盟資格・個人防具の有無を一覧管理
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="p-3.5 space-y-3">
+                      {/* 体制サマリー4枠 */}
+                      <div className="grid grid-cols-4 gap-1.5">
+                        <div className="rounded-xl border border-border bg-muted/40 p-2 text-center">
+                          <span className="text-[9.5px] font-bold text-muted-foreground block">
+                            球審OK
+                          </span>
+                          <span className="text-sm font-black text-primary tabular-nums">
+                            {skillSummaryCounts.plateCount}
+                          </span>
+                          <span className="text-[9px] font-bold text-muted-foreground ml-0.5">
+                            名
+                          </span>
+                        </div>
+                        <div className="rounded-xl border border-border bg-muted/40 p-2 text-center">
+                          <span className="text-[9.5px] font-bold text-muted-foreground block">
+                            塁審OK
+                          </span>
+                          <span className="text-sm font-black text-teal-600 dark:text-teal-400 tabular-nums">
+                            {skillSummaryCounts.baseCount}
+                          </span>
+                          <span className="text-[9px] font-bold text-muted-foreground ml-0.5">
+                            名
+                          </span>
+                        </div>
+                        <div className="rounded-xl border border-border bg-muted/40 p-2 text-center">
+                          <span className="text-[9.5px] font-bold text-muted-foreground block">
+                            派遣OK
+                          </span>
+                          <span className="text-sm font-black text-amber-600 dark:text-amber-400 tabular-nums">
+                            {skillSummaryCounts.dispatchCount}
+                          </span>
+                          <span className="text-[9px] font-bold text-muted-foreground ml-0.5">
+                            名
+                          </span>
+                        </div>
+                        <div className="rounded-xl border border-border bg-muted/40 p-2 text-center">
+                          <span className="text-[9.5px] font-bold text-muted-foreground block">
+                            個人防具
+                          </span>
+                          <span className="text-sm font-black text-foreground tabular-nums">
+                            {skillSummaryCounts.armorCount}
+                          </span>
+                          <span className="text-[9px] font-bold text-muted-foreground ml-0.5">
+                            名
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* フィルタピル */}
+                      <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                        {(
+                          [
+                            { id: "all", label: "全員" },
+                            { id: "plate", label: "球審OK" },
+                            { id: "base", label: "塁審OK" },
+                            { id: "dispatch", label: "連盟派遣OK" },
+                            { id: "certified", label: "公認・講習済" },
+                          ] as const
+                        ).map((f) => (
+                          <button
+                            key={f.id}
+                            type="button"
+                            onClick={() => setSkillFilter(f.id)}
+                            className={cn(
+                              "px-2.5 py-1 rounded-full text-[10.5px] border shrink-0 cursor-pointer",
+                              skillFilter === f.id
+                                ? "bg-[#0f172a] text-white border-[#0f172a] dark:bg-primary dark:border-primary font-black"
+                                : "bg-card text-muted-foreground border-border font-bold"
+                            )}
+                          >
+                            {f.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      {filteredSkillMembers.length === 0 ? (
+                        <EmptyState
+                          icon={Award}
+                          title="該当するメンバーがいません"
+                          description="フィルタ条件を切り替えるか、メンバーの審判スキルを登録してください"
+                        />
+                      ) : (
+                        <div className="divide-y divide-border rounded-xl border border-border bg-card overflow-hidden">
+                          {filteredSkillMembers.map((mem) => {
+                            const prof = profileByMemberId.get(mem.id);
+                            const certMeta = getCertificationMeta(
+                              prof?.certification || "none"
+                            );
+                            const canEditThisMember =
+                              canMutate && (mem.isMe || canManageAllSkills);
+
+                            return (
+                              <div key={mem.id} className="p-3 space-y-1.5">
+                                <div className="flex items-center justify-between gap-2">
+                                  <div className="min-w-0">
+                                    <div className="flex items-center gap-1.5 flex-wrap">
+                                      <span className="text-xs font-black text-foreground">
+                                        {mem.name}
+                                      </span>
+                                      {mem.isMe && (
+                                        <span className="px-1.5 py-0.2 rounded bg-amber-500 text-slate-950 text-[9px] font-black">
+                                          あなた
+                                        </span>
+                                      )}
+                                      {mem.subLabel && (
+                                        <span className="px-1.5 py-0.2 rounded bg-muted text-muted-foreground border border-border text-[9.5px] font-bold">
+                                          {mem.subLabel}
+                                        </span>
+                                      )}
+                                    </div>
+                                    {mem.childSummary && (
+                                      <p className="text-[10px] font-bold text-muted-foreground">
+                                        選手: {mem.childSummary}
+                                      </p>
+                                    )}
+                                  </div>
+
+                                  {canEditThisMember && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setEditingSkillMember(mem)}
+                                      className="px-2.5 py-1 rounded-lg bg-card hover:bg-muted border border-border text-[10.5px] font-black text-foreground inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                                    >
+                                      <Edit3 className="w-3 h-3 text-primary" />
+                                      <span>{prof ? "編集" : "登録"}</span>
+                                    </button>
+                                  )}
+                                </div>
+
+                                {prof ? (
+                                  <div className="space-y-1.5">
+                                    <div className="flex items-center gap-1 flex-wrap">
+                                      <span
+                                        className={cn(
+                                          "px-2 py-0.5 rounded text-[10px] font-black border",
+                                          prof.certification !== "none"
+                                            ? "bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-500/35"
+                                            : "bg-muted text-muted-foreground border-border"
+                                        )}
+                                      >
+                                        {certMeta.shortLabel}
+                                        {prof.experienceYears !== null
+                                          ? ` (${prof.experienceYears}年)`
+                                          : ""}
+                                      </span>
+
+                                      {prof.plateScope === "official" && (
+                                        <span className="px-2 py-0.5 rounded bg-primary/12 text-primary border border-primary/30 text-[10px] font-black">
+                                          公式球審◎
+                                        </span>
+                                      )}
+                                      {prof.plateScope === "practice_only" && (
+                                        <span className="px-2 py-0.5 rounded bg-primary/12 text-primary border border-primary/30 text-[10px] font-black">
+                                          OP球審○
+                                        </span>
+                                      )}
+                                      {prof.canFirstThird && (
+                                        <span className="px-2 py-0.5 rounded bg-teal-500/12 text-teal-700 dark:text-teal-300 border border-teal-500/30 text-[10px] font-black">
+                                          1・3塁審OK
+                                        </span>
+                                      )}
+                                      {prof.canSecond && (
+                                        <span className="px-2 py-0.5 rounded bg-teal-500/12 text-teal-700 dark:text-teal-300 border border-teal-500/30 text-[10px] font-black">
+                                          2塁審OK
+                                        </span>
+                                      )}
+                                      {prof.canLeagueDispatch && (
+                                        <span className="px-2 py-0.5 rounded bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 text-[10px] font-black">
+                                          連盟派遣OK
+                                        </span>
+                                      )}
+                                    </div>
+
+                                    {prof.ownedGear.length > 0 && (
+                                      <div className="flex items-center gap-1 flex-wrap text-[10px] font-bold text-muted-foreground">
+                                        <span>🧰</span>
+                                        {prof.ownedGear.map((gid) => (
+                                          <span
+                                            key={`${mem.id}-${gid}`}
+                                            className="px-1.5 py-0.2 rounded bg-muted text-foreground"
+                                          >
+                                            {UMPIRE_GEAR_OPTIONS.find(
+                                              (g) => g.id === gid
+                                            )?.shortLabel || gid}
+                                          </span>
+                                        ))}
+                                      </div>
+                                    )}
+
+                                    {prof.availabilityNote && (
+                                      <p className="text-[10.5px] font-bold text-muted-foreground">
+                                        💬 {prof.availabilityNote}
+                                      </p>
+                                    )}
+                                  </div>
+                                ) : (
+                                  <p className="text-[10.5px] font-bold text-muted-foreground">
+                                    審判スキル未登録
+                                  </p>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  </section>
+                </div>
+              )
+            ) : null}
+          </>
+        )}
+
+        {/* ボトムナビ干渉防止スペーサー（必須規約） */}
+        <div
+          className="h-8 w-full shrink-0 pointer-events-none select-none"
+          aria-hidden="true"
+        />
+      </div>
+
+      {/* 各種編集モーダル（条件付きマウント） */}
+      {editingSkillMember && (
+        <EditUmpireSkillModal
+          isOpen={Boolean(editingSkillMember)}
+          onClose={() => setEditingSkillMember(null)}
+          member={editingSkillMember}
+          existingProfile={
+            profileByMemberId.get(editingSkillMember.id) || null
+          }
+          isSaving={isSavingModal}
+          onSave={handleSaveSkill}
+        />
+      )}
+
+      {editingMatchPlan && bundle && (
+        <MatchUmpirePlanModal
+          isOpen={Boolean(editingMatchPlan)}
+          onClose={() => setEditingMatchPlan(null)}
+          plan={editingMatchPlan}
+          adultMembers={bundle.adultMembers}
+          skillProfiles={bundle.skillProfiles}
+          trackRecords={computedTrackRecords}
+          isSaving={isSavingModal}
+          onSave={handleSaveMatchPlan}
+        />
+      )}
+
+      {isDispatchModalOpen && bundle && (
+        <UpsertUmpireDispatchModal
+          isOpen={isDispatchModalOpen}
+          onClose={() => {
+            setIsDispatchModalOpen(false);
+            setEditingDispatch(null);
+          }}
+          editingItem={editingDispatch}
+          adultMembers={bundle.adultMembers}
+          skillProfiles={bundle.skillProfiles}
+          grounds={grounds}
+          canDelete={canManageAllSkills}
+          isSaving={isSavingModal}
+          onSave={handleSaveDispatch}
+          onDelete={handleDeleteDispatch}
+        />
+      )}
+    </div>
+  );
+}
+
+export default function LiffUmpirePage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="flex flex-col flex-1">
+          <LiffHeader />
+          <div className="p-4">
+            <div className="rounded-2xl border border-border bg-card p-8 flex items-center justify-center">
+              <Loader2 className="w-6 h-6 animate-spin text-primary" />
+            </div>
+          </div>
+        </div>
+      }
+    >
+      <UmpireHubContent />
+    </Suspense>
+  );
+}

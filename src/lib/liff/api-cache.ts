@@ -174,6 +174,7 @@ const PERSISTENT_ELIGIBLE_PREFIXES = [
   "/api/liff/links",
   "/api/liff/related-teams",
   "/api/liff/special-events",
+  "/api/liff/umpire",
   "/api/liff/attendance-matrix",
   "/api/liff/my-family",
   "/api/liff/admin",
@@ -1579,6 +1580,12 @@ export function warmupLiffEndpointForHref(
     const qs = new URLSearchParams({ teamId: tid });
     if (rawName) qs.set("userName", rawName);
     triggerWarmupUrl(`/api/liff/special-events?${qs.toString()}`);
+    return;
+  }
+  if (cleanPath === "/liff/umpire") {
+    const qs = new URLSearchParams({ teamId: tid });
+    if (rawName) qs.set("userName", rawName);
+    triggerWarmupUrl(`/api/liff/umpire?${qs.toString()}`);
     return;
   }
   if (cleanPath === "/liff/matches") {

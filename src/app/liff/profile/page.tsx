@@ -21,6 +21,8 @@ import {
   Tag,
   Package,
   IdCard,
+  Scale,
+  ChevronRight,
 } from "lucide-react";
 import { LiffHeader } from "@/components/liff/LiffHeader";
 import { LiffPageHeader } from "@/components/liff/LiffPageHeader";
@@ -1579,6 +1581,37 @@ export default function LiffProfilePage() {
                     </button>
                   )}
                 </div>
+              </div>
+            </section>
+
+            {/* ━━━ セクション 3-B: ⚖️ 審判スキル・所有用具設定（審判サポート連動） ━━━ */}
+            <section className="rounded-2xl border border-border bg-card shadow-xs overflow-hidden">
+              <div className="bg-[#0f172a] text-slate-50 border-b-[3px] border-amber-500 px-4 py-3 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="w-7 h-7 rounded-xl bg-amber-500/20 text-amber-300 border border-amber-400/40 flex items-center justify-center shrink-0">
+                    <Scale className="w-4 h-4" />
+                  </span>
+                  <div className="min-w-0">
+                    <h2 className="text-sm font-black text-white truncate">
+                      審判スキル・所有用具
+                    </h2>
+                    <p className="text-[10px] font-bold text-slate-300 truncate">
+                      球審・塁審の対応可否や個人所有の審判服・防具を登録
+                    </p>
+                  </div>
+                </div>
+              </div>
+              <div className="p-4 flex items-center justify-between gap-3">
+                <p className="text-[11px] font-bold text-muted-foreground leading-relaxed">
+                  「1・3塁審ならできる」「インジケーター持参可」を登録しておくと、試合ごとの審判割当がスムーズになります。2・3・4人制の立ち位置図解＆判定カンペも確認できます。
+                </p>
+                <Link
+                  href="/liff/umpire?tab=skills&editMe=1"
+                  className="px-3 py-2 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-black inline-flex items-center gap-1 shrink-0 shadow-2xs active:scale-95 transition-all"
+                >
+                  <span>設定へ</span>
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </Link>
               </div>
             </section>
 

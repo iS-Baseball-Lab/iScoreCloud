@@ -3342,6 +3342,7 @@ function MatchesContent() {
                   当日のしおり＆役割担当（前日LINE連絡文生成） → 遠征・配車サマリー → 出場メンバー → 球場・施設ルール → 事前動画(設定時のみ) */}
               <MatchDayGuideAndRolesSection
                 key="ops-guide-pre"
+                matchId={match.id}
                 ops={match.matchDayOps}
                 scheduleSync={opsScheduleSync}
                 myIdentity={opsMyIdentity}
@@ -3389,6 +3390,7 @@ function MatchesContent() {
               {lineupSection}
               <MatchDayGuideAndRolesSection
                 key="ops-guide-archive"
+                matchId={match.id}
                 ops={match.matchDayOps}
                 scheduleSync={opsScheduleSync}
                 myIdentity={opsMyIdentity}

@@ -25,6 +25,7 @@ import {
   teamRules,
   teamSpecialEvents,
   teams,
+  umpireDispatchRecords,
   user,
 } from "@/db/schema";
 import { ensureAuthSchema, getAuth } from "@/lib/auth";
@@ -1821,6 +1822,53 @@ export function createLiffTeamIsolationMiddleware(options?: {
             {
               success: false,
               error: "この行事・アンケートへのアクセス権限がありません",
+              isForbidden: true,
+            },
+            403
+          );
+        }
+      }
+    }
+
+    if (segs[2] === "umpire") {
+      if (segs[3] === "match-plan" && segs[4] && !isDemoEntityId(segs[4])) {
+        const matchRow = await db
+          .select({ teamId: matches.teamId })
+          .from(matches)
+          .where(eq(matches.id, segs[4]))
+          .get();
+        if (
+          !matchRow ||
+          !isTeamAlignedWithExplicit(matchRow.teamId, explicitTeamId) ||
+          !access.canAccessTeam(matchRow.teamId) ||
+          (method !== "GET" && !access.canMutateTeamData(matchRow.teamId))
+        ) {
+          return c.json(
+            {
+              success: false,
+              error: "この試合の審判割当へのアクセス権限がありません",
+              isForbidden: true,
+            },
+            403
+          );
+        }
+      }
+      if (segs[3] === "dispatches" && segs[4] && !isDemoEntityId(segs[4])) {
+        const dispRow = await db
+          .select({ teamId: umpireDispatchRecords.teamId })
+          .from(umpireDispatchRecords)
+          .where(eq(umpireDispatchRecords.id, segs[4]))
+          .get();
+        if (
+          !dispRow ||
+          !isTeamAlignedWithExplicit(dispRow.teamId, explicitTeamId) ||
+          !access.canAccessTeam(dispRow.teamId) ||
+          (method !== "GET" && !access.canMutateTeamData(dispRow.teamId))
+        ) {
+          return c.json(
+            {
+              success: false,
+              error: "この審判派遣データへのアクセス権限がありません",
               isForbidden: true,
             },
             403

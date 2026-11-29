@@ -9,7 +9,5 @@ export * from "./equipment";
 export * from "./gallery";
 export * from "./baseball-board";
 export * from "./special-event";
-
-
-
+export * from "./umpire";
 

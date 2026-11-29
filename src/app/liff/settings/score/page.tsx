@@ -23,6 +23,7 @@ import {
   Save,
   AlertCircle,
   FileSpreadsheet,
+  Scale,
 } from "lucide-react";
 import { LiffHeader } from "@/components/liff/LiffHeader";
 import { LiffPageHeader } from "@/components/liff/LiffPageHeader";
@@ -882,6 +883,22 @@ export default function LiffScoreSettingsPage() {
               <span>ガイドを開く</span>
               <ChevronRight className="w-3.5 h-3.5" />
             </button>
+          </div>
+
+          <div className="px-4 py-2.5 bg-card flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <Scale className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+              <span className="text-xs font-black text-foreground truncate">
+                2・3・4人制 審判立ち位置図解 ＆ 判定カンペ
+              </span>
+            </div>
+            <Link
+              href="/liff/umpire"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-muted hover:bg-muted/80 border border-border text-[11px] font-black text-foreground shrink-0 active:scale-95 transition-all"
+            >
+              <span>審判サポートへ</span>
+              <ChevronRight className="w-3.5 h-3.5 text-primary" />
+            </Link>
           </div>
         </section>
 

@@ -56,6 +56,7 @@ import {
   Lock,
   Handshake,
   Gamepad2,
+  Scale,
 } from "lucide-react";
 
 type MenuCategory = "schedule_match" | "player_docs" | "settings_admin";
@@ -229,6 +230,17 @@ const MENU_ITEMS: MenuItem[] = [
     hoverBorderClass: "hover:border-primary/40",
     category: "schedule_match" as const,
     subGroup: "match_record",
+  },
+  {
+    title: "審判サポート・派遣",
+    subtitle: "立ち位置図解・判定カンペ・割当実績",
+    href: "/liff/umpire",
+    icon: Scale,
+    colorClass: "bg-amber-500/12 text-amber-600 dark:text-amber-400",
+    hoverBorderClass: "hover:border-amber-500/40",
+    category: "schedule_match" as const,
+    subGroup: "match_record",
+    fullWidth: true,
   },
 
   // 📖 タブ2: 選手・資料（① チーム・選手）

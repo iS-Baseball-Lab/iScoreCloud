@@ -442,6 +442,13 @@
       "when": 1795650000000,
       "tag": "0062_special_event_venue_site_url",
       "breakpoints": true
+    },
+    {
+      "idx": 63,
+      "version": "6",
+      "when": 1795700000000,
+      "tag": "0063_umpire_hub",
+      "breakpoints": true
     }
   ]
 }

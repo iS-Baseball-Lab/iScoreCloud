@@ -436,6 +436,64 @@ const REQUIRED_TABLES: Array<{ name: string; ddl: string }> = [
       created_at integer NOT NULL DEFAULT (strftime('%s', 'now'))
     )`,
   },
+  {
+    name: "team_umpire_profiles",
+    ddl: `CREATE TABLE IF NOT EXISTS team_umpire_profiles (
+      id text PRIMARY KEY NOT NULL,
+      team_id text NOT NULL,
+      member_id text NOT NULL,
+      member_name text NOT NULL,
+      certification text NOT NULL DEFAULT 'none',
+      can_plate integer NOT NULL DEFAULT 0,
+      plate_scope text NOT NULL DEFAULT 'none',
+      can_first_third integer NOT NULL DEFAULT 0,
+      can_second integer NOT NULL DEFAULT 0,
+      can_league_dispatch integer NOT NULL DEFAULT 0,
+      experience_years integer,
+      owned_gear_json text NOT NULL DEFAULT '[]',
+      availability_note text,
+      updated_by_user_id text,
+      updated_at integer NOT NULL DEFAULT (strftime('%s', 'now'))
+    )`,
+  },
+  {
+    name: "match_umpire_plans",
+    ddl: `CREATE TABLE IF NOT EXISTS match_umpire_plans (
+      match_id text PRIMARY KEY NOT NULL,
+      team_id text NOT NULL,
+      crew_size integer NOT NULL DEFAULT 4,
+      arrangement_mode text NOT NULL DEFAULT 'mutual',
+      slots_json text NOT NULL DEFAULT '[]',
+      ground_rule_memo text,
+      updated_by_name text,
+      updated_at integer NOT NULL DEFAULT (strftime('%s', 'now'))
+    )`,
+  },
+  {
+    name: "umpire_dispatch_records",
+    ddl: `CREATE TABLE IF NOT EXISTS umpire_dispatch_records (
+      id text PRIMARY KEY NOT NULL,
+      team_id text NOT NULL,
+      dispatch_date text NOT NULL,
+      start_time text,
+      end_time text,
+      dispatch_type text NOT NULL DEFAULT 'league_game',
+      status text NOT NULL DEFAULT 'scheduled',
+      title text NOT NULL,
+      league_or_tournament text,
+      venue_name text,
+      match_card_text text,
+      crew_size integer NOT NULL DEFAULT 4,
+      assignments_json text NOT NULL DEFAULT '[]',
+      belongings_or_uniform text,
+      important_notice text,
+      notes text,
+      created_by_user_id text,
+      created_by_name text,
+      created_at integer NOT NULL DEFAULT (strftime('%s', 'now')),
+      updated_at integer NOT NULL DEFAULT (strftime('%s', 'now'))
+    )`,
+  },
 ];
 
 const REQUIRED_INDEXES: Array<{ name: string; ddl: string }> = [
@@ -470,6 +528,10 @@ const REQUIRED_INDEXES: Array<{ name: string; ddl: string }> = [
   { name: "idx_special_events_team_status_date", ddl: "CREATE INDEX IF NOT EXISTS idx_special_events_team_status_date ON team_special_events (team_id, status, event_date)" },
   { name: "idx_special_event_resp_uniq", ddl: "CREATE UNIQUE INDEX IF NOT EXISTS idx_special_event_resp_uniq ON team_special_event_responses (special_event_id, household_key)" },
   { name: "idx_special_event_resp_team_ev", ddl: "CREATE INDEX IF NOT EXISTS idx_special_event_resp_team_ev ON team_special_event_responses (team_id, special_event_id)" },
+  { name: "idx_umpire_profiles_team_member_uniq", ddl: "CREATE UNIQUE INDEX IF NOT EXISTS idx_umpire_profiles_team_member_uniq ON team_umpire_profiles (team_id, member_id)" },
+  { name: "idx_umpire_profiles_team_id", ddl: "CREATE INDEX IF NOT EXISTS idx_umpire_profiles_team_id ON team_umpire_profiles (team_id)" },
+  { name: "idx_match_umpire_plans_team_id", ddl: "CREATE INDEX IF NOT EXISTS idx_match_umpire_plans_team_id ON match_umpire_plans (team_id)" },
+  { name: "idx_umpire_dispatches_team_date_status", ddl: "CREATE INDEX IF NOT EXISTS idx_umpire_dispatches_team_date_status ON umpire_dispatch_records (team_id, dispatch_date, status)" },
   { name: "idx_session_user_id", ddl: "CREATE INDEX IF NOT EXISTS idx_session_user_id ON session (user_id)" },
   { name: "idx_account_user_id", ddl: "CREATE INDEX IF NOT EXISTS idx_account_user_id ON account (user_id)" },
   { name: "idx_account_account_id", ddl: "CREATE INDEX IF NOT EXISTS idx_account_account_id ON account (account_id)" },
