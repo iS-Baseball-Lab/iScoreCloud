@@ -57,6 +57,8 @@ import {
   Handshake,
   Gamepad2,
   Scale,
+  BellRing,
+  Coins,
 } from "lucide-react";
 
 type MenuCategory = "schedule_match" | "player_docs" | "settings_admin";
@@ -167,7 +169,16 @@ const MENU_ITEMS: MenuItem[] = [
     hoverBorderClass: "hover:border-teal-500/40",
     category: "schedule_match" as const,
     subGroup: "schedule_access",
-    fullWidth: true,
+  },
+  {
+    title: "集金・会費台帳",
+    subtitle: "部費・遠征費・用品代の支払申告と確認",
+    href: "/liff/fees",
+    icon: Coins,
+    colorClass: "bg-teal-500/12 text-teal-600 dark:text-teal-400",
+    hoverBorderClass: "hover:border-teal-500/40",
+    category: "schedule_match" as const,
+    subGroup: "schedule_access",
   },
 
   // 🗓️ タブ1: 予定・試合（② 試合・記録 — 事前準備 ➔ 試合中 ➔ 試合後）
@@ -298,6 +309,16 @@ const MENU_ITEMS: MenuItem[] = [
 
   // 📖 タブ2: 選手・資料（③ ルール・資料）
   {
+    title: "お知らせ・回覧板",
+    subtitle: "重要連絡・添付資料・既読スタンプ",
+    href: "/liff/notices",
+    icon: BellRing,
+    colorClass: "bg-amber-500/12 text-amber-600 dark:text-amber-400",
+    hoverBorderClass: "hover:border-amber-500/40",
+    category: "player_docs" as const,
+    subGroup: "docs_rules",
+  },
+  {
     title: "チームルール・心得",
     subtitle: "活動ルール・当番・配車の決まり",
     href: "/liff/rules",
@@ -346,7 +367,6 @@ const MENU_ITEMS: MenuItem[] = [
     hoverBorderClass: "hover:border-amber-500/40",
     category: "player_docs" as const,
     subGroup: "docs_rules",
-    fullWidth: true,
   },
 
   // ⚙️ タブ3: 設定・管理（① 個人設定 — 全員）
@@ -764,6 +784,7 @@ export function LiffBottomNav() {
       pathname?.startsWith("/liff/gallery") ||
       pathname?.startsWith("/liff/tools/cheer-songs") ||
       pathname?.startsWith("/liff/rules") ||
+      pathname?.startsWith("/liff/notices") ||
       pathname?.startsWith("/liff/faq") ||
       pathname?.startsWith("/liff/documents") ||
       pathname?.startsWith("/liff/links") ||

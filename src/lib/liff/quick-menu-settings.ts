@@ -3,11 +3,13 @@ import type React from "react";
 import {
   AlertTriangle,
   BarChart3,
+  BellRing,
   BookOpen,
   Calendar,
   Camera,
   Car,
   ClipboardCheck,
+  Coins,
   FileText,
   Gamepad2,
   Handshake,
@@ -34,6 +36,7 @@ export type QuickMenuItemId =
   | "schedule"
   | "board"
   | "special_events"
+  | "fees"
   | "carpool"
   | "grounds"
   | "matches"
@@ -43,6 +46,7 @@ export type QuickMenuItemId =
   | "related_teams"
   | "baseball_board"
   | "umpire"
+  | "notices"
   | "team_info"
   | "players"
   | "stats"
@@ -134,11 +138,13 @@ const TEAL_SCHEDULE_ITEM_IDS: ReadonlySet<QuickMenuItemId> = new Set([
   "schedule",
   "board",
   "special_events",
+  "fees",
   "carpool",
   "grounds",
 ]);
 
 const AMBER_DOCS_ITEM_IDS: ReadonlySet<QuickMenuItemId> = new Set([
+  "notices",
   "rules",
   "faq",
   "documents",
@@ -253,6 +259,17 @@ export const QUICK_MENU_CATALOG: readonly QuickMenuItemDef[] = [
     category: "schedule_match",
     tone: "teal",
     icon: PartyPopper,
+  },
+  {
+    id: "fees",
+    label: "集金・会費台帳",
+    shortLabel: "集金台帳",
+    description: "部費・遠征費・用品代の申告と受領確認",
+    badge: "集金",
+    href: "/liff/fees",
+    category: "schedule_match",
+    tone: "teal",
+    icon: Coins,
   },
   {
     id: "carpool",
@@ -409,6 +426,17 @@ export const QUICK_MENU_CATALOG: readonly QuickMenuItemDef[] = [
     category: "player_docs",
     tone: "primary",
     icon: Music,
+  },
+  {
+    id: "notices",
+    label: "お知らせ・回覧板",
+    shortLabel: "お知らせ",
+    description: "重要連絡・添付資料・既読スタンプ",
+    badge: "回覧",
+    href: "/liff/notices",
+    category: "player_docs",
+    tone: "amber",
+    icon: BellRing,
   },
   {
     id: "rules",

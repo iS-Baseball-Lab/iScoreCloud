@@ -27,6 +27,7 @@ import {
   buildLiffHubUrl,
   fetchLiffJsonSWR,
   getLastLiffCacheInvalidatedAt,
+  invalidateLiffApiCache,
   peekLiffApiCache,
   warmupLiffEndpointForHref,
 } from "@/lib/liff/api-cache";
@@ -54,9 +55,14 @@ import {
   resolveSpecialEventSortDateKey,
   type HubSpecialEventSummary,
 } from "@/lib/liff/special-events-schema";
+import {
+  buildDemoNoticesBundle,
+  type HubPinnedNoticeSummary,
+} from "@/lib/liff/notices-schema";
 import type { HubEventInputItem } from "@/components/liff/HubHeroSection";
 import Link from "next/link";
 import dynamic from "next/dynamic";
+import { toast } from "sonner";
 import {
   UserPlus,
   ShieldCheck,
@@ -64,6 +70,11 @@ import {
   ChevronRight,
   PartyPopper,
   Sparkles,
+  Pin,
+  FileText,
+  Image as ImageIcon,
+  ThumbsUp,
+  Loader2,
   X,
 } from "lucide-react";
 import { DemoBanner } from "@/components/liff/DemoBanner";
@@ -93,6 +104,7 @@ interface HubDataResponse {
   nextEvent?: unknown;
   events?: HubEventInputItem[];
   specialEvents?: HubSpecialEventSummary[];
+  pinnedNotices?: HubPinnedNoticeSummary[];
   matches?: MatchCardData[];
   attendanceStatusConfig?: unknown;
   hubTickerConfig?: unknown;
@@ -147,6 +159,14 @@ export default function LiffHubPage() {
     Array.isArray(initialCached?.specialEvents)
       ? initialCached!.specialEvents!
       : []
+  );
+  const [pinnedNotices, setPinnedNotices] = useState<HubPinnedNoticeSummary[]>(
+    Array.isArray(initialCached?.pinnedNotices)
+      ? initialCached!.pinnedNotices!
+      : []
+  );
+  const [busyHubNoticeAckId, setBusyHubNoticeAckId] = useState<string | null>(
+    null
   );
   const [matches, setMatches] = useState<MatchCardData[]>(
     Array.isArray(initialCached?.matches) ? initialCached!.matches! : []
@@ -317,6 +337,7 @@ export default function LiffHubPage() {
     setNextEvent(data.nextEvent ?? null);
     setEvents(Array.isArray(data.events) ? data.events : []);
     setSpecialEvents(Array.isArray(data.specialEvents) ? data.specialEvents : []);
+    setPinnedNotices(Array.isArray(data.pinnedNotices) ? data.pinnedNotices : []);
     setMatches(Array.isArray(data.matches) ? data.matches : []);
     setAttendanceStatusConfig(normalizeGroupStatusSummaryConfig(data.attendanceStatusConfig));
     const isDemoPayload =
@@ -406,6 +427,7 @@ export default function LiffHubPage() {
       if (!nextCached) {
         setEvents([]);
         setSpecialEvents([]);
+        setPinnedNotices([]);
         setMatches([]);
         setNextEvent(null);
         setHubTickerConfig(
@@ -582,6 +604,116 @@ export default function LiffHubPage() {
     [topSpecialEvents]
   );
 
+  const topPinnedNotices = useMemo<HubPinnedNoticeSummary[]>(() => {
+    const source =
+      pinnedNotices.length > 0
+        ? pinnedNotices
+        : isDemo && (!isLoadingTeam || currentTeam?.id === "demo-team")
+        ? buildDemoNoticesBundle().pinnedSummaries
+        : [];
+
+    return [...source]
+      .sort((a, b) => {
+        const aUnconf = a.requireAck && a.isMyTarget && !a.myConfirmed ? 0 : 1;
+        const bUnconf = b.requireAck && b.isMyTarget && !b.myConfirmed ? 0 : 1;
+        if (aUnconf !== bUnconf) return aUnconf - bUnconf;
+        return b.createdAtSec - a.createdAtSec;
+      })
+      .slice(0, 3);
+  }, [currentTeam?.id, isDemo, isLoadingTeam, pinnedNotices]);
+
+  const unconfirmedPinnedCount = useMemo(
+    () =>
+      topPinnedNotices.filter(
+        (n) => n.requireAck && n.isMyTarget && !n.myConfirmed
+      ).length,
+    [topPinnedNotices]
+  );
+
+  const handleQuickAckPinnedNotice = useCallback(
+    async (e: React.MouseEvent, notice: HubPinnedNoticeSummary) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (busyHubNoticeAckId === notice.id) return;
+
+      const nextConfirmed = !notice.myConfirmed;
+      const prevList = pinnedNotices;
+
+      const applyLocal = (list: HubPinnedNoticeSummary[]) =>
+        list.map((item) =>
+          item.id === notice.id
+            ? {
+                ...item,
+                myConfirmed: nextConfirmed,
+                confirmedCount: Math.max(
+                  0,
+                  item.confirmedCount + (nextConfirmed ? 1 : -1)
+                ),
+              }
+            : item
+        );
+
+      setPinnedNotices((curr) =>
+        curr.length > 0 ? applyLocal(curr) : applyLocal(topPinnedNotices)
+      );
+
+      if (isDemo || currentTeam?.id === "demo-team") {
+        toast.success(
+          nextConfirmed ? "「確認しました」を記録しました！" : "確認スタンプを取り消しました"
+        );
+        return;
+      }
+
+      const targetTeamId =
+        currentTeam?.id ||
+        (typeof window !== "undefined"
+          ? localStorage.getItem("iscore_selectedTeamId")
+          : null);
+      if (!targetTeamId) return;
+
+      setBusyHubNoticeAckId(notice.id);
+      try {
+        const res = await fetch(
+          `/api/liff/notices/${encodeURIComponent(notice.id)}/ack`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              teamId: targetTeamId,
+              confirmed: nextConfirmed,
+              userName,
+            }),
+          }
+        );
+        const data = (await res.json()) as { success: boolean; error?: string };
+        if (!res.ok || !data.success) {
+          throw new Error(data.error || "確認スタンプの保存に失敗しました");
+        }
+        invalidateLiffApiCache();
+        toast.success(
+          nextConfirmed ? "「確認しました」を記録しました！" : "確認スタンプを取り消しました"
+        );
+        void loadHubData(targetTeamId, true);
+      } catch (err) {
+        setPinnedNotices(prevList);
+        toast.error(
+          err instanceof Error ? err.message : "確認スタンプの保存に失敗しました"
+        );
+      } finally {
+        setBusyHubNoticeAckId(null);
+      }
+    },
+    [
+      busyHubNoticeAckId,
+      currentTeam?.id,
+      isDemo,
+      loadHubData,
+      pinnedNotices,
+      topPinnedNotices,
+      userName,
+    ]
+  );
+
   const tickerEvents = useMemo<HubEventInputItem[]>(() => {
     if (events.length > 0) return events;
     if (nextEvent && typeof nextEvent === "object") {
@@ -615,6 +747,7 @@ export default function LiffHubPage() {
         }
         events={tickerEvents}
         specialEvents={topSpecialEvents}
+        pinnedNotices={topPinnedNotices}
         matches={matches}
         onConfigSaved={(nextConfig) => {
           setHubTickerConfig(nextConfig);
@@ -688,6 +821,121 @@ export default function LiffHubPage() {
               )}
             </div>
           </div>
+
+          {/* 📌 ピン留め重要連絡・回覧板（登録がある場合のみホーム最上部に A-3 ソリッド表示） */}
+          {topPinnedNotices.length > 0 && (
+            <section className="rounded-2xl border border-border bg-card shadow-xs overflow-hidden">
+              <div className="px-3 py-1.5 bg-[#0f172a] text-slate-50 border-b-2 border-rose-500 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <Pin className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                  <h3 className="text-[11px] font-black text-white truncate">
+                    重要なお知らせ・回覧板
+                  </h3>
+                  {unconfirmedPinnedCount > 0 && (
+                    <span className="px-1.5 py-0.2 rounded-full bg-rose-600 text-white text-[9.5px] font-black shrink-0">
+                      未確認 {unconfirmedPinnedCount}
+                    </span>
+                  )}
+                </div>
+
+                <Link
+                  href="/liff/notices"
+                  onPointerDown={() => warmupLiffEndpointForHref("/liff/notices")}
+                  className="text-[10px] font-black text-rose-300 hover:text-white inline-flex items-center gap-0.5 shrink-0"
+                >
+                  <span>一覧・投稿</span>
+                  <ChevronRight className="w-3 h-3" />
+                </Link>
+              </div>
+
+              <div className="divide-y divide-border bg-card">
+                {topPinnedNotices.map((pn) => {
+                  const isBusy = busyHubNoticeAckId === pn.id;
+                  return (
+                    <Link
+                      key={pn.id}
+                      href={`/liff/notices?id=${encodeURIComponent(pn.id)}`}
+                      onPointerDown={() =>
+                        warmupLiffEndpointForHref("/liff/notices")
+                      }
+                      className="flex items-center gap-2.5 px-3 py-2.5 hover:bg-muted/45 active:bg-muted/70 transition-colors group"
+                    >
+                      {/* 左: カテゴリピル */}
+                      <div className="w-[52px] min-w-[52px] max-w-[52px] shrink-0 py-1 px-1 rounded-lg flex flex-col items-center justify-center border bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/30">
+                        <span className="text-xs leading-none">
+                          {pn.categoryIcon}
+                        </span>
+                        <span className="text-[8.5px] font-black leading-tight mt-1 truncate max-w-full">
+                          {pn.categoryShortLabel}
+                        </span>
+                      </div>
+
+                      {/* 中央: タイトル＋本文1行＋添付/既読カウント */}
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <h4 className="text-xs font-black text-foreground group-hover:text-primary transition-colors truncate">
+                            {pn.title}
+                          </h4>
+                        </div>
+                        <p className="text-[10.5px] font-medium text-muted-foreground truncate">
+                          {pn.contentPreview}
+                        </p>
+                        <div className="flex items-center gap-2 flex-wrap text-[9.5px] font-bold text-muted-foreground">
+                          <span>対象：{pn.targetScopeShortLabel}</span>
+                          {pn.requireAck && (
+                            <span className="tabular-nums text-foreground font-black">
+                              確認 {pn.confirmedCount}/{pn.targetCount}名
+                            </span>
+                          )}
+                          {pn.hasPdf && (
+                            <span className="inline-flex items-center gap-0.5 text-amber-700 dark:text-amber-300 font-black">
+                              <FileText className="w-2.5 h-2.5" />
+                              PDF
+                            </span>
+                          )}
+                          {pn.hasImage && (
+                            <span className="inline-flex items-center gap-0.5 text-primary font-black">
+                              <ImageIcon className="w-2.5 h-2.5" />
+                              画像
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* 右: 1タップ「確認しました」ボタン */}
+                      <div className="flex items-center gap-1 shrink-0">
+                        {pn.requireAck ? (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={(e) =>
+                              void handleQuickAckPinnedNotice(e, pn)
+                            }
+                            className={`px-2.5 py-1.5 rounded-xl text-[10px] font-black inline-flex items-center gap-1 border transition-colors cursor-pointer ${
+                              pn.myConfirmed
+                                ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/35"
+                                : "bg-primary text-primary-foreground border-primary shadow-2xs"
+                            }`}
+                          >
+                            {isBusy ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : pn.myConfirmed ? (
+                              <Check className="w-3 h-3" />
+                            ) : (
+                              <ThumbsUp className="w-3 h-3" />
+                            )}
+                            <span>{pn.myConfirmed ? "確認済" : "確認する"}</span>
+                          </button>
+                        ) : (
+                          <ChevronRight className="w-4 h-4 text-muted-foreground group-hover:text-primary transition-colors" />
+                        )}
+                      </div>
+                    </Link>
+                  );
+                })}
+              </div>
+            </section>
+          )}
 
           {/* 🎉 行事・アンケート（登録がある場合のみ「こんにちは、〇〇さん」の直下にコンパクト表示） */}
           {topSpecialEvents.length > 0 && (

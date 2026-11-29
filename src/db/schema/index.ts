@@ -10,4 +10,6 @@ export * from "./gallery";
 export * from "./baseball-board";
 export * from "./special-event";
 export * from "./umpire";
+export * from "./notice";
+export * from "./fee-ledger";
 

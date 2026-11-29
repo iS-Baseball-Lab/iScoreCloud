@@ -32,6 +32,7 @@ import {
   type HubTickerServerContext,
 } from "@/lib/liff/hub-ticker";
 import type { HubSpecialEventSummary } from "@/lib/liff/special-events-schema";
+import type { HubPinnedNoticeSummary } from "@/lib/liff/notices-schema";
 import { cn } from "@/lib/utils";
 
 const HubTickerEditorModal = dynamic(
@@ -52,6 +53,7 @@ interface HubTopNewsTickerProps {
   serverContext: HubTickerServerContext | null;
   events: HubEventInputItem[];
   specialEvents: HubSpecialEventSummary[];
+  pinnedNotices?: HubPinnedNoticeSummary[];
   matches: MatchCardData[];
   onConfigSaved: (nextConfig: HubTickerConfig) => void;
 }
@@ -108,6 +110,7 @@ export function HubTopNewsTicker({
   serverContext,
   events,
   specialEvents,
+  pinnedNotices = [],
   matches,
   onConfigSaved,
 }: HubTopNewsTickerProps) {
@@ -144,6 +147,7 @@ export function HubTopNewsTicker({
         config,
         events,
         specialEvents,
+        pinnedNotices,
         matches,
         serverContext,
         canManage,
@@ -157,6 +161,7 @@ export function HubTopNewsTicker({
       events,
       isDemo,
       matches,
+      pinnedNotices,
       practiceMatchLabel,
       serverContext,
       specialEvents,

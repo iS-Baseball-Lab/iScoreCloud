@@ -19,6 +19,7 @@ const ALLOWED_SERVE_FOLDERS = new Set([
   "players",
   "rules",
   "links",
+  "notices",
 ]);
 const SAFE_SEGMENT_RE = /^[a-zA-Z0-9._-]{1,180}$/;
 

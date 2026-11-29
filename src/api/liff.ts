@@ -39,9 +39,13 @@ import {
   teamRoleSettings,
   teamSpecialEvents,
   teamSpecialEventResponses,
+  teamNotices,
+  teamNoticeReads,
 } from "@/db/schema";
 import { buildDemoSpecialEventsBundle } from "@/lib/liff/special-events-schema";
 import { buildHubSpecialEventSummariesFromRaw } from "@/api/liff/special-events";
+import { buildDemoNoticesBundle } from "@/lib/liff/notices-schema";
+import { buildHubPinnedNoticesFromRaw } from "@/api/liff/notices";
 import { parseOrganizationProfileDetails } from "@/lib/liff/team-profile-schema";
 import {
   DEMO_DEFAULT_HUB_TICKER_CONFIG,
@@ -1588,6 +1592,7 @@ app.get("/hub", async (c) => {
         pendingTeams,
         nextEvent: DEMO_NEXT_EVENT,
         specialEvents: buildDemoSpecialEventsBundle().hubSummaries,
+        pinnedNotices: buildDemoNoticesBundle().pinnedSummaries,
         attendanceStatusConfig: normalizeGroupStatusSummaryConfig(null),
         scheduleDefaultTimes: DEFAULT_TEAM_SCHEDULE_TIMES,
         matches: DEMO_MATCHES,
@@ -1623,6 +1628,7 @@ app.get("/hub", async (c) => {
         pendingTeams,
         nextEvent: DEMO_NEXT_EVENT,
         specialEvents: buildDemoSpecialEventsBundle().hubSummaries,
+        pinnedNotices: buildDemoNoticesBundle().pinnedSummaries,
         attendanceStatusConfig: normalizeGroupStatusSummaryConfig(null),
         scheduleDefaultTimes: DEFAULT_TEAM_SCHEDULE_TIMES,
         matches: DEMO_MATCHES,
@@ -1650,6 +1656,8 @@ app.get("/hub", async (c) => {
         hubConvoyRows,
         hubAlbumRows,
         hubLiveReportRows,
+        hubPinnedNoticeRows,
+        hubNoticeReadRows,
       ],
       matchesList,
     ] = await Promise.all([
@@ -1745,6 +1753,18 @@ app.get("/hub", async (c) => {
           )
           .orderBy(desc(matchLiveReports.updatedAt))
           .limit(3),
+        db
+          .select()
+          .from(teamNotices)
+          .where(
+            and(eq(teamNotices.teamId, teamId), eq(teamNotices.isPinned, true))
+          )
+          .orderBy(desc(teamNotices.createdAt))
+          .limit(8),
+        db
+          .select()
+          .from(teamNoticeReads)
+          .where(eq(teamNoticeReads.teamId, teamId)),
       ]),
       db
         .select({
@@ -2059,6 +2079,18 @@ app.get("/hub", async (c) => {
       todayKey: hubTodayKey,
     });
 
+    const hubPinnedNotices = buildHubPinnedNoticesFromRaw({
+      noticeRows: hubPinnedNoticeRows,
+      readRows: hubNoticeReadRows,
+      players: hubRosterPlayerInputs,
+      teamMembers: teamMemberList,
+      relations: teamRelationsRows,
+      candidateUserIds: candidateIdsArray,
+      callerPrimaryUserId: access.primaryUserId,
+      callerUserName: cleanName,
+      todayKey: hubTodayKey,
+    });
+
     // 📣 トップページ最上部ティッカー用コンテキスト（追加DB往復ゼロで一括算出）
     const nowMs = Date.now();
     const CONVOY_TTL_MS = 6 * 3600 * 1000;
@@ -2209,6 +2241,7 @@ app.get("/hub", async (c) => {
       nextEvent,
       events: formattedEventsList,
       specialEvents: hubSpecialEvents,
+      pinnedNotices: hubPinnedNotices,
       attendanceStatusConfig: hubStatusConfig,
       scheduleDefaultTimes: hubTeamScheduleDefaults,
       matches: formattedMatches,
@@ -2223,7 +2256,8 @@ app.get("/hub", async (c) => {
         hasActivity:
           allEventsList.length > 0 ||
           matchesList.length > 0 ||
-          hubSpecialEventRows.length > 0,
+          hubSpecialEventRows.length > 0 ||
+          hubPinnedNoticeRows.length > 0,
       },
     });
   } catch (error: unknown) {

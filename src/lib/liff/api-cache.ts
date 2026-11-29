@@ -175,6 +175,8 @@ const PERSISTENT_ELIGIBLE_PREFIXES = [
   "/api/liff/related-teams",
   "/api/liff/special-events",
   "/api/liff/umpire",
+  "/api/liff/notices",
+  "/api/liff/fees",
   "/api/liff/attendance-matrix",
   "/api/liff/my-family",
   "/api/liff/admin",
@@ -1588,6 +1590,18 @@ export function warmupLiffEndpointForHref(
     triggerWarmupUrl(`/api/liff/umpire?${qs.toString()}`);
     return;
   }
+  if (cleanPath === "/liff/notices") {
+    const qs = new URLSearchParams({ teamId: tid });
+    if (rawName) qs.set("userName", rawName);
+    triggerWarmupUrl(`/api/liff/notices?${qs.toString()}`);
+    return;
+  }
+  if (cleanPath === "/liff/fees") {
+    const qs = new URLSearchParams({ teamId: tid });
+    if (rawName) qs.set("userName", rawName);
+    triggerWarmupUrl(`/api/liff/fees?${qs.toString()}`);
+    return;
+  }
   if (cleanPath === "/liff/matches") {
     triggerWarmupUrl(`/api/liff/matches?teamId=${encodeURIComponent(tid)}`);
     return;
@@ -1844,6 +1858,14 @@ export function prefetchLiffCoreEndpoints(params: {
           urlSet.add(`/api/liff/links?teamId=${encodeURIComponent(tid)}`);
         } else if (slotId === "related_teams") {
           urlSet.add(`/api/liff/related-teams?teamId=${encodeURIComponent(tid)}`);
+        } else if (slotId === "notices") {
+          const qs = new URLSearchParams({ teamId: tid });
+          if (rawName) qs.set("userName", rawName);
+          urlSet.add(`/api/liff/notices?${qs.toString()}`);
+        } else if (slotId === "fees") {
+          const qs = new URLSearchParams({ teamId: tid });
+          if (rawName) qs.set("userName", rawName);
+          urlSet.add(`/api/liff/fees?${qs.toString()}`);
         } else if (slotId === "baseball_board") {
           const pQs = new URLSearchParams({ teamId: tid });
           if (uid) pQs.set("userId", uid);

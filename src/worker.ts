@@ -41,6 +41,8 @@ import liffRelatedTeamsRoute from './api/liff/related-teams'
 import liffBaseballBoardRoute from './api/liff/baseball-board'
 import liffSpecialEventsRoute from './api/liff/special-events'
 import liffUmpireRoute from './api/liff/umpire'
+import liffNoticesRoute from './api/liff/notices'
+import liffFeesRoute from './api/liff/fees'
 import documentsRoute from './api/documents'
 import { ensureAllSchemasOnce } from './lib/db-helper'
 import {
@@ -191,6 +193,8 @@ app.route('/api/liff/related-teams', liffRelatedTeamsRoute)
 app.route('/api/liff/baseball-board', liffBaseballBoardRoute)
 app.route('/api/liff/special-events', liffSpecialEventsRoute)
 app.route('/api/liff/umpire', liffUmpireRoute)
+app.route('/api/liff/notices', liffNoticesRoute)
+app.route('/api/liff/fees', liffFeesRoute)
 app.route('/api/liff', liffPhase3TeamToolsRoute)
 app.route('/api/liff', liffRoute)
 app.route('/api/documents', documentsRoute)

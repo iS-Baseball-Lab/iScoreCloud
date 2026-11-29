@@ -16,6 +16,7 @@ import {
   formatSpecialEventTickerDeadlineSuffix,
   type HubSpecialEventSummary,
 } from "@/lib/liff/special-events-schema";
+import type { HubPinnedNoticeSummary } from "@/lib/liff/notices-schema";
 import { extractYouTubeVideoId } from "@/lib/youtube";
 
 export type HubManualTickerTone = "urgent" | "warning" | "info" | "celebration";
@@ -251,6 +252,12 @@ export const HUB_TICKER_LINK_OPTIONS: readonly HubTickerLinkOption[] = [
     group: "予定・送迎",
   },
   {
+    value: "/liff/fees",
+    label: "集金・会費台帳（部費・遠征費・用品代）",
+    subLabel: "1タップ支払申告・受領確認台帳へ誘導",
+    group: "予定・送迎",
+  },
+  {
     value: "/liff/grounds",
     label: "球場・施設マップ（駐車場・スパイク規定）",
     subLabel: "グラウンド地図・駐車ルール確認へ誘導",
@@ -272,6 +279,12 @@ export const HUB_TICKER_LINK_OPTIONS: readonly HubTickerLinkOption[] = [
     value: "/liff/gallery",
     label: "写真アルバム（試合・行事フォト）",
     subLabel: "新着写真の閲覧・一括保存へ誘導",
+    group: "資料・ギャラリー",
+  },
+  {
+    value: "/liff/notices",
+    label: "お知らせ・回覧板（重要連絡・既読確認）",
+    subLabel: "ピン留め連絡・添付PDF・確認スタンプへ誘導",
     group: "資料・ギャラリー",
   },
   {
@@ -636,6 +649,7 @@ export interface BuildHubTickerFeedParams {
   config: HubTickerConfig;
   events: HubEventInputItem[];
   specialEvents: HubSpecialEventSummary[];
+  pinnedNotices?: HubPinnedNoticeSummary[];
   matches: MatchCardData[];
   serverContext?: HubTickerServerContext | null;
   canManage: boolean;
@@ -655,6 +669,7 @@ export function buildHubTickerFeed(
     config,
     events,
     specialEvents,
+    pinnedNotices = [],
     matches,
     serverContext,
     canManage,
@@ -718,6 +733,29 @@ export function buildHubTickerFeed(
     upcomingEvents.length > 0 ? upcomingEvents : isDemo ? events : [];
 
   if (auto.importantNotices) {
+    const topPinned = [...pinnedNotices]
+      .sort((a, b) => {
+        const aUnconf = a.requireAck && a.isMyTarget && !a.myConfirmed ? 0 : 1;
+        const bUnconf = b.requireAck && b.isMyTarget && !b.myConfirmed ? 0 : 1;
+        return aUnconf - bUnconf;
+      })
+      .slice(0, 2);
+
+    for (const pn of topPinned) {
+      const ackSuffix =
+        pn.requireAck && pn.isMyTarget && !pn.myConfirmed
+          ? "（未確認・タップで確認）"
+          : "";
+      items.push({
+        id: `pin-notice:${pn.id}`,
+        category: "important_notice",
+        badgeText:
+          pn.category === "urgent" ? "📌 重要連絡" : `${pn.categoryIcon} 回覧板`,
+        badgeVariant: pn.category === "urgent" ? "urgent" : "warning",
+        text: `${pn.title}${ackSuffix}`,
+        href: `/liff/notices?id=${encodeURIComponent(pn.id)}`,
+      });
+    }
     // 1-A. 直近予定（10日以内）の注意事項・特記事項
     const noticeEvent = effectiveUpcomingEvents.find((ev) => {
       const notice = ev.importantNotice?.trim();

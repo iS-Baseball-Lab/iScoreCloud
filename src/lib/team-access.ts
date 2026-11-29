@@ -20,8 +20,10 @@ import {
   teamDocuments,
   teamEquipments,
   teamFaqs,
+  teamFeeEvents,
   teamLinks,
   teamMembers,
+  teamNotices,
   teamRules,
   teamSpecialEvents,
   teams,
@@ -1869,6 +1871,59 @@ export function createLiffTeamIsolationMiddleware(options?: {
             {
               success: false,
               error: "この審判派遣データへのアクセス権限がありません",
+              isForbidden: true,
+            },
+            403
+          );
+        }
+      }
+    }
+
+    if (segs[2] === "notices") {
+      const noticeId =
+        segs[3] && segs[3] !== "upload" ? segs[3].trim() : "";
+      if (noticeId && !isDemoEntityId(noticeId)) {
+        const noticeRow = await db
+          .select({ teamId: teamNotices.teamId })
+          .from(teamNotices)
+          .where(eq(teamNotices.id, noticeId))
+          .get();
+        if (
+          !noticeRow ||
+          !isTeamAlignedWithExplicit(noticeRow.teamId, explicitTeamId) ||
+          !access.canAccessTeam(noticeRow.teamId) ||
+          (method !== "GET" && !access.canMutateTeamData(noticeRow.teamId))
+        ) {
+          return c.json(
+            {
+              success: false,
+              error: "このお知らせへのアクセス権限がありません",
+              isForbidden: true,
+            },
+            403
+          );
+        }
+      }
+    }
+
+    if (segs[2] === "fees") {
+      const feeEventId = segs[3] ? segs[3].trim() : "";
+      if (feeEventId && !isDemoEntityId(feeEventId)) {
+        const feeRow = await db
+          .select({ teamId: teamFeeEvents.teamId })
+          .from(teamFeeEvents)
+          .where(eq(teamFeeEvents.id, feeEventId))
+          .get();
+        if (
+          !feeRow ||
+          !isTeamAlignedWithExplicit(feeRow.teamId, explicitTeamId) ||
+          !access.canAccessTeam(feeRow.teamId) ||
+          (method !== "GET" && !access.canMutateTeamData(feeRow.teamId))
+        ) {
+          return c.json(
+            {
+              success: false,
+              error: "この集金イベントへのアクセス権限がありません",
               isForbidden: true,
             },
             403

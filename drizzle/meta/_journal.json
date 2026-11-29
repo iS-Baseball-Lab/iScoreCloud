@@ -456,6 +456,20 @@
       "when": 1795750000000,
       "tag": "0064_umpire_category_settings",
       "breakpoints": true
+    },
+    {
+      "idx": 65,
+      "version": "6",
+      "when": 1795800000000,
+      "tag": "0065_team_notices",
+      "breakpoints": true
+    },
+    {
+      "idx": 66,
+      "version": "6",
+      "when": 1795850000000,
+      "tag": "0066_team_fee_ledger",
+      "breakpoints": true
     }
   ]
 }
