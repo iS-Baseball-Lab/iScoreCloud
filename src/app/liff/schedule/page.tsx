@@ -3,6 +3,7 @@
 
 import React, { useState, useEffect, useCallback, useMemo } from "react";
 import { createPortal } from "react-dom";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { LiffHeader } from "@/components/liff/LiffHeader";
 import { LiffPageHeader } from "@/components/liff/LiffPageHeader";
@@ -12,8 +13,16 @@ import { LiffDataLoadErrorCard } from "@/components/liff/LiffDataLoadErrorCard";
 import { EventGroupAttendanceSummary } from "@/components/liff/EventGroupAttendanceSummary";
 import { ImportantNoticeBanner } from "@/components/liff/ImportantNoticeBanner";
 import { LiffLocationPicker, useTeamGrounds } from "@/components/liff/LiffLocationPicker";
-import { shareLiffPageViaLine } from "@/lib/liff/liff-client";
+import { buildShareableLiffPageUrl } from "@/lib/liff/liff-client";
 import { toast } from "sonner";
+
+const LineTextShareModal = dynamic(
+  () =>
+    import("@/components/liff/LineTextShareModal").then(
+      (m) => m.LineTextShareModal
+    ),
+  { ssr: false }
+);
 import {
   DEFAULT_GROUP_STATUS_SUMMARY_CONFIG,
   normalizeGroupStatusSummaryConfig,
@@ -328,52 +337,62 @@ export default function LiffSchedulePage() {
     canEditSchedule || canManageTeam || isDemoMode;
   const practiceMatchLabel = usePracticeMatchLabel();
 
-  const handleShareScheduleEvent = useCallback(
-    async (ev: ScheduleEvent) => {
-      const teamLabel = currentTeam?.orgName || currentTeam?.name || "チーム";
-      const lines: string[] = [];
-      lines.push(`📅 日時: ${ev.date} ${ev.time}`);
-      if (ev.hasAm !== false && ev.amLocation) {
-        lines.push(`☀️ 午前: ${ev.amTime || ""} ＠${ev.amLocation}`.trim());
-      } else if (ev.location) {
-        lines.push(`📍 場所: ${ev.location}`);
-      }
-      if (ev.hasPm && ev.pmTime) {
-        lines.push(`🌙 午後: ${ev.pmTime} ＠${ev.pmLocation || ev.location}`);
-      }
-      if (ev.dutyGroup && ev.dutyGroup !== "なし") {
-        lines.push(`📋 当番班: ${ev.dutyGroup}`);
-      }
-      const mealItems = [
-        ev.needsLunch ? "🍙弁当：要" : null,
-        ev.needsSnack ? "🍌補食：要" : null,
-      ].filter(Boolean);
-      if (mealItems.length > 0) {
-        lines.push(mealItems.join(" / "));
-      }
-      if (ev.importantNotice?.trim()) {
-        lines.push("");
-        lines.push(`⚠️ 注意事項・特記事項:\n${ev.importantNotice.trim()}`);
-      }
-      if (ev.memo?.trim()) {
-        lines.push("");
-        lines.push(`📝 連絡事項:\n${ev.memo.trim()}`);
-      }
+  const [sharingScheduleEvent, setSharingScheduleEvent] =
+    useState<ScheduleEvent | null>(null);
 
-      const outcome = await shareLiffPageViaLine({
-        title: `【${teamLabel}】${ev.date} ${ev.title || "活動予定"}`,
-        text: lines.join("\n"),
-        pathname: "/liff/schedule",
-        teamId: currentTeam?.id || null,
-        teamName: teamLabel,
-        liff,
-      });
-      if (outcome === "shared") {
-        toast.success("LINEで予定を共有しました！");
-      }
-    },
-    [currentTeam?.id, currentTeam?.name, currentTeam?.orgName, liff]
-  );
+  useEffect(() => {
+    setSharingScheduleEvent(null);
+  }, [currentTeam?.id]);
+
+  const handleShareScheduleEvent = useCallback((ev: ScheduleEvent) => {
+    setSharingScheduleEvent(ev);
+  }, []);
+
+  const sharingScheduleInitialText = useMemo(() => {
+    if (!sharingScheduleEvent) return "";
+    const ev = sharingScheduleEvent;
+    const teamLabel = currentTeam?.orgName || currentTeam?.name || "チーム";
+    const lines: string[] = [];
+    lines.push(`【${teamLabel}】${ev.date} ${ev.title || "活動予定"}`);
+    lines.push("");
+    lines.push(`📅 日時: ${ev.date} ${ev.time}`);
+    if (ev.hasAm !== false && ev.amLocation) {
+      lines.push(`☀️ 午前: ${ev.amTime || ""} ＠${ev.amLocation}`.trim());
+    } else if (ev.location) {
+      lines.push(`📍 場所: ${ev.location}`);
+    }
+    if (ev.hasPm && ev.pmTime) {
+      lines.push(`🌙 午後: ${ev.pmTime} ＠${ev.pmLocation || ev.location}`);
+    }
+    if (ev.dutyGroup && ev.dutyGroup !== "なし") {
+      lines.push(`📋 当番班: ${ev.dutyGroup}`);
+    }
+    const mealItems = [
+      ev.needsLunch ? "🍙弁当：要" : null,
+      ev.needsSnack ? "🍌補食：要" : null,
+    ].filter(Boolean);
+    if (mealItems.length > 0) {
+      lines.push(mealItems.join(" / "));
+    }
+    if (ev.importantNotice?.trim()) {
+      lines.push("");
+      lines.push(`⚠️ 注意事項・特記事項:\n${ev.importantNotice.trim()}`);
+    }
+    if (ev.memo?.trim()) {
+      lines.push("");
+      lines.push(`📝 連絡事項:\n${ev.memo.trim()}`);
+    }
+    return lines.join("\n");
+  }, [sharingScheduleEvent, currentTeam?.orgName, currentTeam?.name]);
+
+  const sharingScheduleUrl = useMemo(() => {
+    if (!sharingScheduleEvent) return "";
+    return buildShareableLiffPageUrl({
+      pathname: "/liff/schedule",
+      teamId: currentTeam?.id || null,
+      inheritCurrentSearch: false,
+    });
+  }, [sharingScheduleEvent, currentTeam?.id]);
   const [mounted, setMounted] = useState(false);
   const [filter, setFilter] = useState<"all" | "match" | "practice">("all");
   const [sortOrder, setSortOrder] = useState<"asc" | "desc">("asc");
@@ -3500,6 +3519,34 @@ export default function LiffSchedulePage() {
       })(),
       document.body
     )}
+
+      {/* 📲 活動予定テキスト確認・自由編集・コピー・LINE共有モーダル */}
+      {sharingScheduleEvent && (
+        <LineTextShareModal
+          isOpen={Boolean(sharingScheduleEvent)}
+          onClose={() => setSharingScheduleEvent(null)}
+          title="活動予定テキストの作成・共有"
+          subtitle={`📅 ${sharingScheduleEvent.date} : ${
+            sharingScheduleEvent.title || "活動予定"
+          }`}
+          badgeText={
+            sharingScheduleEvent.dutyGroup &&
+            sharingScheduleEvent.dutyGroup !== "なし"
+              ? `当番班: ${sharingScheduleEvent.dutyGroup}`
+              : undefined
+          }
+          accent="teal"
+          contextKey={`sched:${sharingScheduleEvent.id}`}
+          initialText={sharingScheduleInitialText}
+          shareUrl={sharingScheduleUrl}
+          shareUrlChipLabel="予定ページURL"
+          shareUrlPrefix="📲 予定確認・出欠登録はこちら:"
+          defaultIncludeUrl={true}
+          liff={liff}
+          copySuccessMessage="活動予定テキストをクリップボードにコピーしました！"
+          lineSuccessMessage="LINEへ活動予定テキストを送信しました！"
+        />
+      )}
     </div>
   );
 }

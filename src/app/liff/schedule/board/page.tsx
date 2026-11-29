@@ -16,8 +16,15 @@ const AttendanceSummaryShareModal = dynamic(
     ),
   { ssr: false }
 );
+const LineTextShareModal = dynamic(
+  () =>
+    import("@/components/liff/LineTextShareModal").then(
+      (m) => m.LineTextShareModal
+    ),
+  { ssr: false }
+);
 import { fetchLiffJsonSWR, invalidateLiffApiCache, peekLiffApiCache } from "@/lib/liff/api-cache";
-import { shareLiffPageViaLine } from "@/lib/liff/liff-client";
+import { buildShareableLiffPageUrl } from "@/lib/liff/liff-client";
 import { canGoBackInLiff, navigateToLiffRoot } from "@/lib/liff/navigation";
 import { getJapaneseHolidayNameFromDateStr } from "@/lib/liff/japanese-holidays";
 import {
@@ -816,12 +823,13 @@ function AttendanceMatrixBoardContent() {
   const [sharingSummaryEvent, setSharingSummaryEvent] = useState<EventItem | null>(null);
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [isToolsSheetOpen, setIsToolsSheetOpen] = useState(false);
-  const [isSharingPage, setIsSharingPage] = useState(false);
+  const [isPageShareModalOpen, setIsPageShareModalOpen] = useState(false);
 
   useEffect(() => {
     setSharingSummaryEvent(null);
     setIsLegendMeaningOpen(false);
     setIsToolsSheetOpen(false);
+    setIsPageShareModalOpen(false);
     setIsSearchOpen(false);
   }, [currentTeam?.id]);
 
@@ -847,26 +855,10 @@ function AttendanceMatrixBoardContent() {
     }
   }, []);
 
-  const handleShareBoardPage = useCallback(async () => {
-    if (isSharingPage) return;
-    setIsSharingPage(true);
-    try {
-      const outcome = await shareLiffPageViaLine({
-        title: `【出欠一覧表】${currentTeam?.orgName || currentTeam?.name || "チーム"} 出欠・当番状況`,
-        text: "月別の活動予定と出欠一覧・当番集計はこちらから確認できます",
-        pathname,
-        teamId: currentTeam?.id || null,
-        teamName: currentTeam?.orgName || currentTeam?.name || null,
-        liff,
-      });
-      if (outcome === "shared") {
-        toast.success("LINEで出欠一覧表を共有しました！");
-        setIsToolsSheetOpen(false);
-      }
-    } finally {
-      setIsSharingPage(false);
-    }
-  }, [isSharingPage, currentTeam, pathname, liff]);
+  const handleShareBoardPage = useCallback(() => {
+    setIsToolsSheetOpen(false);
+    setIsPageShareModalOpen(true);
+  }, []);
 
   const applyMatrixPayload = useCallback(
     (data: AttendanceMatrixApiResponse, teamId: string, isInitialApply: boolean) => {
@@ -4289,15 +4281,10 @@ function AttendanceMatrixBoardContent() {
                   <div className="grid grid-cols-2 gap-2">
                     <button
                       type="button"
-                      disabled={isSharingPage}
-                      onClick={() => void handleShareBoardPage()}
-                      className="flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-[#06C755] hover:bg-[#05b34c] text-white text-xs font-black active:scale-95 transition-all cursor-pointer disabled:opacity-60"
+                      onClick={handleShareBoardPage}
+                      className="flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-[#06C755] hover:bg-[#05b34c] text-white text-xs font-black active:scale-95 transition-all cursor-pointer"
                     >
-                      {isSharingPage ? (
-                        <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-                      ) : (
-                        <Share2 className="w-4 h-4 shrink-0" />
-                      )}
+                      <Share2 className="w-4 h-4 shrink-0" />
                       <span>LINEで共有</span>
                     </button>
 
@@ -4365,6 +4352,33 @@ function AttendanceMatrixBoardContent() {
           memberSubLabels={memberSubLabels}
           sortMembersByCustomOrder={sortMembersByCustomOrder}
           resolvePersonConditionOnDate={resolvePersonConditionOnDate}
+        />
+      )}
+
+      {/* 📲 出欠一覧表ページ共有モーダル */}
+      {isPageShareModalOpen && (
+        <LineTextShareModal
+          isOpen={isPageShareModalOpen}
+          onClose={() => setIsPageShareModalOpen(false)}
+          title="出欠一覧表の共有テキスト作成"
+          subtitle={`${
+            currentTeam?.orgName || currentTeam?.name || "チーム"
+          } 出欠・当番状況`}
+          accent="teal"
+          contextKey={`board-page:${currentTeam?.id || "demo"}`}
+          initialText={`⚾ 【出欠一覧表】${
+            currentTeam?.orgName || currentTeam?.name || "チーム"
+          } 出欠・当番状況\n\n月別の活動予定と出欠一覧・当番集計はこちらから確認できます`}
+          shareUrl={buildShareableLiffPageUrl({
+            pathname,
+            teamId: currentTeam?.id || null,
+          })}
+          shareUrlChipLabel="出欠表URL"
+          shareUrlPrefix="📲 出欠一覧表を開く:"
+          defaultIncludeUrl={true}
+          liff={liff}
+          copySuccessMessage="出欠一覧表の共有文をコピーしました！"
+          lineSuccessMessage="LINEへ共有文を送信しました！"
         />
       )}
     </div>

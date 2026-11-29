@@ -1,7 +1,8 @@
 // filepath: src/components/liff/LiffHeader.tsx
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useMemo } from "react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useTheme } from "next-themes";
@@ -19,10 +20,9 @@ import {
   Settings,
   ShieldCheck,
 } from "lucide-react";
-import { toast } from "sonner";
 import { canManageCurrentTeam, useLiff } from "./LiffProvider";
 import { warmupLiffEndpointForHref } from "@/lib/liff/api-cache";
-import { shareLiffPageViaLine } from "@/lib/liff/liff-client";
+import { buildShareableLiffPageUrl } from "@/lib/liff/liff-client";
 import {
   handleLiffRootLinkClick,
   navigateToLiffRoot,
@@ -34,6 +34,12 @@ import {
 } from "@/lib/liff/theme-settings";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { JoinTeamModal } from "./JoinTeamModal";
+
+const LineTextShareModal = dynamic(
+  () =>
+    import("./LineTextShareModal").then((m) => m.LineTextShareModal),
+  { ssr: false }
+);
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -151,6 +157,7 @@ export function LiffHeader({ shareData, compact = false }: LiffHeaderProps) {
   const pathname = usePathname();
   const { theme, setTheme } = useTheme();
   const [isJoinModalOpen, setIsJoinModalOpen] = useState(false);
+  const [isShareModalOpen, setIsShareModalOpen] = useState(false);
 
   // 保存されているアクセントカラー & デザインスタイルを全LIFF画面で自動復元
   useEffect(() => {
@@ -162,21 +169,26 @@ export function LiffHeader({ shareData, compact = false }: LiffHeaderProps) {
     return () => window.removeEventListener(LIFF_THEME_CHANGE_EVENT, handleSync);
   }, []);
 
-  const handleShare = async () => {
+  const handleShare = () => {
     if (!shareData) return;
-    const outcome = await shareLiffPageViaLine({
-      title: shareData.title,
-      text: shareData.text,
-      url: shareData.url,
+    setIsShareModalOpen(true);
+  };
+
+  const resolvedShareUrl = useMemo(() => {
+    if (!shareData || !isShareModalOpen) return "";
+    return buildShareableLiffPageUrl({
+      explicitUrl: shareData.url,
       pathname,
       teamId: currentTeam?.id || null,
-      teamName: currentTeam?.orgName || currentTeam?.name || null,
-      liff,
     });
-    if (outcome === "shared") {
-      toast.success("LINEでページを共有しました！");
-    }
-  };
+  }, [shareData, isShareModalOpen, pathname, currentTeam?.id]);
+
+  const initialShareBody = useMemo(() => {
+    if (!shareData) return "";
+    const cleanTitle = shareData.title.trim() || "iScoreCloud LINEミニアプリ";
+    const cleanText = shareData.text.trim();
+    return cleanText ? `⚾ ${cleanTitle}\n\n${cleanText}` : `⚾ ${cleanTitle}`;
+  }, [shareData]);
 
   const orgDisplayName = currentTeam?.orgName || currentTeam?.name || "チーム";
   const teamDisplayName = isDemo
@@ -584,6 +596,25 @@ export function LiffHeader({ shareData, compact = false }: LiffHeaderProps) {
           }
         }}
       />
+
+      {shareData && isShareModalOpen && (
+        <LineTextShareModal
+          isOpen={isShareModalOpen}
+          onClose={() => setIsShareModalOpen(false)}
+          title="ページ共有テキストの作成・共有"
+          subtitle={shareData.title}
+          accent="teal"
+          contextKey={`header:${pathname}:${shareData.title}`}
+          initialText={initialShareBody}
+          shareUrl={resolvedShareUrl}
+          shareUrlChipLabel="ミニアプリURL"
+          shareUrlPrefix="📲 ミニアプリで開く:"
+          defaultIncludeUrl={true}
+          liff={liff}
+          copySuccessMessage="共有テキストをクリップボードにコピーしました！"
+          lineSuccessMessage="LINEへ共有テキストを送信しました！"
+        />
+      )}
     </header>
   );
 }

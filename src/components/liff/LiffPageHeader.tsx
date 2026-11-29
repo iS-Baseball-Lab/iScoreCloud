@@ -1,13 +1,19 @@
 // filepath: src/components/liff/LiffPageHeader.tsx
 "use client";
 
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
+import dynamic from "next/dynamic";
 import { usePathname, useRouter } from "next/navigation";
-import { ChevronLeft, Loader2, Share2 } from "lucide-react";
-import { toast } from "sonner";
+import { ChevronLeft, Share2 } from "lucide-react";
 import { useLiff } from "./LiffProvider";
-import { shareLiffPageViaLine } from "@/lib/liff/liff-client";
+import { buildShareableLiffPageUrl } from "@/lib/liff/liff-client";
 import { canGoBackInLiff, navigateToLiffRoot } from "@/lib/liff/navigation";
+
+const LineTextShareModal = dynamic(
+  () =>
+    import("./LineTextShareModal").then((m) => m.LineTextShareModal),
+  { ssr: false }
+);
 
 interface LiffPageHeaderProps {
   title: string;
@@ -33,28 +39,23 @@ export function LiffPageHeader({
   const router = useRouter();
   const pathname = usePathname();
   const { liff, currentTeam } = useLiff();
-  const [isSharing, setIsSharing] = useState(false);
+  const [isShareModalOpen, setIsShareModalOpen] = useState(false);
 
-  const handleShare = async () => {
-    if (!shareData || isSharing) return;
-    setIsSharing(true);
-    try {
-      const outcome = await shareLiffPageViaLine({
-        title: shareData.title,
-        text: shareData.text,
-        url: shareData.url,
-        pathname,
-        teamId: currentTeam?.id || null,
-        teamName: currentTeam?.orgName || currentTeam?.name || null,
-        liff,
-      });
-      if (outcome === "shared") {
-        toast.success("LINEでページを共有しました！");
-      }
-    } finally {
-      setIsSharing(false);
-    }
-  };
+  const resolvedShareUrl = useMemo(() => {
+    if (!shareData || !isShareModalOpen) return "";
+    return buildShareableLiffPageUrl({
+      explicitUrl: shareData.url,
+      pathname,
+      teamId: currentTeam?.id || null,
+    });
+  }, [shareData, isShareModalOpen, pathname, currentTeam?.id]);
+
+  const initialShareBody = useMemo(() => {
+    if (!shareData) return "";
+    const cleanTitle = shareData.title.trim() || title;
+    const cleanText = shareData.text.trim();
+    return cleanText ? `⚾ ${cleanTitle}\n\n${cleanText}` : `⚾ ${cleanTitle}`;
+  }, [shareData, title]);
 
   return (
     <div className="flex items-center justify-between gap-3 pb-2.5 border-b border-border">
@@ -96,20 +97,34 @@ export function LiffPageHeader({
         {shareData && (
           <button
             type="button"
-            disabled={isSharing}
-            onClick={() => void handleShare()}
-            className="p-2 rounded-2xl bg-card border border-border text-foreground hover:bg-muted hover:border-[#06C755]/40 active:scale-95 transition-all shadow-xs cursor-pointer disabled:opacity-60"
-            aria-label="LINEで共有"
-            title="LINEで送信先を選択して共有"
+            onClick={() => setIsShareModalOpen(true)}
+            className="p-2 rounded-2xl bg-card border border-border text-foreground hover:bg-muted hover:border-[#06C755]/40 active:scale-95 transition-all shadow-xs cursor-pointer"
+            aria-label="テキスト確認・共有"
+            title="共有テキストを確認・編集してコピーまたはLINE転送"
           >
-            {isSharing ? (
-              <Loader2 className="w-4 h-4 text-[#06C755] animate-spin" />
-            ) : (
-              <Share2 className="w-4 h-4 text-[#06C755]" />
-            )}
+            <Share2 className="w-4 h-4 text-[#06C755]" />
           </button>
         )}
       </div>
+
+      {shareData && isShareModalOpen && (
+        <LineTextShareModal
+          isOpen={isShareModalOpen}
+          onClose={() => setIsShareModalOpen(false)}
+          title="ページ共有テキストの作成・共有"
+          subtitle={shareData.title || title}
+          accent="teal"
+          contextKey={`${pathname}:${shareData.title}`}
+          initialText={initialShareBody}
+          shareUrl={resolvedShareUrl}
+          shareUrlChipLabel="ミニアプリURL"
+          shareUrlPrefix="📲 ミニアプリで開く:"
+          defaultIncludeUrl={true}
+          liff={liff}
+          copySuccessMessage="共有テキストをクリップボードにコピーしました！"
+          lineSuccessMessage="LINEへ共有テキストを送信しました！"
+        />
+      )}
     </div>
   );
 }

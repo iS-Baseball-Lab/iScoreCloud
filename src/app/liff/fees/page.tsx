@@ -53,12 +53,19 @@ import {
   invalidateLiffApiCache,
   peekLiffApiCache,
 } from "@/lib/liff/api-cache";
-import { sharePlainTextViaLine } from "@/lib/liff/liff-client";
 import { LIFF_WEBVIEW_RESUMED_EVENT } from "@/lib/liff/runtime-recovery";
 import {
   buildLineMiniAppTargets,
   getCachedLineMiniAppConfig,
 } from "@/lib/line-miniapp";
+
+const LineTextShareModal = dynamic(
+  () =>
+    import("@/components/liff/LineTextShareModal").then(
+      (m) => m.LineTextShareModal
+    ),
+  { ssr: false }
+);
 import {
   FEE_CATEGORY_SELECT_OPTIONS,
   FEE_PAYMENT_METHODS,
@@ -902,19 +909,35 @@ function LiffFeesContent() {
     }
   };
 
-  const shareTextPreview = useMemo(() => {
-    if (!shareModalEvent) return "";
+  const shareModalPresets = useMemo(() => {
+    if (!shareModalEvent) return [];
     const targets = buildLineMiniAppTargets({
       config: getCachedLineMiniAppConfig(),
       subPath: "/fees",
     });
-    return buildFeeEventLineShareText(shareModalEvent, {
-      mode: shareMode,
-      includeUnpaidNames: shareIncludeNames,
-      teamName: scoreTeamName,
-      appUrl: targets.qrTargetUrl,
-    });
-  }, [scoreTeamName, shareIncludeNames, shareModalEvent, shareMode]);
+    return [
+      {
+        id: "announce",
+        label: "💴 集金のご案内",
+        text: buildFeeEventLineShareText(shareModalEvent, {
+          mode: "announce",
+          includeUnpaidNames: false,
+          teamName: scoreTeamName,
+          appUrl: targets.qrTargetUrl,
+        }),
+      },
+      {
+        id: "reminder",
+        label: "🔔 未申告リマインド",
+        text: buildFeeEventLineShareText(shareModalEvent, {
+          mode: "reminder",
+          includeUnpaidNames: shareIncludeNames,
+          teamName: scoreTeamName,
+          appUrl: targets.qrTargetUrl,
+        }),
+      },
+    ];
+  }, [scoreTeamName, shareIncludeNames, shareModalEvent]);
 
   return (
     <div className="flex flex-col flex-1">
@@ -1810,117 +1833,39 @@ function LiffFeesContent() {
         />
       )}
 
-      {/* LINE案内・リマインド文面作成モーダル (createPortal z-[9999]) */}
-      {mounted &&
-        shareModalEvent &&
-        createPortal(
-          <div
-            className="fixed inset-0 z-[9999] bg-black/60 flex items-end sm:items-center justify-center p-0 sm:p-4"
-            onClick={() => setShareModalEvent(null)}
-          >
-            <div
-              className="w-full sm:max-w-md max-h-[88dvh] rounded-t-2xl sm:rounded-2xl border border-border bg-card shadow-xl overflow-hidden flex flex-col animate-in slide-in-from-bottom-4 duration-200"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div className="px-4 py-3 bg-[#0f172a] text-slate-50 border-b-[3px] border-teal-500 flex items-center justify-between gap-2 shrink-0">
-                <div className="min-w-0">
-                  <h2 className="text-sm font-black text-white truncate">
-                    集金案内・リマインド文のLINE共有
-                  </h2>
-                  <p className="text-[10.5px] font-bold text-slate-300 truncate">
-                    {shareModalEvent.title}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setShareModalEvent(null)}
-                  className="w-8 h-8 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white flex items-center justify-center shrink-0 cursor-pointer"
-                  aria-label="閉じる"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-
-              <div className="flex-1 overflow-y-auto overscroll-contain p-4 space-y-3 bg-card">
-                <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-muted border border-border">
-                  <button
-                    type="button"
-                    onClick={() => setShareMode("announce")}
-                    className={cn(
-                      "py-1.5 px-2 rounded-lg text-xs font-black cursor-pointer",
-                      shareMode === "announce"
-                        ? "bg-card text-foreground shadow-2xs"
-                        : "text-muted-foreground"
-                    )}
-                  >
-                    💴 集金のご案内
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setShareMode("reminder")}
-                    className={cn(
-                      "py-1.5 px-2 rounded-lg text-xs font-black cursor-pointer",
-                      shareMode === "reminder"
-                        ? "bg-card text-foreground shadow-2xs"
-                        : "text-muted-foreground"
-                    )}
-                  >
-                    🔔 未申告リマインド
-                  </button>
-                </div>
-
-                {shareMode === "reminder" && canManageFees && (
-                  <label className="flex items-center gap-2 text-xs font-bold text-muted-foreground cursor-pointer select-none">
-                    <input
-                      type="checkbox"
-                      checked={shareIncludeNames}
-                      onChange={(e) => setShareIncludeNames(e.target.checked)}
-                      className="rounded border-border"
-                    />
-                    <span>未申告メンバーの名前を文面に記載する</span>
-                  </label>
-                )}
-
-                <pre className="p-3 rounded-xl border border-border bg-muted/40 text-xs font-medium text-foreground whitespace-pre-wrap leading-relaxed max-h-60 overflow-y-auto">
-                  {shareTextPreview}
-                </pre>
-              </div>
-
-              <div className="px-4 pt-3 pb-[max(env(safe-area-inset-bottom),20px)] sm:pb-3.5 border-t border-border bg-card flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={async () => {
-                    try {
-                      await navigator.clipboard.writeText(shareTextPreview);
-                      toast.success("文面をコピーしました");
-                    } catch {
-                      toast.error("コピーに失敗しました");
-                    }
-                  }}
-                  className="h-10 px-3.5 rounded-xl border border-border bg-muted/50 hover:bg-muted text-xs font-black text-foreground inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  <Copy className="w-3.5 h-3.5" />
-                  <span>コピー</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={async () => {
-                    await sharePlainTextViaLine({
-                      text: shareTextPreview,
-                      liff,
-                    });
-                  }}
-                  className="flex-1 h-10 px-4 rounded-xl bg-[#06C755] hover:bg-[#05b34c] text-white text-xs font-black inline-flex items-center justify-center gap-1.5 shadow-xs cursor-pointer"
-                >
-                  <Send className="w-3.5 h-3.5" />
-                  <span>LINEで共有する</span>
-                </button>
-              </div>
-            </div>
-          </div>,
-          document.body
-        )}
+      {/* LINE案内・リマインド文面作成・自由編集・コピー・転送モーダル */}
+      {shareModalEvent && (
+        <LineTextShareModal
+          isOpen={Boolean(shareModalEvent)}
+          onClose={() => setShareModalEvent(null)}
+          title="集金案内・リマインド文の作成・共有"
+          subtitle={shareModalEvent.title}
+          accent="teal"
+          contextKey={`fee:${shareModalEvent.id}`}
+          initialText={shareModalPresets[0]?.text || ""}
+          presets={shareModalPresets}
+          activePresetId={shareMode}
+          onSelectPreset={(id) =>
+            setShareMode(id === "reminder" ? "reminder" : "announce")
+          }
+          toggleOptions={
+            shareMode === "reminder" && canManageFees
+              ? [
+                  {
+                    id: "include-unpaid-names",
+                    active: shareIncludeNames,
+                    activeLabel: "✓ 未申告メンバー名あり",
+                    inactiveLabel: "＋ 未申告メンバー名を記載",
+                    onToggle: () => setShareIncludeNames((prev) => !prev),
+                  },
+                ]
+              : undefined
+          }
+          liff={liff}
+          copySuccessMessage="集金連絡文をクリップボードにコピーしました！"
+          lineSuccessMessage="LINEへ集金連絡文を送信しました！"
+        />
+      )}
     </div>
   );
 }

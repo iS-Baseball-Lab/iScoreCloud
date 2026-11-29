@@ -3,6 +3,7 @@
 
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import {
   ClipboardList,
@@ -13,7 +14,6 @@ import {
   Utensils,
   Car,
   Package,
-  Copy,
   Check,
   Edit3,
   Plus,
@@ -33,7 +33,17 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { EmptyState } from "@/components/layout/EmptyState";
+import { useLiff } from "@/components/liff/LiffProvider";
+import { buildShareableLiffPageUrl } from "@/lib/liff/liff-client";
 import { cn } from "@/lib/utils";
+
+const LineTextShareModal = dynamic(
+  () =>
+    import("@/components/liff/LineTextShareModal").then(
+      (m) => m.LineTextShareModal
+    ),
+  { ssr: false }
+);
 import type {
   MatchCarpoolMode,
   MatchDayOps,
@@ -85,7 +95,18 @@ export function MatchDayGuideAndRolesSection({
   canEdit = true,
   onOpenEditor,
 }: MatchDayGuideAndRolesSectionProps) {
-  const [isShareCopied, setIsShareCopied] = useState(false);
+  const { liff, currentTeam } = useLiff();
+  const [isShareModalOpen, setIsShareModalOpen] = useState(false);
+
+  const matchPageUrl = useMemo(() => {
+    if (!isShareModalOpen) return "";
+    return buildShareableLiffPageUrl({
+      pathname: "/liff/matches",
+      teamId: currentTeam?.id || null,
+      queryParams: matchId ? { id: matchId } : undefined,
+      inheritCurrentSearch: false,
+    });
+  }, [isShareModalOpen, currentTeam?.id, matchId]);
 
   const filledRoles = useMemo(() => getFilledStaffRoles(ops), [ops]);
   const configuredRoles = useMemo(() => getConfiguredStaffRoles(ops), [ops]);
@@ -187,18 +208,6 @@ export function MatchDayGuideAndRolesSection({
   const isMealFromSchedule =
     (!ops?.meal || ops.meal === "none") && Boolean(effectiveMeal);
   const hasGuideOrRoles = hasAnyGuidebookContent(ops, scheduleSync);
-
-  const handleCopyAnnouncement = () => {
-    if (!preMatchShareText) return;
-    navigator.clipboard.writeText(preMatchShareText);
-    setIsShareCopied(true);
-    toast.success("LINE連絡用の案内文をコピーしました");
-    setTimeout(() => setIsShareCopied(false), 2200);
-  };
-
-  const lineShareHref = `https://line.me/R/share?text=${encodeURIComponent(
-    preMatchShareText
-  )}`;
 
   return (
     <section aria-label="当日のしおり・役割担当" className="space-y-2">
@@ -561,38 +570,45 @@ export function MatchDayGuideAndRolesSection({
             </>
           )}
 
-          {/* ③ 前日・当日連絡用のLINEグループ共有バー（公式LINEソリッド #06C755） */}
+          {/* ③ 前日・当日連絡用のLINEグループ共有バー（確認・自由編集・コピー・LINE転送モーダル起動） */}
           <div className="pt-2.5 border-t border-border space-y-1.5">
             <p className="text-[10px] font-bold text-muted-foreground px-0.5">
-              集合・役割担当・駐車場/スパイク注意・地図URLをまとめてLINE連絡文に整形します
+              集合・役割担当・駐車場/スパイク注意・地図URLをまとめた連絡文を確認・編集して共有できます
             </p>
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={handleCopyAnnouncement}
-                className="h-9 px-3 rounded-xl border border-border bg-card hover:bg-muted text-foreground text-xs font-black flex items-center justify-center gap-1.5 shadow-2xs active:scale-95 transition-all cursor-pointer"
-              >
-                {isShareCopied ? (
-                  <Check className="w-3.5 h-3.5 text-primary shrink-0" />
-                ) : (
-                  <Copy className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
-                )}
-                <span>{isShareCopied ? "コピー完了" : "連絡文をコピー"}</span>
-              </button>
-
-              <a
-                href={lineShareHref}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="h-9 px-3 rounded-xl bg-[#06C755] hover:bg-[#05b34c] text-white text-xs font-black flex items-center justify-center gap-1.5 shadow-2xs active:scale-95 transition-all"
-              >
-                <Share2 className="w-3.5 h-3.5 shrink-0" />
-                <span>LINEで共有</span>
-              </a>
-            </div>
+            <button
+              type="button"
+              onClick={() => setIsShareModalOpen(true)}
+              className="w-full h-10 px-4 rounded-xl bg-[#06C755] hover:bg-[#05b34c] text-white text-xs font-black flex items-center justify-center gap-1.5 shadow-2xs active:scale-95 transition-all cursor-pointer"
+            >
+              <Share2 className="w-3.5 h-3.5 shrink-0" />
+              <span>LINE連絡文を作成・共有（確認・コピー・転送）</span>
+            </button>
           </div>
         </div>
       </div>
+
+      {isShareModalOpen && (
+        <LineTextShareModal
+          isOpen={isShareModalOpen}
+          onClose={() => setIsShareModalOpen(false)}
+          title="当日のしおり・連絡文の作成・共有"
+          subtitle={
+            gatherTime || gatherPlace
+              ? `集合 ${[gatherTime, gatherPlace].filter(Boolean).join(" ・ ")}`
+              : "前日・当日のグループLINE案内"
+          }
+          accent="amber"
+          contextKey={`match-ops:${matchId || "match"}`}
+          initialText={preMatchShareText}
+          shareUrl={matchPageUrl}
+          shareUrlChipLabel="試合ページURL"
+          shareUrlPrefix="📲 当日の詳細・地図はこちら:"
+          defaultIncludeUrl={false}
+          liff={liff}
+          copySuccessMessage="試合連絡文をクリップボードにコピーしました！"
+          lineSuccessMessage="LINEへ試合連絡文を送信しました！"
+        />
+      )}
     </section>
   );
 }

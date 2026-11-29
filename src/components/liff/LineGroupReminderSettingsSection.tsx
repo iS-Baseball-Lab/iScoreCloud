@@ -2,21 +2,19 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { createPortal } from "react-dom";
+import dynamic from "next/dynamic";
 import {
   Bell,
   BellOff,
   Check,
   ChevronDown,
   ChevronUp,
-  Copy,
   Eye,
   HelpCircle,
   Loader2,
   MessageCircle,
   Save,
   Send,
-  X,
 } from "lucide-react";
 import { LiffSelect, type LiffSelectOption } from "@/components/liff/LiffSelect";
 import {
@@ -26,6 +24,14 @@ import {
 } from "@/lib/liff/api-cache";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
+
+const LineTextShareModal = dynamic(
+  () =>
+    import("@/components/liff/LineTextShareModal").then(
+      (m) => m.LineTextShareModal
+    ),
+  { ssr: false }
+);
 
 export interface ClientWeekendReminderSettings {
   enabled: boolean;
@@ -362,16 +368,6 @@ export function LineGroupReminderSettingsSection({
       toast.error(msg);
     } finally {
       setIsSendingTest(false);
-    }
-  };
-
-  const handleCopyPreviewText = async () => {
-    if (!previewModalState.message) return;
-    try {
-      await navigator.clipboard.writeText(previewModalState.message);
-      toast.success("リマインド文面をクリップボードにコピーしました");
-    } catch {
-      toast.error("コピーに失敗しました");
     }
   };
 
@@ -911,77 +907,22 @@ export function LineGroupReminderSettingsSection({
         </div>
       </section>
 
-      {/* 文面プレビューモーダル（createPortal + z-[9999] + Safe Area準拠） */}
-      {previewModalState.isOpen &&
-        typeof document !== "undefined" &&
-        createPortal(
-          <div
-            className="fixed inset-0 z-[9999] bg-slate-950/60 flex items-end sm:items-center justify-center p-0 sm:p-4"
-            onClick={() =>
-              setPreviewModalState((prev) => ({ ...prev, isOpen: false }))
-            }
-          >
-            <div
-              className="w-full sm:max-w-lg max-h-[90dvh] rounded-t-2xl sm:rounded-2xl border border-border bg-card shadow-xl overflow-hidden flex flex-col"
-              onClick={(e) => e.stopPropagation()}
-            >
-              {/* A-3 モーダル上帯ダークキャップ */}
-              <div className="bg-[#0f172a] text-slate-50 px-4 py-3 border-b-[3px] border-[#06C755] flex items-center justify-between gap-2 shrink-0">
-                <div className="min-w-0">
-                  <p className="text-xs font-black truncate">
-                    💬 週末リマインド配信プレビュー
-                  </p>
-                  <p className="text-[10.5px] font-bold text-slate-300 truncate">
-                    対象: {previewModalState.weekendRangeLabel}（予定{" "}
-                    {previewModalState.eventCount}件・LINEへは送信されません）
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setPreviewModalState((prev) => ({ ...prev, isOpen: false }))
-                  }
-                  aria-label="閉じる"
-                  className="w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 flex items-center justify-center shrink-0 cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-
-              <div className="p-4 overflow-y-auto flex-1 space-y-3">
-                <div className="p-3.5 rounded-xl bg-[#eef2f6] dark:bg-slate-900 border border-border">
-                  <pre className="whitespace-pre-wrap break-words font-sans text-xs font-bold text-foreground leading-relaxed">
-                    {previewModalState.message}
-                  </pre>
-                </div>
-                <p className="text-[10.5px] font-bold text-muted-foreground">
-                  💡 そのままコピーして手動でLINEグループへ貼り付けることもできます。
-                </p>
-              </div>
-
-              <div className="px-4 pt-3 pb-[max(env(safe-area-inset-bottom),20px)] sm:pb-3.5 border-t border-border bg-card flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => void handleCopyPreviewText()}
-                  className="flex-1 py-2.5 px-3 rounded-xl bg-[#06C755] hover:bg-[#05b34c] text-white text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  <Copy className="w-3.5 h-3.5 shrink-0" />
-                  <span>文面をコピー</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setPreviewModalState((prev) => ({ ...prev, isOpen: false }))
-                  }
-                  className="py-2.5 px-4 rounded-xl border border-border bg-card hover:bg-muted text-xs font-black text-foreground cursor-pointer"
-                >
-                  閉じる
-                </button>
-              </div>
-            </div>
-          </div>,
-          document.body
-        )}
+      {/* 文面プレビュー・自由編集・コピー・LINE転送モーダル */}
+      {previewModalState.isOpen && (
+        <LineTextShareModal
+          isOpen={previewModalState.isOpen}
+          onClose={() =>
+            setPreviewModalState((prev) => ({ ...prev, isOpen: false }))
+          }
+          title="週末リマインド文面の確認・共有"
+          subtitle={`対象: ${previewModalState.weekendRangeLabel}（予定 ${previewModalState.eventCount}件）`}
+          accent="green"
+          contextKey={`weekend-preview:${previewModalState.weekendRangeLabel}`}
+          initialText={previewModalState.message}
+          copySuccessMessage="リマインド文面をクリップボードにコピーしました！"
+          lineSuccessMessage="LINEへリマインド文面を送信しました！"
+        />
+      )}
     </>
   );
 }

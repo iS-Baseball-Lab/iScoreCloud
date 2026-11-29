@@ -42,7 +42,7 @@ import {
   buildLineMiniAppTargets,
   getCachedLineMiniAppConfig,
 } from "@/lib/line-miniapp";
-import { sharePlainTextViaLine } from "@/lib/liff/liff-client";
+import { LineTextShareModal } from "@/components/liff/LineTextShareModal";
 import { cn } from "@/lib/utils";
 
 export interface UpsertNoticeFormPayload {
@@ -1014,9 +1014,12 @@ export function NoticeReadStatusModal(props: {
     setMounted(true);
   }, []);
 
+  const [isReminderShareOpen, setIsReminderShareOpen] = useState(false);
+
   useEffect(() => {
     if (!notice) return;
     setTab(notice.unconfirmedCount > 0 ? "unconfirmed" : "confirmed");
+    setIsReminderShareOpen(false);
   }, [notice?.id]);
 
   if (!mounted || !notice) return null;
@@ -1035,19 +1038,6 @@ export function NoticeReadStatusModal(props: {
       includeNames: includeNamesInLine,
       appUrl: targets.qrTargetUrl,
     });
-  };
-
-  const handleCopyReminder = async () => {
-    try {
-      await navigator.clipboard.writeText(buildReminderText());
-      toast.success("リマインド文をコピーしました");
-    } catch {
-      toast.error("コピーに失敗しました");
-    }
-  };
-
-  const handleLineShareReminder = async () => {
-    await sharePlainTextViaLine({ text: buildReminderText() });
   };
 
   return createPortal(
@@ -1290,38 +1280,16 @@ export function NoticeReadStatusModal(props: {
         </div>
 
         {/* 下部リマインド共有・閉じるフッター */}
-        <div className="px-4 pt-3 pb-[max(env(safe-area-inset-bottom),20px)] sm:pb-3.5 border-t border-border bg-card space-y-2.5 shrink-0">
+        <div className="px-4 pt-3 pb-[max(env(safe-area-inset-bottom),20px)] sm:pb-3.5 border-t border-border bg-card space-y-2 shrink-0">
           {canPost && notice.unconfirmedCount > 0 && (
-            <div className="space-y-2">
-              <label className="flex items-center gap-2 text-[11px] font-bold text-muted-foreground cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={includeNamesInLine}
-                  onChange={(e) => setIncludeNamesInLine(e.target.checked)}
-                  className="rounded border-border"
-                />
-                <span>リマインド文に未確認メンバーの名前を含める</span>
-              </label>
-
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={handleCopyReminder}
-                  className="h-9 px-3 rounded-xl border border-border bg-muted/60 hover:bg-muted text-[11px] font-black text-foreground flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  <Copy className="w-3.5 h-3.5" />
-                  <span>文面コピー</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleLineShareReminder}
-                  className="flex-1 h-9 px-3 rounded-xl bg-[#06C755] hover:bg-[#05b34c] text-white text-[11px] font-black flex items-center justify-center gap-1.5 shadow-xs cursor-pointer"
-                >
-                  <Send className="w-3.5 h-3.5" />
-                  <span>LINEで確認リマインド共有</span>
-                </button>
-              </div>
-            </div>
+            <button
+              type="button"
+              onClick={() => setIsReminderShareOpen(true)}
+              className="w-full h-10 px-3 rounded-xl bg-[#06C755] hover:bg-[#05b34c] text-white text-xs font-black flex items-center justify-center gap-1.5 shadow-xs active:scale-[0.99] transition-all cursor-pointer"
+            >
+              <Send className="w-3.5 h-3.5" />
+              <span>確認リマインド文を作成・共有（確認・コピー・LINE）</span>
+            </button>
           )}
 
           <button
@@ -1332,6 +1300,31 @@ export function NoticeReadStatusModal(props: {
             閉じる
           </button>
         </div>
+
+        {isReminderShareOpen && (
+          <LineTextShareModal
+            isOpen={isReminderShareOpen}
+            onClose={() => setIsReminderShareOpen(false)}
+            title="未確認メンバーへのリマインド共有"
+            subtitle={`${notice.title}（未確認 ${notice.unconfirmedCount}名）`}
+            accent="amber"
+            contextKey={`notice-remind:${notice.id}`}
+            initialText={buildReminderText()}
+            toggleOptions={[
+              {
+                id: "include-names",
+                active: includeNamesInLine,
+                activeLabel: `✓ 未確認メンバー名あり(${notice.unconfirmedCount}名)`,
+                inactiveLabel: `＋ 未確認メンバー名を記載(${notice.unconfirmedCount}名)`,
+                icon: <Users className="w-3 h-3 shrink-0" />,
+                onToggle: () => setIncludeNamesInLine((prev) => !prev),
+              },
+            ]}
+            copySuccessMessage="リマインド文をクリップボードにコピーしました！"
+            lineSuccessMessage="LINEへリマインド文を送信しました！"
+            zIndexClass="z-[10020]"
+          />
+        )}
       </div>
     </div>,
     document.body

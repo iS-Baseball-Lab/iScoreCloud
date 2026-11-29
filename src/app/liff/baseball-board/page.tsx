@@ -43,8 +43,6 @@ import { peekLiffApiCache } from "@/lib/liff/api-cache";
 import {
   buildShareableLiffPageUrl,
   getClientQueryParam,
-  shareLiffPageViaLine,
-  sharePlainTextViaLine,
 } from "@/lib/liff/liff-client";
 import { canGoBackInLiff, navigateToLiffRoot } from "@/lib/liff/navigation";
 import dynamic from "next/dynamic";
@@ -60,6 +58,13 @@ const BaseballBoardOnlineModal = dynamic(
   () =>
     import("@/components/liff/BaseballBoardOnlineModal").then(
       (m) => m.BaseballBoardOnlineModal
+    ),
+  { ssr: false }
+);
+const LineTextShareModal = dynamic(
+  () =>
+    import("@/components/liff/LineTextShareModal").then(
+      (m) => m.LineTextShareModal
     ),
   { ssr: false }
 );
@@ -213,7 +218,6 @@ export default function LiffBaseballBoardPage() {
   const [speedPreset, setSpeedPreset] = useState<PitchSpeedPreset>("normal");
   const [useTeamRoster, setUseTeamRoster] = useState<boolean>(true);
   const [autoPitchEnabled, setAutoPitchEnabled] = useState<boolean>(false);
-  const [isPageSharing, setIsPageSharing] = useState<boolean>(false);
 
   // チーム選手名鑑（読取専用キャッシュ連携）
   const [rosterPlayers, setRosterPlayers] = useState<
@@ -866,27 +870,41 @@ export default function LiffBaseballBoardPage() {
     [activeTeamId, showTemporaryBanner, syncOnlineRoomFromServer]
   );
 
+  const [boardShareModal, setBoardShareModal] = useState<{
+    key: string;
+    title: string;
+    subtitle: string;
+    initialText: string;
+    shareUrl?: string;
+    shareUrlChipLabel?: string;
+    shareUrlPrefix?: string;
+    defaultIncludeUrl?: boolean;
+  } | null>(null);
+
+  useEffect(() => {
+    setBoardShareModal(null);
+  }, [activeTeamId]);
+
   const handleShareOnlineRoomLine = useCallback(
-    async (room: OnlineRoomDetail) => {
+    async (room: OnlineRoomDetail): Promise<void> => {
       const inviteUrl = buildShareableLiffPageUrl({
         pathname: "/liff/baseball-board",
         teamId: room.teamId,
         queryParams: { room: room.id },
         inheritCurrentSearch: false,
       });
-      const outcome = await shareLiffPageViaLine({
-        title: `⚾ ${room.hostName}さんから野球盤の対戦招待！（#${room.roomCode}）`,
-        text: `${scoreTeamName}のチーム内オンライン野球盤（${room.totalInnings}回制）で今すぐ真剣勝負しよう！\nルーム番号: #${room.roomCode}`,
-        url: inviteUrl,
-        teamId: room.teamId,
-        teamName: scoreTeamName,
-        liff,
+      setBoardShareModal({
+        key: `room:${room.id}`,
+        title: "オンライン対戦招待テキストの作成・共有",
+        subtitle: `ルーム #${room.roomCode}（${room.totalInnings}回制）`,
+        initialText: `⚾ ${room.hostName}さんから野球盤の対戦招待！（#${room.roomCode}）\n\n${scoreTeamName}のチーム内オンライン野球盤（${room.totalInnings}回制）で今すぐ真剣勝負しよう！\nルーム番号: #${room.roomCode}`,
+        shareUrl: inviteUrl,
+        shareUrlChipLabel: "対戦ルームURL",
+        shareUrlPrefix: "📲 1タップで対戦ルームに参加:",
+        defaultIncludeUrl: true,
       });
-      if (outcome === "shared") {
-        toast.success("LINEで対戦招待を送りました！");
-      }
     },
-    [liff, scoreTeamName]
+    [scoreTeamName]
   );
 
   const handleCopyRoomCode = useCallback(async (roomCode: string) => {
@@ -1136,28 +1154,27 @@ export default function LiffBaseballBoardPage() {
     toast.success(next ? "効果音 ON" : "効果音 OFF（消音）");
   };
 
-  const handleSharePage = async () => {
-    if (isPageSharing) return;
-    setIsPageSharing(true);
-    try {
-      if (mode === "online" && onlineRoom && onlineRoom.status === "waiting") {
-        await handleShareOnlineRoomLine(onlineRoom);
-        return;
-      }
-      const outcome = await shareLiffPageViaLine({
-        title: "野球盤ゲーム｜iScoreCloud",
-        text: "懐かしの野球盤ミニゲームで対決しよう！（チーム内オンライン対戦・球速ギア・消える魔球対応）",
-        pathname,
-        teamId: currentTeam?.id || null,
-        teamName: currentTeam?.orgName || currentTeam?.name || null,
-        liff,
-      });
-      if (outcome === "shared") {
-        toast.success("LINEでページを共有しました！");
-      }
-    } finally {
-      setIsPageSharing(false);
+  const handleSharePage = () => {
+    if (mode === "online" && onlineRoom && onlineRoom.status === "waiting") {
+      handleShareOnlineRoomLine(onlineRoom);
+      return;
     }
+    const pageUrl = buildShareableLiffPageUrl({
+      pathname,
+      teamId: currentTeam?.id || null,
+      inheritCurrentSearch: false,
+    });
+    setBoardShareModal({
+      key: `board-page:${currentTeam?.id || "demo"}`,
+      title: "野球盤ゲーム共有テキストの作成・共有",
+      subtitle: "iScoreCloud 野球盤ミニゲーム",
+      initialText:
+        "⚾ 野球盤ゲーム｜iScoreCloud\n\n懐かしの野球盤ミニゲームで対決しよう！（チーム内オンライン対戦・球速ギア・消える魔球対応）",
+      shareUrl: pageUrl,
+      shareUrlChipLabel: "野球盤URL",
+      shareUrlPrefix: "📲 ミニアプリで野球盤を開く:",
+      defaultIncludeUrl: true,
+    });
   };
 
   // 打者ターンでの投球開始（左下「⚾ 投球」ボタン or 自動投球：CPU投手が球速・球種を自動で投げ分ける）
@@ -1528,7 +1545,8 @@ export default function LiffBaseballBoardPage() {
       isOnlineModalOpen ||
       isGuideOpen ||
       isBoxScoreOpen ||
-      isConfirmResetStatsOpen;
+      isConfirmResetStatsOpen ||
+      Boolean(boardShareModal);
 
     const canAutoPitch =
       mode !== "online" &&
@@ -1555,6 +1573,7 @@ export default function LiffBaseballBoardPage() {
   }, [
     autoPitchEnabled,
     boardPhase,
+    boardShareModal,
     handleStartPitchForBatter,
     isBoxScoreOpen,
     isConfirmResetStatsOpen,
@@ -1577,12 +1596,26 @@ export default function LiffBaseballBoardPage() {
     }
   };
 
-  const handleShareResultLine = async () => {
+  const handleShareResultLine = () => {
     const text = buildBaseballBoardShareText(matchState);
-    const outcome = await sharePlainTextViaLine({ text, liff });
-    if (outcome === "shared") {
-      toast.success("LINEで結果を共有しました！");
-    }
+    const pageUrl = buildShareableLiffPageUrl({
+      pathname,
+      teamId: currentTeam?.id || null,
+      inheritCurrentSearch: false,
+    });
+    setBoardShareModal({
+      key: `result:${matchState.awayScore}-${matchState.homeScore}:${matchState.derbyPoints}`,
+      title: "野球盤の結果テキスト確認・共有",
+      subtitle:
+        matchState.mode === "derby"
+          ? `ホームラン競争 ${matchState.derbyHomeRuns}本 / ${matchState.derbyPoints}pt`
+          : `${matchState.awayTeamName} ${matchState.awayScore} - ${matchState.homeScore} ${matchState.homeTeamName}`,
+      initialText: text,
+      shareUrl: pageUrl,
+      shareUrlChipLabel: "野球盤URL",
+      shareUrlPrefix: "📲 ミニアプリで野球盤を開く:",
+      defaultIncludeUrl: false,
+    });
   };
 
   const handleCycleCourse = () => {
@@ -2485,15 +2518,10 @@ export default function LiffBaseballBoardPage() {
                   <button
                     type="button"
                     id="btn-baseball-board-share-page"
-                    disabled={isPageSharing}
-                    onClick={() => void handleSharePage()}
-                    className="p-2.5 rounded-2xl border border-[#06C755] bg-[#06C755] hover:bg-[#05b34c] text-white flex flex-col items-center justify-center gap-1 active:scale-95 transition-all cursor-pointer disabled:opacity-60"
+                    onClick={handleSharePage}
+                    className="p-2.5 rounded-2xl border border-[#06C755] bg-[#06C755] hover:bg-[#05b34c] text-white flex flex-col items-center justify-center gap-1 active:scale-95 transition-all cursor-pointer"
                   >
-                    {isPageSharing ? (
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                    ) : (
-                      <Share2 className="w-4 h-4" />
-                    )}
+                    <Share2 className="w-4 h-4" />
                     <span className="text-[11px] font-black leading-none">
                       LINE共有
                     </span>
@@ -3173,6 +3201,26 @@ export default function LiffBaseballBoardPage() {
           </div>,
           document.body
         )}
+
+      {boardShareModal && (
+        <LineTextShareModal
+          isOpen={Boolean(boardShareModal)}
+          onClose={() => setBoardShareModal(null)}
+          title={boardShareModal.title}
+          subtitle={boardShareModal.subtitle}
+          accent="teal"
+          contextKey={boardShareModal.key}
+          initialText={boardShareModal.initialText}
+          shareUrl={boardShareModal.shareUrl}
+          shareUrlChipLabel={boardShareModal.shareUrlChipLabel}
+          shareUrlPrefix={boardShareModal.shareUrlPrefix}
+          defaultIncludeUrl={boardShareModal.defaultIncludeUrl}
+          liff={liff}
+          copySuccessMessage="テキストをクリップボードにコピーしました！"
+          lineSuccessMessage="LINEへテキストを送信しました！"
+          zIndexClass="z-[10020]"
+        />
+      )}
     </div>
   );
 }

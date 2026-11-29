@@ -52,12 +52,19 @@ import {
   peekLiffApiCache,
 } from "@/lib/liff/api-cache";
 import { openExternalUrlInDefaultBrowser } from "@/lib/liff/external-link";
-import { sharePlainTextViaLine } from "@/lib/liff/liff-client";
 import { LIFF_WEBVIEW_RESUMED_EVENT } from "@/lib/liff/runtime-recovery";
 import {
   buildLineMiniAppTargets,
   getCachedLineMiniAppConfig,
 } from "@/lib/line-miniapp";
+
+const LineTextShareModal = dynamic(
+  () =>
+    import("@/components/liff/LineTextShareModal").then(
+      (m) => m.LineTextShareModal
+    ),
+  { ssr: false }
+);
 import {
   NOTICE_CATEGORY_SELECT_OPTIONS,
   buildDemoNoticesBundle,
@@ -838,34 +845,25 @@ function LiffNoticesContent() {
     await loadNotices(true);
   };
 
-  const handleShareSingleNotice = async (notice: NoticeDetailItem) => {
-    const targets = buildLineMiniAppTargets({
-      config: getCachedLineMiniAppConfig(),
-      subPath: "/notices",
-    });
-    const text = buildNoticeLineShareText(notice, {
-      teamName: scoreTeamName,
-      appUrl: targets.qrTargetUrl,
-    });
-    await sharePlainTextViaLine({ text, liff });
-  };
+  const [sharingNotice, setSharingNotice] = useState<NoticeDetailItem | null>(
+    null
+  );
 
-  const handleCopySingleNotice = async (notice: NoticeDetailItem) => {
+  useEffect(() => {
+    setSharingNotice(null);
+  }, [effectiveTeamId]);
+
+  const sharingNoticeText = useMemo(() => {
+    if (!sharingNotice) return "";
     const targets = buildLineMiniAppTargets({
       config: getCachedLineMiniAppConfig(),
       subPath: "/notices",
     });
-    const text = buildNoticeLineShareText(notice, {
+    return buildNoticeLineShareText(sharingNotice, {
       teamName: scoreTeamName,
       appUrl: targets.qrTargetUrl,
     });
-    try {
-      await navigator.clipboard.writeText(text);
-      toast.success("お知らせ文面をコピーしました");
-    } catch {
-      toast.error("コピーに失敗しました");
-    }
-  };
+  }, [sharingNotice, scoreTeamName]);
 
   return (
     <div className="flex flex-col flex-1">
@@ -1289,23 +1287,15 @@ function LiffNoticesContent() {
                       </div>
                     )}
 
-                    {/* 下部アクション（コピー ＆ 公式LINE共有） */}
+                    {/* 下部アクション（確認・編集・コピー・LINE共有モーダル起動） */}
                     <div className="pt-1 flex items-center justify-end gap-2">
                       <button
                         type="button"
-                        onClick={() => void handleCopySingleNotice(notice)}
-                        className="h-8 px-3 rounded-lg border border-border bg-muted/50 hover:bg-muted text-[11px] font-black text-foreground inline-flex items-center gap-1 cursor-pointer"
-                      >
-                        <Copy className="w-3.5 h-3.5" />
-                        <span>コピー</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleShareSingleNotice(notice)}
-                        className="h-8 px-3 rounded-lg bg-[#06C755] hover:bg-[#05b34c] text-white text-[11px] font-black inline-flex items-center gap-1 shadow-2xs cursor-pointer"
+                        onClick={() => setSharingNotice(notice)}
+                        className="h-8 px-3.5 rounded-lg bg-[#06C755] hover:bg-[#05b34c] text-white text-[11px] font-black inline-flex items-center gap-1.5 shadow-2xs active:scale-95 transition-all cursor-pointer"
                       >
                         <Send className="w-3.5 h-3.5" />
-                        <span>LINE共有</span>
+                        <span>LINE共有・コピー</span>
                       </button>
                     </div>
                   </div>
@@ -1346,6 +1336,22 @@ function LiffNoticesContent() {
           busyMemberKey={busyProxyKey}
           onClose={() => setStatusModalNoticeId(null)}
           onToggleMemberAck={handleProxyToggleAck}
+        />
+      )}
+
+      {/* お知らせ文面の確認・自由編集・コピー・LINE共有モーダル */}
+      {sharingNotice && (
+        <LineTextShareModal
+          isOpen={Boolean(sharingNotice)}
+          onClose={() => setSharingNotice(null)}
+          title="お知らせ連絡文の作成・共有"
+          subtitle={sharingNotice.title}
+          accent="amber"
+          contextKey={`notice:${sharingNotice.id}`}
+          initialText={sharingNoticeText}
+          liff={liff}
+          copySuccessMessage="お知らせ文面をクリップボードにコピーしました！"
+          lineSuccessMessage="LINEへお知らせ文面を送信しました！"
         />
       )}
 

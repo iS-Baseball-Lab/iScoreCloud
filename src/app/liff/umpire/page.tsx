@@ -58,9 +58,17 @@ import {
   invalidateLiffApiCache,
   peekLiffApiCache,
 } from "@/lib/liff/api-cache";
-import { sharePlainTextViaLine } from "@/lib/liff/liff-client";
+import { buildShareableLiffPageUrl } from "@/lib/liff/liff-client";
 import { LIFF_WEBVIEW_RESUMED_EVENT } from "@/lib/liff/runtime-recovery";
 import { cn } from "@/lib/utils";
+
+const LineTextShareModal = dynamic(
+  () =>
+    import("@/components/liff/LineTextShareModal").then(
+      (m) => m.LineTextShareModal
+    ),
+  { ssr: false }
+);
 import {
   DEFAULT_ENABLED_UMPIRE_SKILL_CATEGORIES,
   MATCH_ARRANGEMENT_MODE_OPTIONS,
@@ -1053,16 +1061,34 @@ function UmpireHubContent() {
     }
   };
 
-  const handleCopyText = (text: string, label: string) => {
-    navigator.clipboard.writeText(text);
-    toast.success(`${label}をクリップボードにコピーしました`);
-  };
+  const [umpireShareModal, setUmpireShareModal] = useState<{
+    key: string;
+    title: string;
+    subtitle: string;
+    text: string;
+  } | null>(null);
 
-  const handleShareLineText = async (text: string) => {
-    const outcome = await sharePlainTextViaLine({ text, liff });
-    if (outcome === "shared") {
-      toast.success("LINEで送信しました！");
-    }
+  useEffect(() => {
+    setUmpireShareModal(null);
+  }, [activeTeamId]);
+
+  const umpirePageUrl = useMemo(() => {
+    if (!umpireShareModal) return "";
+    return buildShareableLiffPageUrl({
+      pathname: "/liff/umpire",
+      teamId: activeTeamId || null,
+      queryParams: { tab: "dispatch" },
+      inheritCurrentSearch: false,
+    });
+  }, [umpireShareModal, activeTeamId]);
+
+  const openUmpireShareModal = (params: {
+    key: string;
+    title: string;
+    subtitle: string;
+    text: string;
+  }) => {
+    setUmpireShareModal(params);
   };
 
   const handleDownloadCsv = () => {
@@ -1412,22 +1438,17 @@ function UmpireHubContent() {
                                   <button
                                     type="button"
                                     onClick={() =>
-                                      handleCopyText(shareText, "審判割当連絡文")
+                                      openUmpireShareModal({
+                                        key: `crew:${mp.matchId}`,
+                                        title: "審判割当連絡文の作成・共有",
+                                        subtitle: `${mp.date} vs ${mp.opponent}`,
+                                        text: shareText,
+                                      })
                                     }
-                                    className="px-2.5 py-1 rounded-lg bg-card hover:bg-muted border border-border text-[10.5px] font-bold text-foreground inline-flex items-center gap-1 cursor-pointer"
-                                  >
-                                    <Copy className="w-3 h-3" />
-                                    <span>コピー</span>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      void handleShareLineText(shareText)
-                                    }
-                                    className="px-2.5 py-1 rounded-lg bg-[#06C755] hover:bg-[#05b34c] text-white text-[10.5px] font-black inline-flex items-center gap-1 cursor-pointer"
+                                    className="px-3 py-1 rounded-lg bg-[#06C755] hover:bg-[#05b34c] text-white text-[10.5px] font-black inline-flex items-center gap-1 active:scale-95 transition-all cursor-pointer"
                                   >
                                     <Share2 className="w-3 h-3" />
-                                    <span>LINE共有</span>
+                                    <span>LINE共有・コピー</span>
                                   </button>
                                 </div>
                               </div>
@@ -1632,22 +1653,17 @@ function UmpireHubContent() {
                                   <button
                                     type="button"
                                     onClick={() =>
-                                      handleCopyText(shareText, "派遣案内文")
+                                      openUmpireShareModal({
+                                        key: `disp:${disp.id}`,
+                                        title: "審判派遣・講習案内文の作成・共有",
+                                        subtitle: `${disp.dispatchDate} ・ ${disp.title}`,
+                                        text: shareText,
+                                      })
                                     }
-                                    className="px-2.5 py-1 rounded-lg bg-card hover:bg-muted border border-border text-[10.5px] font-bold text-foreground inline-flex items-center gap-1 cursor-pointer"
-                                  >
-                                    <Copy className="w-3 h-3" />
-                                    <span>コピー</span>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      void handleShareLineText(shareText)
-                                    }
-                                    className="px-2.5 py-1 rounded-lg bg-[#06C755] hover:bg-[#05b34c] text-white text-[10.5px] font-black inline-flex items-center gap-1 cursor-pointer"
+                                    className="px-3 py-1 rounded-lg bg-[#06C755] hover:bg-[#05b34c] text-white text-[10.5px] font-black inline-flex items-center gap-1 active:scale-95 transition-all cursor-pointer"
                                   >
                                     <Share2 className="w-3 h-3" />
-                                    <span>LINE共有</span>
+                                    <span>LINE共有・コピー</span>
                                   </button>
                                 </div>
                               </div>
@@ -1828,52 +1844,35 @@ function UmpireHubContent() {
                           </div>
 
                           {/* 共有＆CSV出力バー */}
-                          <div className="grid grid-cols-3 gap-2 pt-1">
+                          <div className="grid grid-cols-2 gap-2 pt-1">
                             <button
                               type="button"
-                              onClick={() =>
-                                handleCopyText(
-                                  buildUmpireTrackRecordShareText({
+                              onClick={() => {
+                                const yearLabel =
+                                  selectedYear === "all"
+                                    ? "全期間"
+                                    : `${selectedYear}年`;
+                                openUmpireShareModal({
+                                  key: `track:${selectedYear}`,
+                                  title: "審判実績集計の作成・共有",
+                                  subtitle: `${teamDisplayName}（${yearLabel}）`,
+                                  text: buildUmpireTrackRecordShareText({
                                     teamName: teamDisplayName,
-                                    yearLabel:
-                                      selectedYear === "all"
-                                        ? "全期間"
-                                        : `${selectedYear}年`,
+                                    yearLabel,
                                     records: computedTrackRecords,
                                   }),
-                                  "審判実績集計"
-                                )
-                              }
-                              className="py-2 px-2 rounded-xl bg-card hover:bg-muted border border-border text-[11px] font-black text-foreground flex items-center justify-center gap-1 cursor-pointer"
-                            >
-                              <Copy className="w-3.5 h-3.5" />
-                              <span>集計コピー</span>
-                            </button>
-
-                            <button
-                              type="button"
-                              onClick={() =>
-                                void handleShareLineText(
-                                  buildUmpireTrackRecordShareText({
-                                    teamName: teamDisplayName,
-                                    yearLabel:
-                                      selectedYear === "all"
-                                        ? "全期間"
-                                        : `${selectedYear}年`,
-                                    records: computedTrackRecords,
-                                  })
-                                )
-                              }
-                              className="py-2 px-2 rounded-xl bg-[#06C755] hover:bg-[#05b34c] text-white text-[11px] font-black flex items-center justify-center gap-1 cursor-pointer"
+                                });
+                              }}
+                              className="py-2.5 px-3 rounded-xl bg-[#06C755] hover:bg-[#05b34c] text-white text-xs font-black flex items-center justify-center gap-1.5 active:scale-95 transition-all cursor-pointer"
                             >
                               <Share2 className="w-3.5 h-3.5" />
-                              <span>LINE共有</span>
+                              <span>LINE共有・コピー</span>
                             </button>
 
                             <button
                               type="button"
                               onClick={handleDownloadCsv}
-                              className="py-2 px-2 rounded-xl bg-card hover:bg-muted border border-border text-[11px] font-black text-foreground flex items-center justify-center gap-1 cursor-pointer"
+                              className="py-2.5 px-3 rounded-xl bg-card hover:bg-muted border border-border text-xs font-black text-foreground flex items-center justify-center gap-1.5 active:scale-95 transition-all cursor-pointer"
                             >
                               <Download className="w-3.5 h-3.5 text-primary" />
                               <span>CSV出力</span>
@@ -2571,6 +2570,25 @@ function UmpireHubContent() {
           isSaving={isSavingModal}
           onSave={handleSaveDispatch}
           onDelete={handleDeleteDispatch}
+        />
+      )}
+
+      {umpireShareModal && (
+        <LineTextShareModal
+          isOpen={Boolean(umpireShareModal)}
+          onClose={() => setUmpireShareModal(null)}
+          title={umpireShareModal.title}
+          subtitle={umpireShareModal.subtitle}
+          accent="teal"
+          contextKey={`umpire:${umpireShareModal.key}`}
+          initialText={umpireShareModal.text}
+          shareUrl={umpirePageUrl}
+          shareUrlChipLabel="審判ページURL"
+          shareUrlPrefix="📲 審判サポート・割当を確認:"
+          defaultIncludeUrl={false}
+          liff={liff}
+          copySuccessMessage="審判連絡文をクリップボードにコピーしました！"
+          lineSuccessMessage="LINEへ審判連絡文を送信しました！"
         />
       )}
     </div>

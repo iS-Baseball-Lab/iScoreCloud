@@ -3,6 +3,7 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
+import dynamic from "next/dynamic";
 import { toast } from "sonner";
 import {
   AlertTriangle,
@@ -10,13 +11,13 @@ import {
   Check,
   CheckCircle2,
   ChevronDown,
-  Copy,
   FolderOpen,
   Loader2,
   Lock,
   Plus,
   RotateCcw,
   Save,
+  Share2,
   Shield,
   Swords,
   Trash2,
@@ -32,6 +33,16 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { EmptyState } from "@/components/layout/EmptyState";
 import { LiffSelect } from "@/components/liff/LiffSelect";
+import { useLiff } from "@/components/liff/LiffProvider";
+import { buildShareableLiffPageUrl } from "@/lib/liff/liff-client";
+
+const LineTextShareModal = dynamic(
+  () =>
+    import("@/components/liff/LineTextShareModal").then(
+      (m) => m.LineTextShareModal
+    ),
+  { ssr: false }
+);
 import {
   LINEUP_POSITIONS,
   formatLineupShareText,
@@ -148,7 +159,8 @@ export function UnifiedLineupBenchEditor({
   const [modalStep, setModalStep] = useState<"player" | "position">("player");
   const [guestManualName, setGuestManualName] = useState("");
   const [guestManualUniform, setGuestManualUniform] = useState("");
-  const [isCopied, setIsCopied] = useState(false);
+  const { liff } = useLiff();
+  const [isLineShareModalOpen, setIsLineShareModalOpen] = useState(false);
 
   useEffect(() => {
     setMounted(true);
@@ -159,6 +171,7 @@ export function UnifiedLineupBenchEditor({
     setActiveSelectionIndex(null);
     setTempSelectedPlayer(null);
     setIsTemplateModalOpen(false);
+    setIsLineShareModalOpen(false);
     setSelectedTemplateId("");
     setGuestManualName("");
     setGuestManualUniform("");
@@ -655,18 +668,14 @@ export function UnifiedLineupBenchEditor({
     teamPlayers,
   ]);
 
-  const handleCopyLineupText = async () => {
-    try {
-      await navigator.clipboard.writeText(shareSummaryText);
-      setIsCopied(true);
-      toast.success(
-        "出場メンバー表をコピーしました！LINEに貼り付けて共有できます"
-      );
-      setTimeout(() => setIsCopied(false), 2000);
-    } catch {
-      toast.error("コピーに失敗しました");
-    }
-  };
+  const lineupShareUrl = useMemo(() => {
+    if (!isLineShareModalOpen) return "";
+    return buildShareableLiffPageUrl({
+      pathname: "/liff/matches/lineup",
+      teamId: teamId || null,
+      inheritCurrentSearch: true,
+    });
+  }, [isLineShareModalOpen, teamId]);
 
   return (
     <div className="space-y-3.5">
@@ -1742,26 +1751,37 @@ export function UnifiedLineupBenchEditor({
           )}
 
           {showCopyShareButton && (
-            <Button
+            <button
               type="button"
-              variant="outline"
-              onClick={() => void handleCopyLineupText()}
-              className="w-full h-11 rounded-2xl border-border hover:border-[#06C755]/40 bg-card font-black text-xs text-foreground hover:bg-muted gap-1.5 shadow-xs"
+              onClick={() => setIsLineShareModalOpen(true)}
+              className="w-full h-11 px-4 rounded-2xl bg-[#06C755] hover:bg-[#05b34c] text-white font-black text-xs flex items-center justify-center gap-1.5 shadow-xs active:scale-[0.99] transition-all cursor-pointer"
             >
-              {isCopied ? (
-                <>
-                  <Check className="w-4 h-4 text-[#06C755]" />
-                  <span>メンバー表をコピーしました！</span>
-                </>
-              ) : (
-                <>
-                  <Copy className="w-4 h-4 text-[#06C755]" />
-                  <span>LINE連絡用メンバー表テキストをコピー</span>
-                </>
-              )}
-            </Button>
+              <Share2 className="w-4 h-4 shrink-0" />
+              <span>出場メンバー表を作成・共有（確認・コピー・LINE）</span>
+            </button>
           )}
         </div>
+      )}
+
+      {isLineShareModalOpen && (
+        <LineTextShareModal
+          isOpen={isLineShareModalOpen}
+          onClose={() => setIsLineShareModalOpen(false)}
+          title="出場メンバー表の作成・共有"
+          subtitle={`vs ${opponentDisplayName || "対戦相手"}${
+            dateLabel ? ` ・ ${dateLabel}` : ""
+          }`}
+          accent="teal"
+          contextKey={`lineup:${activeContextKey || "default"}`}
+          initialText={shareSummaryText}
+          shareUrl={lineupShareUrl}
+          shareUrlChipLabel="メンバー編成URL"
+          shareUrlPrefix="📲 出場メンバー表を開く:"
+          defaultIncludeUrl={false}
+          liff={liff}
+          copySuccessMessage="出場メンバー表をクリップボードにコピーしました！"
+          lineSuccessMessage="LINEへ出場メンバー表を送信しました！"
+        />
       )}
 
       {/* 📁 テンプレート保存モーダル (Portal z-[9999]) */}

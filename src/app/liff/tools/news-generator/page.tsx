@@ -50,7 +50,9 @@ import {
   type LiffSelectBadgeTone,
   type LiffSelectOption,
 } from "@/components/liff/LiffSelect";
+import dynamic from "next/dynamic";
 import { invalidateLiffApiCache } from "@/lib/liff/api-cache";
+import { sharePlainTextViaLine } from "@/lib/liff/liff-client";
 import { canGoBackInLiff, navigateToLiffRoot } from "@/lib/liff/navigation";
 import {
   useLiff,
@@ -59,6 +61,14 @@ import {
   useScoreTeamDisplayName,
 } from "@/components/liff/LiffProvider";
 import { UnifiedLineupBenchEditor } from "@/components/liff/UnifiedLineupBenchEditor";
+
+const LineTextShareModal = dynamic(
+  () =>
+    import("@/components/liff/LineTextShareModal").then(
+      (m) => m.LineTextShareModal
+    ),
+  { ssr: false }
+);
 import { isGenericMatchTournamentName } from "@/lib/liff/scorebook-symbol-rules";
 import {
   DEMO_LINEUP_PLAYERS,
@@ -590,7 +600,7 @@ function LiffNewsGeneratorContent() {
   const queryMatchId =
     searchParams.get("matchId") || searchParams.get("id") || "";
 
-  const { currentTeam, isDemo, profile } = useLiff();
+  const { currentTeam, isDemo, profile, liff } = useLiff();
   const { canMutate, canEditScore, isDemoMode } = useLiffPermissions();
   const { scoreTeamName } = useScoreTeamDisplayName("自チーム");
   const practiceMatchLabel = usePracticeMatchLabel();
@@ -3216,6 +3226,58 @@ function LiffNewsGeneratorContent() {
     );
   }, [handleUpdateDoc, outputMode]);
 
+  const [liveShareModalState, setLiveShareModalState] = useState<{
+    isOpen: boolean;
+    presetMode: LiveReportOutputMode;
+  }>({
+    isOpen: false,
+    presetMode: "full",
+  });
+
+  useEffect(() => {
+    setLiveShareModalState((prev) =>
+      prev.isOpen ? { ...prev, isOpen: false } : prev
+    );
+  }, [resolvedTeamId, reportMode, selectedFreeId, selectedMatchKey]);
+
+  const liveShareModalPresets = useMemo(() => {
+    if (!liveShareModalState.isOpen) return [];
+    const currentDoc = doc;
+    return [
+      {
+        id: "full",
+        label: "全文積み上げ",
+        text: resolveDisplayedLiveReportText(currentDoc, "full"),
+      },
+      {
+        id: "latest_inning",
+        label: "直近イニング",
+        text: resolveDisplayedLiveReportText(currentDoc, "latest_inning"),
+      },
+      {
+        id: "lineup",
+        label: "スタメン発表",
+        text: resolveDisplayedLiveReportText(currentDoc, "lineup"),
+      },
+      {
+        id: "game_set",
+        label: "試合終了全文",
+        text: resolveDisplayedLiveReportText(currentDoc, "game_set"),
+      },
+    ];
+  }, [liveShareModalState.isOpen, doc]);
+
+  const handleOpenLiveShareModal = useCallback(
+    (preferredMode?: LiveReportOutputMode) => {
+      flushPendingSaveNow(true);
+      setLiveShareModalState({
+        isOpen: true,
+        presetMode: preferredMode || outputMode,
+      });
+    },
+    [flushPendingSaveNow, outputMode]
+  );
+
   const handleCopyText = async () => {
     flushPendingSaveNow(true);
     try {
@@ -3229,12 +3291,21 @@ function LiffNewsGeneratorContent() {
   };
 
   const handleShareLine = () => {
-    if (!displayedText.trim()) return;
+    handleOpenLiveShareModal(outputMode);
+  };
+
+  const handleDirectSendPreviewTabLine = async () => {
+    if (isReadOnlyViewer) {
+      handleOpenLiveShareModal(outputMode);
+      return;
+    }
+    const clean = displayedText.trim();
+    if (!clean) return;
     flushPendingSaveNow(true);
-    const shareUrl = `https://line.me/R/share?text=${encodeURIComponent(
-      displayedText
-    )}`;
-    window.open(shareUrl, "_blank", "noopener,noreferrer");
+    const outcome = await sharePlainTextViaLine({ text: clean, liff });
+    if (outcome === "shared") {
+      toast.success("LINEへ速報テキストを送信しました！");
+    }
   };
 
   const canImportSavedScore = Boolean(
@@ -4458,21 +4529,7 @@ function LiffNewsGeneratorContent() {
 
               <button
                 type="button"
-                onClick={() => {
-                  flushPendingSaveNow(true);
-                  const lineupAnnouncement = resolveDisplayedLiveReportText(
-                    docRef.current,
-                    "lineup"
-                  );
-                  if (!lineupAnnouncement.trim()) return;
-                  window.open(
-                    `https://line.me/R/share?text=${encodeURIComponent(
-                      lineupAnnouncement
-                    )}`,
-                    "_blank",
-                    "noopener,noreferrer"
-                  );
-                }}
+                onClick={() => handleOpenLiveShareModal("lineup")}
                 className="h-10 px-3.5 rounded-xl bg-[#06C755] hover:bg-[#05b34c] text-white text-xs font-black inline-flex items-center justify-center gap-1.5 shadow-xs transition-all active:scale-95 cursor-pointer shrink-0"
               >
                 <Share2 className="w-4 h-4 shrink-0" />
@@ -4613,7 +4670,7 @@ function LiffNewsGeneratorContent() {
 
               <button
                 type="button"
-                onClick={handleShareLine}
+                onClick={() => void handleDirectSendPreviewTabLine()}
                 className="flex-1 h-10 px-3 rounded-xl bg-[#06C755] hover:bg-[#05b34c] text-white text-xs font-black flex items-center justify-center gap-1.5 shadow-xs transition-all active:scale-95 cursor-pointer"
               >
                 <Share2 className="w-4 h-4 shrink-0" />
@@ -5238,6 +5295,40 @@ function LiffNewsGeneratorContent() {
           </div>,
           document.body
         )}
+
+      {/* LINE試合速報テキストの確認・自由編集・コピー・LINE転送モーダル */}
+      {liveShareModalState.isOpen && (
+        <LineTextShareModal
+          isOpen={liveShareModalState.isOpen}
+          onClose={() =>
+            setLiveShareModalState((prev) => ({ ...prev, isOpen: false }))
+          }
+          title="LINE試合速報テキストの確認・共有"
+          subtitle={
+            doc.opponentName.trim()
+              ? `${scoreTeamName} vs ${doc.opponentName.trim()}`
+              : "出力形式を選んで編集・コピー・LINE転送"
+          }
+          accent="teal"
+          contextKey={`live-share:${activeContextKey}:${liveShareModalState.presetMode}`}
+          initialText={
+            liveShareModalPresets.find(
+              (p) => p.id === liveShareModalState.presetMode
+            )?.text || displayedText
+          }
+          presets={liveShareModalPresets}
+          activePresetId={liveShareModalState.presetMode}
+          onSelectPreset={(id) =>
+            setLiveShareModalState((prev) => ({
+              ...prev,
+              presetMode: id as LiveReportOutputMode,
+            }))
+          }
+          liff={liff}
+          copySuccessMessage="試合速報テキストをクリップボードにコピーしました！"
+          lineSuccessMessage="LINEへ試合速報テキストを送信しました！"
+        />
+      )}
     </>
   );
 }
