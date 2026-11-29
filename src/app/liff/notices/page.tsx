@@ -951,6 +951,7 @@ function LiffNoticesContent() {
               title="カテゴリで絞り込み"
               accent="amber"
               size="sm"
+              className="w-full"
             />
             <div className="relative">
               <Search className="w-3.5 h-3.5 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />

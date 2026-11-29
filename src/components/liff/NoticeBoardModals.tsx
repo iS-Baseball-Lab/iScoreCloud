@@ -556,6 +556,7 @@ export function CreateOrEditNoticeModal(props: {
                 title="お知らせのカテゴリを選択"
                 accent="amber"
                 size="sm"
+                className="w-full"
               />
             </div>
 
@@ -572,6 +573,7 @@ export function CreateOrEditNoticeModal(props: {
                 title="回覧・確認対象の範囲を選択"
                 accent="amber"
                 size="sm"
+                className="w-full"
               />
             </div>
           </div>
@@ -750,16 +752,16 @@ export function CreateOrEditNoticeModal(props: {
                 aria-checked={isPinned}
                 onClick={() => setIsPinned((prev) => !prev)}
                 className={cn(
-                  "w-12 h-7 rounded-full border transition-colors relative shrink-0 cursor-pointer",
+                  "relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border-2 border-transparent transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40",
                   isPinned
-                    ? "bg-rose-600 border-rose-600"
-                    : "bg-slate-300 dark:bg-slate-700 border-border"
+                    ? "bg-rose-600"
+                    : "bg-slate-300 dark:bg-slate-600"
                 )}
               >
                 <span
                   className={cn(
-                    "w-5 h-5 rounded-full bg-white shadow-xs absolute top-0.5 transition-transform",
-                    isPinned ? "translate-x-5" : "translate-x-0.5"
+                    "pointer-events-none block h-5 w-5 rounded-full bg-white shadow-sm ring-0 transition-transform",
+                    isPinned ? "translate-x-5" : "translate-x-0"
                   )}
                 />
               </button>
@@ -777,6 +779,7 @@ export function CreateOrEditNoticeModal(props: {
                   title="ピン留めの表示期間を選択"
                   accent="amber"
                   size="sm"
+                  className="w-full"
                 />
                 {pinPreset === "custom" && (
                   <input
@@ -809,16 +812,16 @@ export function CreateOrEditNoticeModal(props: {
               aria-checked={requireAck}
               onClick={() => setRequireAck((prev) => !prev)}
               className={cn(
-                "w-12 h-7 rounded-full border transition-colors relative shrink-0 cursor-pointer",
+                "relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border-2 border-transparent transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40",
                 requireAck
-                  ? "bg-emerald-600 border-emerald-600"
-                  : "bg-slate-300 dark:bg-slate-700 border-border"
+                  ? "bg-emerald-600"
+                  : "bg-slate-300 dark:bg-slate-600"
               )}
             >
               <span
                 className={cn(
-                  "w-5 h-5 rounded-full bg-white shadow-xs absolute top-0.5 transition-transform",
-                  requireAck ? "translate-x-5" : "translate-x-0.5"
+                  "pointer-events-none block h-5 w-5 rounded-full bg-white shadow-sm ring-0 transition-transform",
+                  requireAck ? "translate-x-5" : "translate-x-0"
                 )}
               />
             </button>

@@ -460,6 +460,7 @@ export function CreateOrEditFeeEventModal(props: {
                 title="集金カテゴリを選択"
                 accent="teal"
                 size="sm"
+                className="w-full"
               />
             </div>
 
@@ -475,6 +476,7 @@ export function CreateOrEditFeeEventModal(props: {
                   title="集金イベントのステータスを選択"
                   accent="teal"
                   size="sm"
+                  className="w-full"
                 />
               </div>
             )}
@@ -961,6 +963,7 @@ export function FeeRecordAdminEditModal(props: {
               title="受領ステータスを選択"
               accent="teal"
               size="sm"
+              className="w-full"
             />
           </div>
 
@@ -976,6 +979,7 @@ export function FeeRecordAdminEditModal(props: {
                 title="支払方法を選択"
                 accent="teal"
                 size="sm"
+                className="w-full"
               />
             </div>
           )}

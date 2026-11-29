@@ -1047,6 +1047,7 @@ function LiffFeesContent() {
               title="集金カテゴリで絞り込み"
               accent="teal"
               size="sm"
+              className="w-full sm:w-auto"
             />
           </div>
         </section>
