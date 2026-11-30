@@ -1,5 +1,8 @@
 # LINE公式アカウント アセット＆設定ガイド
 
+- 公式アカウントID：`@261gfepc`
+- 友だち追加URL：`https://line.me/R/ti/p/@261gfepc`（アプリ内 `src/lib/line-official-account.ts` にて全導線へ連携済み）
+
 ## 1. リッチメニュー画像（小・1メニュー）
 
 - ファイル：`docs/assets/line-richmenu-compact-stadium.jpg`

@@ -78,6 +78,7 @@ import {
   X,
 } from "lucide-react";
 import { DemoBanner } from "@/components/liff/DemoBanner";
+import { LineOfficialAccountCard } from "@/components/liff/LineOfficialAccountCard";
 
 const JoinTeamModal = dynamic(
   () => import("@/components/liff/JoinTeamModal").then((m) => m.JoinTeamModal),
@@ -828,6 +829,9 @@ export default function LiffHubPage() {
               )}
             </div>
           </div>
+
+          {/* 🟢 公式LINE友だち追加＆ピン留め案内（未追加かつ未非表示時のみスリム表示） */}
+          <LineOfficialAccountCard variant="home-banner" />
 
           {/* 📌 ピン留め重要連絡・回覧板（登録がある場合のみホーム最上部に A-3 ソリッド表示） */}
           {topPinnedNotices.length > 0 && (

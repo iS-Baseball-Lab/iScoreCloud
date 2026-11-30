@@ -28,6 +28,7 @@ import { LiffHeader } from "@/components/liff/LiffHeader";
 import { LiffPageHeader } from "@/components/liff/LiffPageHeader";
 import { LiffSelect } from "@/components/liff/LiffSelect";
 import { LiffDataLoadErrorCard } from "@/components/liff/LiffDataLoadErrorCard";
+import { LineOfficialAccountCard } from "@/components/liff/LineOfficialAccountCard";
 import dynamic from "next/dynamic";
 import { useLiff } from "@/components/liff/LiffProvider";
 import {
@@ -1865,6 +1866,9 @@ export default function LiffProfilePage() {
                 </button>
               </div>
             </section>
+
+            {/* ━━━ セクション 5: 🟢 iScoreCloud 公式LINE ━━━ */}
+            <LineOfficialAccountCard variant="profile-section" />
           </>
         )}
 

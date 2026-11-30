@@ -24,6 +24,7 @@ import {
   extractJoinCodeFromSearch,
   useLiff,
 } from "./LiffProvider";
+import { LineOfficialAccountCard } from "./LineOfficialAccountCard";
 
 export interface JoinTeamSuccessResult {
   status: "pending" | "active";
@@ -416,6 +417,8 @@ export function JoinTeamModal({
                   </p>
                 </div>
               )}
+              <LineOfficialAccountCard variant="join-complete" />
+
               <button
                 type="button"
                 onClick={onClose}

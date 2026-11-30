@@ -6,6 +6,7 @@ import { createPortal } from "react-dom";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useLiff } from "./LiffProvider";
+import { LineOfficialAccountCard } from "./LineOfficialAccountCard";
 import { handleLiffRootLinkClick } from "@/lib/liff/navigation";
 import { warmupLiffEndpointForHref } from "@/lib/liff/api-cache";
 import {
@@ -1368,8 +1369,14 @@ export function LiffBottomNav() {
                   </div>
                 </div>
 
+                {/* 🟢 公式LINE友だち追加・起動バー */}
+                <LineOfficialAccountCard
+                  variant="menu-bar"
+                  onActionClick={handleMenuItemLinkClick}
+                />
+
                 {/* 📜 法務・規約リンク */}
-                <div className="liff-menu-footer mt-4 mx-5 pt-3 border-t border-border flex items-center justify-center gap-3 shrink-0">
+                <div className="liff-menu-footer mt-3 mx-5 pt-3 border-t border-border flex items-center justify-center gap-3 shrink-0">
                   <Link
                     href="/liff/terms"
                     draggable={false}
