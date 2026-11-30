@@ -347,7 +347,11 @@ function buildRoomSummaryForCaller(
     inning: parsedMatch.inning,
     isTop: parsedMatch.isTop,
     isMine,
-    canJoin: row.status === "waiting" && !row.guestUserId && myRole !== "host",
+    canJoin:
+      access.canMutateTeamData(row.teamId) &&
+      row.status === "waiting" &&
+      !row.guestUserId &&
+      myRole !== "host",
     updatedAt: row.updatedAt,
   };
 }
@@ -473,7 +477,12 @@ liffBaseballBoardRouter.post("/rooms", async (c) => {
         401
       );
     }
-    if (!teamId || teamId === "demo-team" || !access.canAccessTeam(teamId)) {
+    if (
+      !teamId ||
+      teamId === "demo-team" ||
+      !access.canAccessTeam(teamId) ||
+      !access.canMutateTeamData(teamId)
+    ) {
       return c.json(
         {
           success: false,
@@ -634,15 +643,16 @@ liffBaseballBoardRouter.post("/rooms/join", async (c) => {
       );
     }
 
-    // 厳格チーム境界検証：必ずそのルームの所属チームの承認済みメンバーであること
+    // 厳格チーム境界検証：必ずそのルームの所属チームの承認済みメンバー（閲覧専用以外）であること
     if (
       targetRoom.teamId === "demo-team" ||
-      !access.canAccessTeam(targetRoom.teamId)
+      !access.canAccessTeam(targetRoom.teamId) ||
+      !access.canMutateTeamData(targetRoom.teamId)
     ) {
       return c.json(
         {
           success: false,
-          error: "同じチームの承認済みメンバーのみ参加できます",
+          error: "閲覧専用メンバーはオンライン対戦に参加できません",
           isForbidden: true,
         },
         403
@@ -897,7 +907,7 @@ liffBaseballBoardRouter.post("/rooms/:roomId/pitch", async (c) => {
         404
       );
     }
-    if (!access.canAccessTeam(row.teamId)) {
+    if (!access.canAccessTeam(row.teamId) || !access.canMutateTeamData(row.teamId)) {
       return c.json(
         {
           success: false,
@@ -1078,7 +1088,7 @@ liffBaseballBoardRouter.post("/rooms/:roomId/resolve", async (c) => {
         404
       );
     }
-    if (!access.canAccessTeam(row.teamId)) {
+    if (!access.canAccessTeam(row.teamId) || !access.canMutateTeamData(row.teamId)) {
       return c.json(
         {
           success: false,
@@ -1238,7 +1248,7 @@ liffBaseballBoardRouter.post("/rooms/:roomId/rematch", async (c) => {
         404
       );
     }
-    if (!access.canAccessTeam(row.teamId)) {
+    if (!access.canAccessTeam(row.teamId) || !access.canMutateTeamData(row.teamId)) {
       return c.json(
         {
           success: false,
@@ -1374,7 +1384,7 @@ liffBaseballBoardRouter.post("/rooms/:roomId/leave", async (c) => {
     if (!row) {
       return c.json({ success: true });
     }
-    if (!access.canAccessTeam(row.teamId)) {
+    if (!access.canAccessTeam(row.teamId) || !access.canMutateTeamData(row.teamId)) {
       return c.json(
         {
           success: false,

@@ -54,6 +54,7 @@ import {
   resolveCallerTeamAccess,
   verifyScopedRecordOwnership,
 } from "@/lib/team-access";
+import { canCallerMutateTenantEntity } from "@/lib/tenant-scope";
 import { validateSafeHttpUrl } from "@/lib/utils";
 import type { WorkerEnv } from "@/types/api";
 
@@ -2045,7 +2046,7 @@ liffRelatedTeamsRouter.post("/", async (c) => {
   }
 
   const access = await resolveCallerTeamAccess(c);
-  if (!access.canMutateTeamData(teamId)) {
+  if (!access.canManagePlayersForTeam(teamId) && !access.canManageTeamId(teamId)) {
     return c.json({ success: false, error: "変更権限がありません" }, 403);
   }
 
@@ -2150,7 +2151,7 @@ liffRelatedTeamsRouter.post("/bulk", async (c) => {
   }
 
   const access = await resolveCallerTeamAccess(c);
-  if (!access.canMutateTeamData(teamId)) {
+  if (!access.canManagePlayersForTeam(teamId) && !access.canManageTeamId(teamId)) {
     return c.json({ success: false, error: "変更権限がありません" }, 403);
   }
 
@@ -2446,7 +2447,7 @@ liffRelatedTeamsRouter.post("/bulk-delete", async (c) => {
   }
 
   const access = await resolveCallerTeamAccess(c);
-  if (!access.canMutateTeamData(teamId)) {
+  if (!access.canManagePlayersForTeam(teamId) && !access.canManageTeamId(teamId)) {
     return c.json({ success: false, error: "削除権限がありません" }, 403);
   }
 
@@ -2510,24 +2511,27 @@ liffRelatedTeamsRouter.put("/:id", async (c) => {
   const access = await resolveCallerTeamAccess(c);
   const db = drizzle(c.env.DB);
 
-  const canOwn = await verifyScopedRecordOwnership(
-    db,
-    access,
-    "related_team",
-    id,
-    teamId || undefined
-  );
-  if (!canOwn || (teamId && !access.canMutateTeamData(teamId))) {
-    return c.json({ success: false, error: "このデータへの変更権限がありません" }, 403);
-  }
-
-  const existing = await db
-    .select()
-    .from(relatedTeams)
-    .where(eq(relatedTeams.id, id))
-    .get();
+  const [canOwn, existing] = await Promise.all([
+    verifyScopedRecordOwnership(
+      db,
+      access,
+      "related_team",
+      id,
+      teamId || undefined
+    ),
+    db.select().from(relatedTeams).where(eq(relatedTeams.id, id)).get(),
+  ]);
   if (!existing) {
     return c.json({ success: false, error: "対象の関連チームが見つかりません" }, 404);
+  }
+  if (
+    !canOwn ||
+    !canCallerMutateTenantEntity(existing, access, { requirePlayerManage: true }) ||
+    (teamId &&
+      !access.canManagePlayersForTeam(teamId) &&
+      !access.canManageTeamId(teamId))
+  ) {
+    return c.json({ success: false, error: "このデータへの変更権限がありません" }, 403);
   }
 
   const updateFields: Partial<typeof relatedTeams.$inferInsert> = {
@@ -2652,14 +2656,26 @@ liffRelatedTeamsRouter.delete("/:id", async (c) => {
   const access = await resolveCallerTeamAccess(c);
   const db = drizzle(c.env.DB);
 
-  const canOwn = await verifyScopedRecordOwnership(
-    db,
-    access,
-    "related_team",
-    id,
-    teamId || undefined
-  );
-  if (!canOwn || (teamId && !access.canMutateTeamData(teamId))) {
+  const [canOwn, existing] = await Promise.all([
+    verifyScopedRecordOwnership(
+      db,
+      access,
+      "related_team",
+      id,
+      teamId || undefined
+    ),
+    db.select().from(relatedTeams).where(eq(relatedTeams.id, id)).get(),
+  ]);
+  if (!existing) {
+    return c.json({ success: false, error: "対象の関連チームが見つかりません" }, 404);
+  }
+  if (
+    !canOwn ||
+    !canCallerMutateTenantEntity(existing, access, { requirePlayerManage: true }) ||
+    (teamId &&
+      !access.canManagePlayersForTeam(teamId) &&
+      !access.canManageTeamId(teamId))
+  ) {
     return c.json({ success: false, error: "削除権限がありません" }, 403);
   }
 
@@ -2715,7 +2731,10 @@ liffRelatedTeamsRouter.post("/ai-discover", async (c) => {
   }
 
   const access = await resolveCallerTeamAccess(c);
-  if (!access.isAuthenticated || !access.canMutateTeamData(teamId)) {
+  if (
+    !access.isAuthenticated ||
+    (!access.canManagePlayersForTeam(teamId) && !access.canManageTeamId(teamId))
+  ) {
     return c.json(
       {
         success: false,
@@ -3143,7 +3162,10 @@ liffRelatedTeamsRouter.post("/ai-lookup", async (c) => {
   }
 
   const access = await resolveCallerTeamAccess(c);
-  if (!access.isAuthenticated || !access.canMutateTeamData(teamId)) {
+  if (
+    !access.isAuthenticated ||
+    (!access.canManagePlayersForTeam(teamId) && !access.canManageTeamId(teamId))
+  ) {
     return c.json(
       {
         success: false,

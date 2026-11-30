@@ -18,7 +18,10 @@ import {
   X,
 } from "lucide-react";
 import { toast } from "sonner";
-import { sharePlainTextViaLine } from "@/lib/liff/liff-client";
+import {
+  buildShareableLiffPageUrl,
+  sharePlainTextViaLine,
+} from "@/lib/liff/liff-client";
 
 export interface CarpoolShareEquipmentItem {
   eventEquipmentId: string;
@@ -64,6 +67,7 @@ export interface CarpoolSummaryShareData {
 export interface CarpoolSummaryShareModalProps {
   isOpen: boolean;
   carpool: CarpoolSummaryShareData | null;
+  teamId?: string | null;
   liff?: Liff | null;
   onClose: () => void;
 }
@@ -75,24 +79,28 @@ interface UndoEditSnapshot {
   includeUrl: boolean;
 }
 
-function buildCarpoolPageUrl(eventId?: string): string {
-  const origin =
-    typeof window !== "undefined" && window.location.origin
-      ? window.location.origin
-      : "https://iscorecloud.com";
+function buildCarpoolPageUrl(teamId?: string | null, eventId?: string): string {
+  const resolvedTeamId =
+    teamId ||
+    (typeof window !== "undefined"
+      ? localStorage.getItem("iscore_selectedTeamId")
+      : null);
   const cleanEventId = (eventId || "").trim();
-  return cleanEventId
-    ? `${origin}/liff/carpool?eventId=${encodeURIComponent(cleanEventId)}`
-    : `${origin}/liff/carpool`;
+  return buildShareableLiffPageUrl({
+    pathname: "/liff/carpool",
+    teamId: resolvedTeamId,
+    queryParams: cleanEventId ? { eventId: cleanEventId } : undefined,
+  });
 }
 
 function formatCarpoolSummaryText(params: {
   carpool: CarpoolSummaryShareData;
+  teamId?: string | null;
   includeEquipments: boolean;
   includeReturnDiff: boolean;
   includeUrl: boolean;
 }): string {
-  const { carpool, includeEquipments, includeReturnDiff, includeUrl } = params;
+  const { carpool, teamId, includeEquipments, includeReturnDiff, includeUrl } = params;
   const lines: string[] = [];
 
   lines.push(`🚗 【配車案内】${carpool.eventTitle}`);
@@ -175,7 +183,7 @@ function formatCarpoolSummaryText(params: {
   if (includeUrl) {
     lines.push("");
     lines.push("🔗 配車表・積載チェックはこちら：");
-    lines.push(buildCarpoolPageUrl(carpool.eventId));
+    lines.push(buildCarpoolPageUrl(teamId, carpool.eventId));
   }
 
   return lines.join("\n");
@@ -184,6 +192,7 @@ function formatCarpoolSummaryText(params: {
 export function CarpoolSummaryShareModal({
   isOpen,
   carpool,
+  teamId,
   liff,
   onClose,
 }: CarpoolSummaryShareModalProps) {
@@ -239,7 +248,7 @@ export function CarpoolSummaryShareModal({
       initializedKeyRef.current = null;
       return;
     }
-    const sessionKey = `${carpool.eventId || ""}:${carpool.eventTitle}:${carpool.cars.length}`;
+    const sessionKey = `${teamId || ""}:${carpool.eventId || ""}:${carpool.eventTitle}:${carpool.cars.length}`;
     if (initializedKeyRef.current === sessionKey) {
       return;
     }
@@ -252,6 +261,7 @@ export function CarpoolSummaryShareModal({
     const initUrl = true;
     const generated = formatCarpoolSummaryText({
       carpool,
+      teamId,
       includeEquipments: initEq,
       includeReturnDiff: initRet,
       includeUrl: initUrl,
@@ -265,7 +275,7 @@ export function CarpoolSummaryShareModal({
     setUndoSnapshot(null);
     setIsCopied(false);
     setIsSharingLine(false);
-  }, [isOpen, carpool]);
+  }, [isOpen, carpool, teamId]);
 
   useEffect(() => {
     return () => {
@@ -290,11 +300,12 @@ export function CarpoolSummaryShareModal({
     if (!carpool) return "";
     return formatCarpoolSummaryText({
       carpool,
+      teamId,
       includeEquipments,
       includeReturnDiff,
       includeUrl,
     });
-  }, [carpool, includeEquipments, includeReturnDiff, includeUrl]);
+  }, [carpool, teamId, includeEquipments, includeReturnDiff, includeUrl]);
 
   const applyOptionUpdate = useCallback(
     (next: {
@@ -321,13 +332,14 @@ export function CarpoolSummaryShareModal({
       setText(
         formatCarpoolSummaryText({
           carpool,
+          teamId,
           includeEquipments: next.eq,
           includeReturnDiff: next.ret,
           includeUrl: next.url,
         })
       );
     },
-    [carpool, isManuallyEdited, text, includeEquipments, includeReturnDiff, includeUrl]
+    [carpool, teamId, isManuallyEdited, text, includeEquipments, includeReturnDiff, includeUrl]
   );
 
   const handleResetToAuto = useCallback(() => {
@@ -343,6 +355,7 @@ export function CarpoolSummaryShareModal({
     const nextUrl = true;
     const regenerated = formatCarpoolSummaryText({
       carpool,
+      teamId,
       includeEquipments: nextEq,
       includeReturnDiff: nextRet,
       includeUrl: nextUrl,
@@ -356,6 +369,7 @@ export function CarpoolSummaryShareModal({
     toast("自動生成文に戻しました");
   }, [
     carpool,
+    teamId,
     text,
     includeEquipments,
     includeReturnDiff,

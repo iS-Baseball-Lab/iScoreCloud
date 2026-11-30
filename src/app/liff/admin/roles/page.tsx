@@ -25,6 +25,10 @@ function RolesRedirectContent() {
           メンバー・権限管理へ移動しています...
         </span>
       </div>
+      <div
+        className="h-8 w-full shrink-0 pointer-events-none select-none"
+        aria-hidden="true"
+      />
     </div>
   );
 }
@@ -41,6 +45,10 @@ export default function LiffAdminRolesRedirectPage() {
               メンバー・権限管理へ移動しています...
             </span>
           </div>
+          <div
+            className="h-8 w-full shrink-0 pointer-events-none select-none"
+            aria-hidden="true"
+          />
         </div>
       }
     >

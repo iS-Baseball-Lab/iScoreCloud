@@ -252,15 +252,19 @@ async function purgeExpiredOriginalsForTeam(
   await deleteR2KeysInChunks(env.BUCKET, keysToDelete);
 
   const expiredIds = expiredRows.map((r) => r.id);
-  await db
-    .update(galleryPhotos)
-    .set({
-      originalKey: null,
-      originalBytes: 0,
-      originalMimeType: null,
-      originalExpiresAt: null,
-    })
-    .where(inArray(galleryPhotos.id, expiredIds));
+  const ID_CHUNK_SIZE = 80;
+  for (let i = 0; i < expiredIds.length; i += ID_CHUNK_SIZE) {
+    const chunk = expiredIds.slice(i, i + ID_CHUNK_SIZE);
+    await db
+      .update(galleryPhotos)
+      .set({
+        originalKey: null,
+        originalBytes: 0,
+        originalMimeType: null,
+        originalExpiresAt: null,
+      })
+      .where(inArray(galleryPhotos.id, chunk));
+  }
 
   const affectedAlbumIds = Array.from(
     new Set(expiredRows.map((r) => r.albumId))
@@ -1149,7 +1153,7 @@ app.post("/albums", async (c) => {
   }
 
   const access = await resolveCallerTeamAccess(c);
-  if (!access.canAccessTeam(teamId)) {
+  if (!access.canAccessTeam(teamId) || !access.canMutateTeamData(teamId)) {
     return c.json({ success: false, error: "権限がありません" }, 403);
   }
 
@@ -1157,6 +1161,19 @@ app.post("/albums", async (c) => {
   const db = drizzle(c.env.DB);
 
   const matchId = body.matchId ? body.matchId.trim() : null;
+  if (matchId) {
+    const validMatch = await db
+      .select({ id: matches.id })
+      .from(matches)
+      .where(and(eq(matches.id, matchId), eq(matches.teamId, teamId)))
+      .get();
+    if (!validMatch) {
+      return c.json(
+        { success: false, error: "指定された試合はこのチームに属していません" },
+        400
+      );
+    }
+  }
   if (matchId && body.reuseExistingMatchAlbum !== false) {
     const existing = await db
       .select()
@@ -1262,7 +1279,7 @@ app.patch("/albums/:albumId", async (c) => {
   }
 
   const access = await resolveCallerTeamAccess(c);
-  if (!access.canAccessTeam(teamId)) {
+  if (!access.canAccessTeam(teamId) || !access.canMutateTeamData(teamId)) {
     return c.json({ success: false, error: "権限がありません" }, 403);
   }
 
@@ -1317,6 +1334,20 @@ app.patch("/albums/:albumId", async (c) => {
         : null
       : album.matchId;
 
+  if (body.matchId !== undefined && nextMatchId) {
+    const validMatch = await db
+      .select({ id: matches.id })
+      .from(matches)
+      .where(and(eq(matches.id, nextMatchId), eq(matches.teamId, teamId)))
+      .get();
+    if (!validMatch) {
+      return c.json(
+        { success: false, error: "指定された試合はこのチームに属していません" },
+        400
+      );
+    }
+  }
+
   await db
     .update(galleryAlbums)
     .set({
@@ -1345,7 +1376,7 @@ app.delete("/albums/:albumId", async (c) => {
   }
 
   const access = await resolveCallerTeamAccess(c);
-  if (!access.canAccessTeam(teamId)) {
+  if (!access.canAccessTeam(teamId) || !access.canMutateTeamData(teamId)) {
     return c.json({ success: false, error: "権限がありません" }, 403);
   }
 
@@ -1395,7 +1426,10 @@ app.delete("/albums/:albumId", async (c) => {
   }
   await deleteR2KeysInChunks(c.env.BUCKET, keysToDelete);
 
-  await db.delete(galleryAlbums).where(eq(galleryAlbums.id, albumId));
+  await db.batch([
+    db.delete(galleryPhotos).where(eq(galleryPhotos.albumId, albumId)),
+    db.delete(galleryAlbums).where(eq(galleryAlbums.id, albumId)),
+  ]);
 
   return c.json({ success: true, deletedPhotos: photos.length });
 });
@@ -1790,15 +1824,19 @@ app.post("/albums/:albumId/purge-originals", async (c) => {
 
   if (keys.length > 0) {
     await deleteR2KeysInChunks(c.env.BUCKET, keys);
-    await db
-      .update(galleryPhotos)
-      .set({
-        originalKey: null,
-        originalBytes: 0,
-        originalMimeType: null,
-        originalExpiresAt: null,
-      })
-      .where(inArray(galleryPhotos.id, ids));
+    const ID_CHUNK_SIZE = 80;
+    for (let i = 0; i < ids.length; i += ID_CHUNK_SIZE) {
+      const chunk = ids.slice(i, i + ID_CHUNK_SIZE);
+      await db
+        .update(galleryPhotos)
+        .set({
+          originalKey: null,
+          originalBytes: 0,
+          originalMimeType: null,
+          originalExpiresAt: null,
+        })
+        .where(inArray(galleryPhotos.id, chunk));
+    }
   }
 
   await recalculateAlbumCounters(db, albumId);
@@ -1825,7 +1863,14 @@ app.post("/photos/delete", async (c) => {
   const teamId = (c.req.query("teamId") || body.teamId || "").trim();
   const albumId = (body.albumId || "").trim();
   const photoIds = Array.isArray(body.photoIds)
-    ? body.photoIds.filter((id): id is string => typeof id === "string" && Boolean(id.trim()))
+    ? Array.from(
+        new Set(
+          body.photoIds
+            .filter((id): id is string => typeof id === "string")
+            .map((id) => id.trim())
+            .filter(Boolean)
+        )
+      )
     : [];
 
   if (!teamId || teamId === "demo-team" || !albumId || photoIds.length === 0) {
@@ -1833,7 +1878,7 @@ app.post("/photos/delete", async (c) => {
   }
 
   const access = await resolveCallerTeamAccess(c);
-  if (!access.canAccessTeam(teamId)) {
+  if (!access.canAccessTeam(teamId) || !access.canMutateTeamData(teamId)) {
     return c.json({ success: false, error: "権限がありません" }, 403);
   }
 
@@ -1856,23 +1901,37 @@ app.post("/photos/delete", async (c) => {
     access.canManageTeamId(teamId) ||
     Boolean(album.createdByUserId && candidateSet.has(album.createdByUserId));
 
-  const targetRows = await db
-    .select({
-      id: galleryPhotos.id,
-      thumbKey: galleryPhotos.thumbKey,
-      webKey: galleryPhotos.webKey,
-      originalKey: galleryPhotos.originalKey,
-      uploadedByUserId: galleryPhotos.uploadedByUserId,
-    })
-    .from(galleryPhotos)
-    .where(
-      and(
-        eq(galleryPhotos.albumId, albumId),
-        eq(galleryPhotos.teamId, teamId),
-        inArray(galleryPhotos.id, photoIds)
+  interface TargetGalleryPhotoRow {
+    id: string;
+    thumbKey: string;
+    webKey: string;
+    originalKey: string | null;
+    uploadedByUserId: string | null;
+  }
+
+  const targetRows: TargetGalleryPhotoRow[] = [];
+  const ID_CHUNK_SIZE = 80;
+  for (let i = 0; i < photoIds.length; i += ID_CHUNK_SIZE) {
+    const chunk = photoIds.slice(i, i + ID_CHUNK_SIZE);
+    const chunkRows = await db
+      .select({
+        id: galleryPhotos.id,
+        thumbKey: galleryPhotos.thumbKey,
+        webKey: galleryPhotos.webKey,
+        originalKey: galleryPhotos.originalKey,
+        uploadedByUserId: galleryPhotos.uploadedByUserId,
+      })
+      .from(galleryPhotos)
+      .where(
+        and(
+          eq(galleryPhotos.albumId, albumId),
+          eq(galleryPhotos.teamId, teamId),
+          inArray(galleryPhotos.id, chunk)
+        )
       )
-    )
-    .all();
+      .all();
+    targetRows.push(...chunkRows);
+  }
 
   const deletableRows = targetRows.filter(
     (r) =>
@@ -1897,9 +1956,12 @@ app.post("/photos/delete", async (c) => {
   }
 
   await deleteR2KeysInChunks(c.env.BUCKET, keys);
-  await db
-    .delete(galleryPhotos)
-    .where(inArray(galleryPhotos.id, deletableIds));
+  for (let i = 0; i < deletableIds.length; i += ID_CHUNK_SIZE) {
+    const chunk = deletableIds.slice(i, i + ID_CHUNK_SIZE);
+    await db
+      .delete(galleryPhotos)
+      .where(inArray(galleryPhotos.id, chunk));
+  }
   await recalculateAlbumCounters(db, albumId);
 
   return c.json({

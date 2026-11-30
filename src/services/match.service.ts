@@ -1,5 +1,7 @@
 // filepath: src/services/match.service.ts
 import { eq, desc, asc, sql, and, inArray } from "drizzle-orm";
+import type { BatchItem } from "drizzle-orm/batch";
+import { galleryAlbums } from "@/db/schema/gallery";
 import { matches, tournaments, venues, matchLineups } from "@/db/schema/match";
 import {
   playLogs,
@@ -8,10 +10,13 @@ import {
   pitches,
   matchUndoHistories,
   matchScorebookSnapshots,
+  matchLiveReports,
 } from "@/db/schema/score";
 import { players } from "@/db/schema/team";
+import { matchUmpirePlans } from "@/db/schema/umpire";
 import { buildGoogleMapsEmbedFromUrl, expandGoogleMapsShortUrl } from "@/lib/google-maps";
 import { parseMatchDayOpsJson } from "@/lib/liff/match-day-ops";
+import { deleteR2UrlsSafely } from "@/lib/r2-cleanup";
 import { buildTeamTenantWhere, resolveTeamTenantIds } from "@/lib/tenant-scope";
 import type {
   DrizzleDB,
@@ -497,12 +502,12 @@ export const MatchService = {
       matchCreatedAt: matches.createdAt,
     }).from(matches).where(eq(matches.id, matchId)).get();
 
-    const safeParse = (str: string | null | undefined, fallback: any) => {
+    const safeParse = <T>(str: string | null | undefined, fallback: T): T => {
       if (!str || typeof str !== 'string') return fallback;
       const trimmed = str.trim();
       if (!trimmed || trimmed === '""' || trimmed === "''") return fallback;
       try {
-        return JSON.parse(trimmed);
+        return JSON.parse(trimmed) as T;
       } catch (e) {
         console.error(`Failed to parse JSON string: "${str}". Fallback to:`, fallback, e);
         return fallback;
@@ -554,10 +559,10 @@ export const MatchService = {
     }
 
     return {
-      myLineup: safeParse(match?.myLineup, []),
-      opponentLineup: safeParse(match?.opponentLineup, []),
-      opponentBench: safeParse(match?.opponentBench, []),
-      myAttendance: safeParse(match?.myAttendance, {}),
+      myLineup: safeParse<unknown[]>(match?.myLineup, []),
+      opponentLineup: safeParse<unknown[]>(match?.opponentLineup, []),
+      opponentBench: safeParse<unknown[]>(match?.opponentBench, []),
+      myAttendance: safeParse<Record<string, unknown>>(match?.myAttendance, {}),
       mySubstitutions,
       matchCreatedAt:
         match?.matchCreatedAt instanceof Date
@@ -601,14 +606,32 @@ export const MatchService = {
   },
 
   // 7. 試合削除（関連テーブルすべてを外部キー制約順・任意テーブル耐障害付きで完全削除）
-  async deleteMatch(db: DrizzleDB, matchId: string) {
+  async deleteMatch(
+    db: DrizzleDB,
+    matchId: string,
+    bucket?: R2Bucket | null
+  ) {
     await db.batch([
-      db.delete(baseAdvances).where(eq(baseAdvances.matchId, matchId)) as any,
-      db.delete(playLogs).where(eq(playLogs.matchId, matchId)) as any,
+      db.delete(baseAdvances).where(eq(baseAdvances.matchId, matchId)),
+      db.delete(playLogs).where(eq(playLogs.matchId, matchId)),
     ]);
     await db.run(sql`DELETE FROM pitches WHERE at_bat_id IN (SELECT id FROM at_bats WHERE match_id = ${matchId})`);
 
     try {
+      const existingSnap = await db
+        .select({
+          topImageUrl: matchScorebookSnapshots.topImageUrl,
+          bottomImageUrl: matchScorebookSnapshots.bottomImageUrl,
+        })
+        .from(matchScorebookSnapshots)
+        .where(eq(matchScorebookSnapshots.matchId, matchId))
+        .get();
+      if (existingSnap && bucket) {
+        await deleteR2UrlsSafely(bucket, [
+          existingSnap.topImageUrl,
+          existingSnap.bottomImageUrl,
+        ]);
+      }
       await db
         .delete(matchScorebookSnapshots)
         .where(eq(matchScorebookSnapshots.matchId, matchId));
@@ -624,10 +647,35 @@ export const MatchService = {
       // optional undo table
     }
 
+    try {
+      await db
+        .delete(matchLiveReports)
+        .where(eq(matchLiveReports.matchId, matchId));
+    } catch {
+      // optional live reports table
+    }
+
+    try {
+      await db
+        .delete(matchUmpirePlans)
+        .where(eq(matchUmpirePlans.matchId, matchId));
+    } catch {
+      // optional umpire plans table
+    }
+
+    try {
+      await db
+        .update(galleryAlbums)
+        .set({ matchId: null })
+        .where(eq(galleryAlbums.matchId, matchId));
+    } catch {
+      // optional gallery albums table
+    }
+
     await db.batch([
-      db.delete(atBats).where(eq(atBats.matchId, matchId)) as any,
-      db.delete(matchLineups).where(eq(matchLineups.matchId, matchId)) as any,
-      db.delete(matches).where(eq(matches.id, matchId)) as any,
+      db.delete(atBats).where(eq(atBats.matchId, matchId)),
+      db.delete(matchLineups).where(eq(matchLineups.matchId, matchId)),
+      db.delete(matches).where(eq(matches.id, matchId)),
     ]);
   },
 
@@ -666,10 +714,17 @@ export const MatchService = {
     if (!match) throw new Error("Match not found");
     const teamId = match.teamId;
 
-    let opponentLineup: any[] = [];
+    interface OpponentLineupSlot {
+      order: number;
+      position: string;
+      name: string;
+      uniformNumber: string;
+    }
+
+    let opponentLineup: OpponentLineupSlot[] = [];
     try {
-      opponentLineup = JSON.parse(match.opponentLineup || '[]');
-    } catch (e) {
+      opponentLineup = JSON.parse(match.opponentLineup || '[]') as OpponentLineupSlot[];
+    } catch {
       opponentLineup = [];
     }
     if (!Array.isArray(opponentLineup) || opponentLineup.length === 0) {
@@ -705,7 +760,10 @@ export const MatchService = {
     const normalize = (s: string) => s.replace(/[\s　]+/g, '').toLowerCase();
 
     // 選手解決ヘルパー (打順フォールバック・スタメン優先付き)
-    const resolvePlayerId = async (name: any, options?: { battingOrder?: number, isMyTeamBatting?: boolean }): Promise<string | null> => {
+    const resolvePlayerId = async (
+      name: unknown,
+      options?: { battingOrder?: number; isMyTeamBatting?: boolean }
+    ): Promise<string | null> => {
       const cleanName = (typeof name === 'string' ? name : (name !== null && name !== undefined ? String(name) : '')).trim();
       
       // 1. 完全一致（辞書）
@@ -745,7 +803,7 @@ export const MatchService = {
     };
 
     // D1 トランザクションの代わりに Batch を使用するためのクエリ配列
-    const batchQueries: any[] = [];
+    const batchQueries: BatchItem<"sqlite">[] = [];
 
     // B. 既存の試合データを削除し、バリデーションメッセージを更新
     batchQueries.push(db.delete(baseAdvances).where(eq(baseAdvances.matchId, matchId)));
@@ -762,7 +820,10 @@ export const MatchService = {
 
     const getEffectiveRuns = (e: AtBatEvent): number => {
       const ru = typeof e.runsInThisPlay === 'number' ? e.runsInThisPlay : 0;
-      const hpCount = (e.advances || []).filter(a => (a.to === 'HP' || (a as any).t === 'HP')).length;
+      const hpCount = (e.advances || []).filter((a) => {
+        const rec = a as unknown as Record<string, unknown>;
+        return a.to === 'HP' || rec.t === 'HP';
+      }).length;
       const isHR = (e.result || '').includes('HR') || (e.result || '').includes('本塁打');
       return Math.max(ru, hpCount) + (isHR && hpCount === 0 ? 1 : 0);
     };
@@ -798,7 +859,7 @@ export const MatchService = {
         }
       }
       if (isMyTeamBatting && e.pitcherName) {
-        let pitcherSlot = opponentLineup.find(p => p.position === "1");
+        const pitcherSlot = opponentLineup.find(p => p.position === "1");
         if (pitcherSlot) {
           if (!pitcherSlot.name) pitcherSlot.name = e.pitcherName;
         } else {
@@ -1050,7 +1111,9 @@ export const MatchService = {
       const chunkSize = 80;
       for (let i = 0; i < batchQueries.length; i += chunkSize) {
         const chunk = batchQueries.slice(i, i + chunkSize);
-        await db.batch(chunk as [any, ...any[]]);
+        await db.batch(
+          chunk as [BatchItem<"sqlite">, ...BatchItem<"sqlite">[]]
+        );
       }
     }
   }

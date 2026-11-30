@@ -1,7 +1,7 @@
 // filepath: src/app/liff/admin/tournaments/page.tsx
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { toast } from "sonner";
 import {
@@ -59,9 +59,18 @@ const TOURNAMENT_CATEGORIES = [
   { value: "other", label: "その他" },
 ] as const;
 
+function readStoredTeamIdFallback(): string {
+  if (typeof window === "undefined") return "demo-team";
+  try {
+    return localStorage.getItem("iscore_selectedTeamId") || "demo-team";
+  } catch {
+    return "demo-team";
+  }
+}
+
 export default function LiffAdminTournamentsPage() {
   const { currentTeam, profile, isDemo } = useLiff();
-  const teamId = currentTeam?.id || "demo-team";
+  const teamId = currentTeam?.id || readStoredTeamIdFallback();
   const endpointUrl = `/api/liff/admin/mgmt/tournaments?teamId=${encodeURIComponent(
     teamId
   )}`;
@@ -76,6 +85,11 @@ export default function LiffAdminTournamentsPage() {
   );
   const [isLoading, setIsLoading] = useState<boolean>(!initialCached);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  const dataRef = useRef<TournamentsPageData | null>(data);
+  dataRef.current = data;
+  const loadedEndpointRef = useRef<string>(initialCached ? endpointUrl : "");
 
   const [seasonFilter, setSeasonFilter] = useState("all");
   const [searchQuery, setSearchQuery] = useState("");
@@ -104,16 +118,27 @@ export default function LiffAdminTournamentsPage() {
 
   const loadTournaments = useCallback(
     async (bypassCache = false) => {
+      const isSameEndpoint =
+        loadedEndpointRef.current === endpointUrl && Boolean(dataRef.current);
+      const syncHit = !bypassCache
+        ? peekLiffApiCache<TournamentsPageData>(endpointUrl)
+        : null;
+
       if (bypassCache) {
         setIsRefreshing(true);
+      } else if (syncHit) {
+        setData(syncHit);
+        dataRef.current = syncHit;
+        loadedEndpointRef.current = endpointUrl;
+        setLoadError(null);
+        setIsLoading(false);
       } else {
-        const syncHit = peekLiffApiCache<TournamentsPageData>(endpointUrl);
-        if (syncHit) {
-          setData(syncHit);
-          setIsLoading(false);
-        } else {
-          setIsLoading(true);
+        if (!isSameEndpoint) {
+          setData(null);
+          dataRef.current = null;
         }
+        setLoadError(null);
+        setIsLoading(true);
       }
 
       try {
@@ -126,11 +151,24 @@ export default function LiffAdminTournamentsPage() {
         const json = (await res.json()) as TournamentsPageData;
         if (res.ok && json.success) {
           setData(json);
-        } else if (json.error) {
-          toast.error(json.error);
+          dataRef.current = json;
+          loadedEndpointRef.current = endpointUrl;
+          setLoadError(null);
+        } else {
+          const msg = json.error || "大会データの取得に失敗しました";
+          if (!dataRef.current && !syncHit) {
+            setLoadError(msg);
+          } else {
+            toast.error(msg);
+          }
         }
       } catch {
-        toast.error("大会データの取得に失敗しました");
+        const msg = "大会データの取得に失敗しました";
+        if (!dataRef.current && !syncHit) {
+          setLoadError(msg);
+        } else {
+          toast.error(msg);
+        }
       } finally {
         setIsLoading(false);
         setIsRefreshing(false);
@@ -314,6 +352,9 @@ export default function LiffAdminTournamentsPage() {
       hasData={Boolean(data)}
       canManage={canManage}
       isDemo={data?.isDemo}
+      loadError={loadError}
+      onRetry={() => void loadTournaments(true)}
+      isRetrying={isRefreshing}
       onRefresh={() => void loadTournaments(true)}
       isRefreshing={isRefreshing}
       headerRight={

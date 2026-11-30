@@ -52,7 +52,11 @@ import {
   canManagePlayersCurrentTeam,
   useLiff,
 } from "@/components/liff/LiffProvider";
-import { peekLiffApiCache, invalidateLiffApiCache } from "@/lib/liff/api-cache";
+import {
+  fetchLiffJsonSWR,
+  peekLiffApiCache,
+  invalidateLiffApiCache,
+} from "@/lib/liff/api-cache";
 import {
   PLAYER_ACTION_PHOTO_MELT_STYLE,
   TEAM_COVER_PHOTO_MELT_STYLE,
@@ -242,57 +246,57 @@ interface PositionMeta {
 }
 
 const POSITION_MAP: Record<string, PositionMeta> = {
-  P: { category: "投手", shortLabel: "投手", fullLabel: "投手 (PITCHER)", code: "P" },
-  "1": { category: "投手", shortLabel: "投手", fullLabel: "投手 (PITCHER)", code: "P" },
-  投手: { category: "投手", shortLabel: "投手", fullLabel: "投手 (PITCHER)", code: "P" },
-  ピッチャー: { category: "投手", shortLabel: "投手", fullLabel: "投手 (PITCHER)", code: "P" },
+  P: { category: "投手", shortLabel: "投手", fullLabel: "投手", code: "P" },
+  "1": { category: "投手", shortLabel: "投手", fullLabel: "投手", code: "P" },
+  投手: { category: "投手", shortLabel: "投手", fullLabel: "投手", code: "P" },
+  ピッチャー: { category: "投手", shortLabel: "投手", fullLabel: "投手", code: "P" },
 
-  C: { category: "捕手", shortLabel: "捕手", fullLabel: "捕手 (CATCHER)", code: "C" },
-  "2": { category: "捕手", shortLabel: "捕手", fullLabel: "捕手 (CATCHER)", code: "C" },
-  捕手: { category: "捕手", shortLabel: "捕手", fullLabel: "捕手 (CATCHER)", code: "C" },
-  キャッチャー: { category: "捕手", shortLabel: "捕手", fullLabel: "捕手 (CATCHER)", code: "C" },
+  C: { category: "捕手", shortLabel: "捕手", fullLabel: "捕手", code: "C" },
+  "2": { category: "捕手", shortLabel: "捕手", fullLabel: "捕手", code: "C" },
+  捕手: { category: "捕手", shortLabel: "捕手", fullLabel: "捕手", code: "C" },
+  キャッチャー: { category: "捕手", shortLabel: "捕手", fullLabel: "捕手", code: "C" },
 
-  "1B": { category: "内野手", shortLabel: "一塁手", fullLabel: "一塁手 (1B)", code: "1B" },
-  "3": { category: "内野手", shortLabel: "一塁手", fullLabel: "一塁手 (1B)", code: "1B" },
-  一塁: { category: "内野手", shortLabel: "一塁手", fullLabel: "一塁手 (1B)", code: "1B" },
-  一塁手: { category: "内野手", shortLabel: "一塁手", fullLabel: "一塁手 (1B)", code: "1B" },
+  "1B": { category: "内野手", shortLabel: "一塁手", fullLabel: "一塁手", code: "1B" },
+  "3": { category: "内野手", shortLabel: "一塁手", fullLabel: "一塁手", code: "1B" },
+  一塁: { category: "内野手", shortLabel: "一塁手", fullLabel: "一塁手", code: "1B" },
+  一塁手: { category: "内野手", shortLabel: "一塁手", fullLabel: "一塁手", code: "1B" },
 
-  "2B": { category: "内野手", shortLabel: "二塁手", fullLabel: "二塁手 (2B)", code: "2B" },
-  "4": { category: "内野手", shortLabel: "二塁手", fullLabel: "二塁手 (2B)", code: "2B" },
-  二塁: { category: "内野手", shortLabel: "二塁手", fullLabel: "二塁手 (2B)", code: "2B" },
-  二塁手: { category: "内野手", shortLabel: "二塁手", fullLabel: "二塁手 (2B)", code: "2B" },
+  "2B": { category: "内野手", shortLabel: "二塁手", fullLabel: "二塁手", code: "2B" },
+  "4": { category: "内野手", shortLabel: "二塁手", fullLabel: "二塁手", code: "2B" },
+  二塁: { category: "内野手", shortLabel: "二塁手", fullLabel: "二塁手", code: "2B" },
+  二塁手: { category: "内野手", shortLabel: "二塁手", fullLabel: "二塁手", code: "2B" },
 
-  "3B": { category: "内野手", shortLabel: "三塁手", fullLabel: "三塁手 (3B)", code: "3B" },
-  "5": { category: "内野手", shortLabel: "三塁手", fullLabel: "三塁手 (3B)", code: "3B" },
-  三塁: { category: "内野手", shortLabel: "三塁手", fullLabel: "三塁手 (3B)", code: "3B" },
-  三塁手: { category: "内野手", shortLabel: "三塁手", fullLabel: "三塁手 (3B)", code: "3B" },
+  "3B": { category: "内野手", shortLabel: "三塁手", fullLabel: "三塁手", code: "3B" },
+  "5": { category: "内野手", shortLabel: "三塁手", fullLabel: "三塁手", code: "3B" },
+  三塁: { category: "内野手", shortLabel: "三塁手", fullLabel: "三塁手", code: "3B" },
+  三塁手: { category: "内野手", shortLabel: "三塁手", fullLabel: "三塁手", code: "3B" },
 
-  SS: { category: "内野手", shortLabel: "遊撃手", fullLabel: "遊撃手 (SS)", code: "SS" },
-  "6": { category: "内野手", shortLabel: "遊撃手", fullLabel: "遊撃手 (SS)", code: "SS" },
-  遊撃: { category: "内野手", shortLabel: "遊撃手", fullLabel: "遊撃手 (SS)", code: "SS" },
-  遊撃手: { category: "内野手", shortLabel: "遊撃手", fullLabel: "遊撃手 (SS)", code: "SS" },
-  内野: { category: "内野手", shortLabel: "内野手", fullLabel: "内野手 (INFIELDER)", code: "IF" },
-  内野手: { category: "内野手", shortLabel: "内野手", fullLabel: "内野手 (INFIELDER)", code: "IF" },
+  SS: { category: "内野手", shortLabel: "遊撃手", fullLabel: "遊撃手", code: "SS" },
+  "6": { category: "内野手", shortLabel: "遊撃手", fullLabel: "遊撃手", code: "SS" },
+  遊撃: { category: "内野手", shortLabel: "遊撃手", fullLabel: "遊撃手", code: "SS" },
+  遊撃手: { category: "内野手", shortLabel: "遊撃手", fullLabel: "遊撃手", code: "SS" },
+  内野: { category: "内野手", shortLabel: "内野手", fullLabel: "内野手", code: "IF" },
+  内野手: { category: "内野手", shortLabel: "内野手", fullLabel: "内野手", code: "IF" },
 
-  LF: { category: "外野手", shortLabel: "左翼手", fullLabel: "左翼手 (LF)", code: "LF" },
-  "7": { category: "外野手", shortLabel: "左翼手", fullLabel: "左翼手 (LF)", code: "LF" },
-  左翼: { category: "外野手", shortLabel: "左翼手", fullLabel: "左翼手 (LF)", code: "LF" },
-  左翼手: { category: "外野手", shortLabel: "左翼手", fullLabel: "左翼手 (LF)", code: "LF" },
+  LF: { category: "外野手", shortLabel: "左翼手", fullLabel: "左翼手", code: "LF" },
+  "7": { category: "外野手", shortLabel: "左翼手", fullLabel: "左翼手", code: "LF" },
+  左翼: { category: "外野手", shortLabel: "左翼手", fullLabel: "左翼手", code: "LF" },
+  左翼手: { category: "外野手", shortLabel: "左翼手", fullLabel: "左翼手", code: "LF" },
 
-  CF: { category: "外野手", shortLabel: "中堅手", fullLabel: "中堅手 (CF)", code: "CF" },
-  "8": { category: "外野手", shortLabel: "中堅手", fullLabel: "中堅手 (CF)", code: "CF" },
-  中堅: { category: "外野手", shortLabel: "中堅手", fullLabel: "中堅手 (CF)", code: "CF" },
-  中堅手: { category: "外野手", shortLabel: "中堅手", fullLabel: "中堅手 (CF)", code: "CF" },
+  CF: { category: "外野手", shortLabel: "中堅手", fullLabel: "中堅手", code: "CF" },
+  "8": { category: "外野手", shortLabel: "中堅手", fullLabel: "中堅手", code: "CF" },
+  中堅: { category: "外野手", shortLabel: "中堅手", fullLabel: "中堅手", code: "CF" },
+  中堅手: { category: "外野手", shortLabel: "中堅手", fullLabel: "中堅手", code: "CF" },
 
-  RF: { category: "外野手", shortLabel: "右翼手", fullLabel: "右翼手 (RF)", code: "RF" },
-  "9": { category: "外野手", shortLabel: "右翼手", fullLabel: "右翼手 (RF)", code: "RF" },
-  右翼: { category: "外野手", shortLabel: "右翼手", fullLabel: "右翼手 (RF)", code: "RF" },
-  右翼手: { category: "外野手", shortLabel: "右翼手", fullLabel: "右翼手 (RF)", code: "RF" },
-  外野: { category: "外野手", shortLabel: "外野手", fullLabel: "外野手 (OUTFIELDER)", code: "OF" },
-  外野手: { category: "外野手", shortLabel: "外野手", fullLabel: "外野手 (OUTFIELDER)", code: "OF" },
+  RF: { category: "外野手", shortLabel: "右翼手", fullLabel: "右翼手", code: "RF" },
+  "9": { category: "外野手", shortLabel: "右翼手", fullLabel: "右翼手", code: "RF" },
+  右翼: { category: "外野手", shortLabel: "右翼手", fullLabel: "右翼手", code: "RF" },
+  右翼手: { category: "外野手", shortLabel: "右翼手", fullLabel: "右翼手", code: "RF" },
+  外野: { category: "外野手", shortLabel: "外野手", fullLabel: "外野手", code: "OF" },
+  外野手: { category: "外野手", shortLabel: "外野手", fullLabel: "外野手", code: "OF" },
 
-  DH: { category: "DH", shortLabel: "指名打者", fullLabel: "指名打者 (DH)", code: "DH" },
-  指名打者: { category: "DH", shortLabel: "指名打者", fullLabel: "指名打者 (DH)", code: "DH" },
+  DH: { category: "DH", shortLabel: "指名打者", fullLabel: "指名打者", code: "DH" },
+  指名打者: { category: "DH", shortLabel: "指名打者", fullLabel: "指名打者", code: "DH" },
 };
 
 function resolvePositionMeta(rawPos: string | null | undefined): PositionMeta {
@@ -553,6 +557,8 @@ function LiffPlayersDirectoryContent() {
 
   const handledDeepLinkRef = useRef<string>("");
   const handledAddDeepLinkRef = useRef<string>("");
+  const hasPlayersDataRef = useRef<boolean>(Boolean(initialCachedPlayers?.success));
+  const prevTeamIdRef = useRef<string | undefined>(currentTeam?.id);
 
   const activeTeamId =
     teamInfo?.id ||
@@ -576,7 +582,86 @@ function LiffPlayersDirectoryContent() {
     []
   );
 
-  // 背景コンテキスト（選択チーム）変更時にオーバーレイ＆権限初期状態を自動リセット（規約遵守）
+  const applyPlayersDirectoryPayload = useCallback((data: PlayersDirectoryResponse) => {
+    if (!data.success) return;
+    setLoadError(false);
+    const demoFlag = Boolean(data.isDemo);
+    setIsDemoMode(demoFlag);
+    setCanManagePlayers(Boolean(data.canManagePlayers || demoFlag));
+    setCanClaimSelfPlayer(Boolean(data.canClaimSelfPlayer));
+    setTeamInfo(data.team || null);
+
+    let nextPlayers = (data.players || [])
+      .map(hydrateDirectoryPlayer)
+      .sort(comparePlayersByConditionAndUniform);
+
+    if (demoFlag) {
+      const condOverrides = loadDemoPlayerConditionOverrides();
+      const profOverrides = loadDemoPlayerProfileOverrides();
+      nextPlayers = nextPlayers
+        .map((p) => {
+          const cOv = condOverrides[p.id];
+          const pOv = profOverrides[p.id];
+          const mergedDetails = pOv?.profileDetails
+            ? parsePlayerProfileDetails(pOv.profileDetails)
+            : p.profileDetails;
+          const isProfilePosMode = p.positionSource !== "match_data";
+
+          return {
+            ...p,
+            ...(pOv?.name ? { name: pOv.name } : {}),
+            ...(pOv?.nameKana !== undefined ? { nameKana: pOv.nameKana } : {}),
+            ...(pOv?.uniformNumber !== undefined ? { uniformNumber: pOv.uniformNumber } : {}),
+            ...(pOv?.nickname !== undefined ? { nickname: pOv.nickname } : {}),
+            ...(pOv?.registeredPrimaryPosition !== undefined
+              ? {
+                  registeredPrimaryPosition: pOv.registeredPrimaryPosition,
+                  ...(isProfilePosMode
+                    ? { primaryPosition: pOv.registeredPrimaryPosition }
+                    : {}),
+                }
+              : {}),
+            ...(pOv?.registeredSubPositions !== undefined
+              ? {
+                  registeredSubPositions: pOv.registeredSubPositions,
+                  ...(isProfilePosMode
+                    ? { subPositions: pOv.registeredSubPositions }
+                    : {}),
+                }
+              : {}),
+            ...(pOv?.throws !== undefined ? { throws: pOv.throws } : {}),
+            ...(pOv?.bats !== undefined ? { bats: pOv.bats } : {}),
+            ...(pOv?.height !== undefined ? { height: pOv.height } : {}),
+            ...(pOv?.weight !== undefined ? { weight: pOv.weight } : {}),
+            ...(pOv?.editableWeight !== undefined
+              ? { editableWeight: pOv.editableWeight }
+              : {}),
+            ...(pOv?.notes !== undefined ? { notes: pOv.notes } : {}),
+            ...(pOv?.isCaptain !== undefined ? { isCaptain: pOv.isCaptain } : {}),
+            ...(pOv?.joinedAt !== undefined ? { joinedAt: pOv.joinedAt } : {}),
+            ...(pOv?.profileImageUrl !== undefined
+              ? { profileImageUrl: pOv.profileImageUrl }
+              : {}),
+            profileDetails: mergedDetails,
+            conditionStatus: cOv ? cOv.conditionStatus : p.conditionStatus,
+            conditionNote: cOv ? cOv.conditionNote : p.conditionNote,
+            conditionPeriods: cOv ? cOv.conditionPeriods : p.conditionPeriods,
+          };
+        })
+        .map(hydrateDirectoryPlayer)
+        .sort(comparePlayersByConditionAndUniform);
+    }
+
+    setPlayers(nextPlayers);
+    setArchivedPlayers(
+      (data.archivedPlayers || [])
+        .map(hydrateDirectoryPlayer)
+        .sort(comparePlayersByConditionAndUniform)
+    );
+    hasPlayersDataRef.current = true;
+  }, []);
+
+  // 背景コンテキスト（選択チーム）変更時にオーバーレイ＆権限初期状態を自動リセット ＆ 旧チームデータを即時隔離
   useEffect(() => {
     setLoadError(false);
     setCanManagePlayers(canManagePlayersCurrentTeam(currentTeam, providerDemo));
@@ -590,7 +675,48 @@ function LiffPlayersDirectoryContent() {
     setIsConditionEditorOpen(false);
     setIsSelfClaimModalOpen(false);
     setConfirmingClaimPlayerId(null);
-  }, [currentTeam?.id, currentTeam?.role, currentTeam?.canManagePlayers, providerDemo]);
+
+    if (prevTeamIdRef.current === currentTeam?.id) return;
+    prevTeamIdRef.current = currentTeam?.id;
+
+    if (typeof window === "undefined") return;
+    const nextTid =
+      currentTeam?.id ||
+      localStorage.getItem("iscore_selectedTeamId") ||
+      "demo-team";
+    const uid =
+      profile?.userId ||
+      localStorage.getItem("iscore_user_id") ||
+      localStorage.getItem("iscore_userId") ||
+      "";
+    const uName = profile?.displayName || localStorage.getItem("iscore_user_name") || "";
+    const query = new URLSearchParams({ teamId: nextTid });
+    if (uid && uid !== "cached-user") query.set("userId", uid);
+    if (uName) query.set("userName", uName);
+    const nextCached =
+      peekLiffApiCache<PlayersDirectoryResponse>(`/api/liff/players?${query.toString()}`) ||
+      peekLiffApiCache<PlayersDirectoryResponse>(`/api/liff/players?teamId=${encodeURIComponent(nextTid)}`);
+
+    if (nextCached?.success) {
+      applyPlayersDirectoryPayload(nextCached);
+      setIsLoading(false);
+    } else {
+      hasPlayersDataRef.current = false;
+      setPlayers([]);
+      setArchivedPlayers([]);
+      setTeamInfo(null);
+      setCanClaimSelfPlayer(false);
+      setIsLoading(true);
+    }
+  }, [
+    applyPlayersDirectoryPayload,
+    currentTeam?.id,
+    currentTeam?.role,
+    currentTeam?.canManagePlayers,
+    profile?.displayName,
+    profile?.userId,
+    providerDemo,
+  ]);
 
   // 詳細モーダルで別選手に切り替えた際、コンディション編集フォームを対象選手の値に同期
   useEffect(() => {
@@ -792,106 +918,42 @@ function LiffPlayersDirectoryContent() {
 
         const syncCached = bypassCache ? null : peekLiffApiCache<PlayersDirectoryResponse>(url);
         if (syncCached?.success) {
+          applyPlayersDirectoryPayload(syncCached);
           setIsLoading(false);
-        } else {
+        } else if (!hasPlayersDataRef.current) {
           setIsLoading(true);
         }
 
-        const res = await fetch(
-          url,
-          bypassCache ? { headers: { "x-iscore-bypass-cache": "1" } } : undefined
-        );
-        if (!res.ok) {
-          setLoadError(true);
-          return;
-        }
-
-        const data = (await res.json()) as PlayersDirectoryResponse;
+        const data = await fetchLiffJsonSWR<PlayersDirectoryResponse>(url, {
+          forceRefresh: bypassCache,
+          onRevalidate: (fresh) => {
+            if (fresh.success) {
+              applyPlayersDirectoryPayload(fresh);
+            }
+          },
+        });
         if (!data.success) {
-          setLoadError(true);
+          if (!hasPlayersDataRef.current) {
+            setLoadError(true);
+          } else if (bypassCache) {
+            toast.error("選手名鑑の再取得に失敗しました");
+          }
           return;
         }
 
-        setLoadError(false);
-        const demoFlag = Boolean(data.isDemo);
-        setIsDemoMode(demoFlag);
-        setCanManagePlayers(Boolean(data.canManagePlayers || demoFlag));
-        setCanClaimSelfPlayer(Boolean(data.canClaimSelfPlayer));
-        setTeamInfo(data.team || null);
-
-        let nextPlayers = (data.players || []).map(hydrateDirectoryPlayer);
-
-        if (demoFlag) {
-          const condOverrides = loadDemoPlayerConditionOverrides();
-          const profOverrides = loadDemoPlayerProfileOverrides();
-          nextPlayers = nextPlayers
-            .map((p) => {
-              const cOv = condOverrides[p.id];
-              const pOv = profOverrides[p.id];
-              const mergedDetails = pOv?.profileDetails
-                ? parsePlayerProfileDetails(pOv.profileDetails)
-                : p.profileDetails;
-              const isProfilePosMode = p.positionSource !== "match_data";
-
-              return {
-                ...p,
-                ...(pOv?.name ? { name: pOv.name } : {}),
-                ...(pOv?.nameKana !== undefined ? { nameKana: pOv.nameKana } : {}),
-                ...(pOv?.uniformNumber !== undefined ? { uniformNumber: pOv.uniformNumber } : {}),
-                ...(pOv?.nickname !== undefined ? { nickname: pOv.nickname } : {}),
-                ...(pOv?.registeredPrimaryPosition !== undefined
-                  ? {
-                      registeredPrimaryPosition: pOv.registeredPrimaryPosition,
-                      ...(isProfilePosMode
-                        ? { primaryPosition: pOv.registeredPrimaryPosition }
-                        : {}),
-                    }
-                  : {}),
-                ...(pOv?.registeredSubPositions !== undefined
-                  ? {
-                      registeredSubPositions: pOv.registeredSubPositions,
-                      ...(isProfilePosMode
-                        ? { subPositions: pOv.registeredSubPositions }
-                        : {}),
-                    }
-                  : {}),
-                ...(pOv?.throws !== undefined ? { throws: pOv.throws } : {}),
-                ...(pOv?.bats !== undefined ? { bats: pOv.bats } : {}),
-                ...(pOv?.height !== undefined ? { height: pOv.height } : {}),
-                ...(pOv?.weight !== undefined ? { weight: pOv.weight } : {}),
-                ...(pOv?.editableWeight !== undefined
-                  ? { editableWeight: pOv.editableWeight }
-                  : {}),
-                ...(pOv?.notes !== undefined ? { notes: pOv.notes } : {}),
-                ...(pOv?.isCaptain !== undefined ? { isCaptain: pOv.isCaptain } : {}),
-                ...(pOv?.joinedAt !== undefined ? { joinedAt: pOv.joinedAt } : {}),
-                ...(pOv?.profileImageUrl !== undefined
-                  ? { profileImageUrl: pOv.profileImageUrl }
-                  : {}),
-                profileDetails: mergedDetails,
-                conditionStatus: cOv ? cOv.conditionStatus : p.conditionStatus,
-                conditionNote: cOv ? cOv.conditionNote : p.conditionNote,
-                conditionPeriods: cOv ? cOv.conditionPeriods : p.conditionPeriods,
-              };
-            })
-            .map(hydrateDirectoryPlayer)
-            .sort(comparePlayersByConditionAndUniform);
-        }
-
-        setPlayers(nextPlayers);
-        setArchivedPlayers(
-          (data.archivedPlayers || [])
-            .map(hydrateDirectoryPlayer)
-            .sort(comparePlayersByConditionAndUniform)
-        );
+        applyPlayersDirectoryPayload(data);
       } catch (err) {
         console.error("Failed to fetch players directory:", err);
-        setLoadError(true);
+        if (!hasPlayersDataRef.current) {
+          setLoadError(true);
+        } else if (bypassCache) {
+          toast.error("選手名鑑の再取得に失敗しました");
+        }
       } finally {
         setIsLoading(false);
       }
     },
-    [currentTeam?.id, profile?.displayName, profile?.userId]
+    [applyPlayersDirectoryPayload, currentTeam?.id, profile?.displayName, profile?.userId]
   );
 
   useEffect(() => {
@@ -2375,7 +2437,7 @@ function LiffPlayersDirectoryContent() {
                         <p className="text-[9.5px] font-bold text-muted-foreground tracking-wider truncate min-h-[14px]">
                           {player.nickname
                             ? `コール: ${player.nickname}`
-                            : player.nameKana || "PLAYER"}
+                            : player.nameKana || ""}
                         </p>
                         <h3 className="text-sm sm:text-[15px] font-black text-foreground tracking-tight truncate leading-snug">
                           {player.name}
@@ -3133,7 +3195,7 @@ function LiffPlayersDirectoryContent() {
                         {selectedPlayer.isCaptain && (
                           <span className="px-2 py-0.5 rounded bg-amber-400 text-slate-950 text-[10px] font-black flex items-center gap-1 shadow-2xs">
                             <Crown className="w-3 h-3 fill-current" />
-                            <span>CAPTAIN</span>
+                            <span>主将</span>
                           </span>
                         )}
                         {condStatus !== "active" && (
@@ -3254,9 +3316,9 @@ function LiffPlayersDirectoryContent() {
                 {/* 🔥 今季の目標・意気込みバナー */}
                 {details.seasonGoal && (
                   <div className="p-3.5 rounded-2xl bg-card border-2 border-primary/35 shadow-2xs space-y-1">
-                    <div className="flex items-center gap-1.5 text-[10.5px] font-black text-primary uppercase tracking-wider">
+                    <div className="flex items-center gap-1.5 text-[10.5px] font-black text-primary tracking-wider">
                       <Flame className="w-3.5 h-3.5 fill-current" />
-                      <span>SEASON GOAL / 今季の目標</span>
+                      <span>今季の目標</span>
                     </div>
                     <p className="text-sm font-black text-foreground leading-snug">
                       「{details.seasonGoal}」
@@ -3947,7 +4009,7 @@ function LiffPlayersDirectoryContent() {
                     <div className="px-3.5 py-2 bg-[#0f172a] text-slate-50 border-b-2 border-primary flex items-center gap-1.5">
                       <IdCard className="w-3.5 h-3.5 text-teal-400" />
                       <span className="text-[11px] font-black tracking-wide">
-                        PERSONAL PROFILE / 選手名鑑データ
+                        選手プロフィール
                       </span>
                     </div>
                     <div className="divide-y divide-border">
@@ -3980,7 +4042,7 @@ function LiffPlayersDirectoryContent() {
                   <div className="p-3.5 rounded-2xl bg-card border border-border border-l-4 border-l-primary shadow-2xs space-y-1">
                     <div className="flex items-center gap-1.5 text-[11px] font-black text-primary">
                       <Sparkles className="w-3.5 h-3.5" />
-                      <span>PLAYER MESSAGE / ひとこと紹介</span>
+                      <span>ひとこと紹介</span>
                     </div>
                     <p className="text-xs font-bold text-foreground leading-relaxed">
                       {selectedPlayer.notes}
@@ -4626,10 +4688,13 @@ export default function LiffPlayersDirectoryPage() {
   return (
     <Suspense
       fallback={
-        <div className="flex flex-col flex-1 p-4">
-          <div className="rounded-2xl border border-border bg-card p-12 flex flex-col items-center justify-center gap-2.5 shadow-xs">
-            <Loader2 className="w-7 h-7 animate-spin text-primary" />
-            <p className="text-xs font-bold text-muted-foreground">選手名鑑を読み込み中...</p>
+        <div className="flex flex-col flex-1">
+          <LiffHeader />
+          <div className="p-4 max-w-lg mx-auto w-full">
+            <div className="rounded-2xl border border-border bg-card p-12 flex flex-col items-center justify-center gap-2.5 shadow-xs">
+              <Loader2 className="w-7 h-7 animate-spin text-primary" />
+              <p className="text-xs font-bold text-muted-foreground">選手名鑑を読み込み中...</p>
+            </div>
           </div>
         </div>
       }

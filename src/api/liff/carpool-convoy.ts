@@ -4,9 +4,10 @@ import { drizzle } from "drizzle-orm/d1";
 import { and, desc, eq, inArray, lt } from "drizzle-orm";
 import * as schema from "@/db/schema";
 import { ensureAllSchemasOnce } from "@/lib/db-helper";
-import { canManageSystem, canManageTeam } from "@/lib/roles";
+import { canManageSystem } from "@/lib/roles";
 import {
   resolveCallerTeamAccess,
+  type CallerTeamAccess,
   type ResolvedSessionUser,
 } from "@/lib/team-access";
 import { buildTeamSubqueryTenantWhere } from "@/lib/tenant-scope";
@@ -127,26 +128,20 @@ function parseMemberSubRoles(raw: string | null | undefined): string[] {
     .filter(Boolean);
 }
 
-function hasMapsKeyMemberPrivilege(
+function hasSystemOrLegacyOwnerPrivilege(
   role: string | null | undefined,
-  subRolesRaw: string | null | undefined,
-  includeCoach = true
+  subRolesRaw: string | null | undefined
 ): boolean {
   const normalizedRole = (role || "").trim().toLowerCase();
   const subRoles = parseMemberSubRoles(subRolesRaw);
 
-  // IT管理者 (admin) / 監督・代表 (manager) — メインロールまたは兼務 subRoles
-  if (
-    canManageSystem(normalizedRole, subRoles) ||
-    canManageTeam(normalizedRole, subRoles)
-  ) {
+  // IT管理者 (admin — lockManageTeamOn 固定) および旧 owner / it_admin トークンのみ判定
+  // ※ manager / coach 等のカスタム権限オーバーライド対象ロールは access.canManageTeamId / canManageOpsForTeam で判定する
+  if (canManageSystem(normalizedRole, subRoles)) {
     return true;
   }
 
-  const extraAllowed = includeCoach
-    ? new Set(["owner", "it_admin", "coach"])
-    : new Set(["owner", "it_admin"]);
-
+  const extraAllowed = new Set(["owner", "it_admin"]);
   if (extraAllowed.has(normalizedRole)) return true;
   return subRoles.some((sr) => extraAllowed.has(sr));
 }
@@ -165,6 +160,7 @@ type TeamMemberRow = typeof teamMembers.$inferSelect;
 
 async function resolveMapsKeyAccess(params: {
   db: ReturnType<typeof drizzle>;
+  access: CallerTeamAccess;
   teamRow: {
     id: string;
     organizationId: string | null;
@@ -180,6 +176,7 @@ async function resolveMapsKeyAccess(params: {
 }> {
   const {
     db,
+    access,
     teamRow,
     allMembers,
     expandedIds,
@@ -192,18 +189,14 @@ async function resolveMapsKeyAccess(params: {
     .map((n) => normalizePersonName(n))
     .filter((n) => n.length >= 2);
 
-  // 1. userId 一致メンバーを検索（複数該当時は権限保有レコードを優先）
+  // 1. userId 一致メンバーを検索（複数該当時は active レコードを優先）
   const idMatchedMembers = allMembers.filter(
     (m) => Boolean(m.userId && candidateIdSet.has(m.userId))
   );
-  const idVerifiedPrivilegedMember =
-    idMatchedMembers.find(
-      (m) =>
-        m.status !== "pending" &&
-        hasMapsKeyMemberPrivilege(m.role, m.subRoles, true)
-    ) || null;
+  const idVerifiedActiveMember =
+    idMatchedMembers.find((m) => m.status !== "pending") || null;
   let matchedMember: TeamMemberRow | null =
-    idVerifiedPrivilegedMember || idMatchedMembers[0] || null;
+    idVerifiedActiveMember || idMatchedMembers[0] || null;
 
   // 2. 氏名一致は userId 未連携メンバーの号車ハイライト表示用にのみ使用（DB自動書込・管理者権限付与は厳禁）
   if (!matchedMember && targetNormNames.length > 0) {
@@ -217,18 +210,37 @@ async function resolveMapsKeyAccess(params: {
     }
   }
 
-  // Fast-path 判定（追加クエリ0回で即決できるケース — 必ずID検証済み根拠のみ）
-  if (isSystemAdminRoleValue(sessionUser?.role)) {
+  // Fast-path 判定（teams.role_permissions_json を反映済みの access を権威ソースとして使用）
+  if (
+    access.isSystemAdmin ||
+    isSystemAdminRoleValue(sessionUser?.role) ||
+    access.canManageTeamId(teamRow.id) ||
+    access.canManageOpsForTeam(teamRow.id)
+  ) {
     return { allowed: true, matchedMember };
   }
   if (teamRow.createdBy && candidateIdSet.has(teamRow.createdBy)) {
     return { allowed: true, matchedMember };
   }
-  if (idVerifiedPrivilegedMember) {
+  if (
+    idMatchedMembers.some(
+      (m) =>
+        m.status !== "pending" &&
+        hasSystemOrLegacyOwnerPrivilege(m.role, m.subRoles)
+    )
+  ) {
     return { allowed: true, matchedMember };
   }
 
-  // Secondary 判定：D1上の user.role（SYSTEM_ADMIN / admin）、organizationMembers、同一クラブ内別編成チームのIT管理者・監督権限を一括確認
+  // 同一クラブ内の別編成チームで canManageTeamId を保有している場合（role_permissions_json 反映済み）
+  if (teamRow.organizationId) {
+    const orgTeamIds = access.teamsByOrgId?.get(teamRow.organizationId) || [];
+    if (orgTeamIds.some((tid) => access.canManageTeamId(tid))) {
+      return { allowed: true, matchedMember };
+    }
+  }
+
+  // Secondary 判定：D1上の user.role（SYSTEM_ADMIN / admin）、organizationMembers、同一クラブ内創設者を確認
   const [dbUsers, orgMemberRows, siblingTeams] = await Promise.all([
     expandedIds.length > 0
       ? db
@@ -273,43 +285,6 @@ async function resolveMapsKeyAccess(params: {
     )
   ) {
     return { allowed: true, matchedMember };
-  }
-
-  const otherTeamIds = siblingTeams
-    .map((t) => t.id)
-    .filter((id) => id !== teamRow.id);
-
-  if (otherTeamIds.length > 0 && expandedIds.length > 0) {
-    const siblingMembers = await db
-      .select({
-        userId: teamMembers.userId,
-        role: teamMembers.role,
-        subRoles: teamMembers.subRoles,
-        status: teamMembers.status,
-      })
-      .from(teamMembers)
-      .where(inArray(teamMembers.teamId, otherTeamIds))
-      .all()
-      .catch(
-        () =>
-          [] as Array<{
-            userId: string | null;
-            role: string;
-            subRoles: string | null;
-            status: string;
-          }>
-      );
-
-    const hasSiblingAdmin = siblingMembers.some((m) => {
-      if (m.status === "pending") return false;
-      if (!m.userId || !candidateIdSet.has(m.userId)) return false;
-      // 同一クラブ他編成のIT管理者 (admin) / 監督・代表 (manager) / owner はクラブ共通キーを設定可能（ID検証済みのみ）
-      return hasMapsKeyMemberPrivilege(m.role, m.subRoles, false);
-    });
-
-    if (hasSiblingAdmin) {
-      return { allowed: true, matchedMember };
-    }
   }
 
   return { allowed: false, matchedMember };
@@ -549,6 +524,7 @@ liffCarpoolConvoyRouter.get("/", async (c) => {
     const { allowed: canConfigureMapsKey, matchedMember } =
       await resolveMapsKeyAccess({
         db,
+        access,
         teamRow,
         allMembers,
         expandedIds,
@@ -1173,6 +1149,7 @@ liffCarpoolConvoyRouter.get("/maps-key", async (c) => {
 
     const { allowed: legacyMapsKeyAllowed } = await resolveMapsKeyAccess({
       db,
+      access,
       teamRow: {
         id: teamRow.id,
         organizationId: teamRow.organizationId,
@@ -1274,6 +1251,7 @@ liffCarpoolConvoyRouter.put("/maps-key", async (c) => {
 
     const { allowed: legacyAllowed } = await resolveMapsKeyAccess({
       db,
+      access,
       teamRow,
       allMembers,
       expandedIds: access.candidateUserIds,

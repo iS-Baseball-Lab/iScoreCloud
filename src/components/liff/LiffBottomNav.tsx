@@ -113,7 +113,7 @@ const CATEGORY_SECTIONS: Record<
   ],
   settings_admin: [
     { key: "settings_personal", label: "個人設定", icon: UserCircle, iconTextClass: "text-slate-600 dark:text-slate-400", badgeLabel: "全員" },
-    { key: "settings_operation", label: "運用・規定", icon: SlidersHorizontal, iconTextClass: "text-slate-600 dark:text-slate-400", badgeLabel: "指導者・スコアラー" },
+    { key: "settings_operation", label: "運用・規定", icon: SlidersHorizontal, iconTextClass: "text-slate-600 dark:text-slate-400", badgeLabel: "指導者・スコアラー・審判" },
     { key: "settings_admin", label: "チーム管理", icon: ShieldCheck, iconTextClass: "text-slate-600 dark:text-slate-400", badgeLabel: "管理者専用", badgeAdmin: true },
   ],
 };
@@ -141,7 +141,7 @@ const MENU_ITEMS: MenuItem[] = [
     subGroup: "schedule_access",
   },
   {
-    title: "配車表",
+    title: "配車・送迎",
     subtitle: "号車割り・集合時間・隊列マップ",
     href: "/liff/carpool",
     icon: Car,
@@ -1161,7 +1161,7 @@ export function LiffBottomNav() {
                 </div>
 
                 {/* 🏷️ 均等3分割セグメントタブ（スライドピル連動・チラつきゼロ） */}
-                <div className="liff-menu-tabs-bar px-5 py-3 bg-card">
+                <div className="liff-menu-tabs-bar px-4 sm:px-5 py-3 bg-card">
                   <div className="relative grid grid-cols-3 p-1 bg-muted rounded-2xl border border-border overflow-hidden">
                     <div
                       ref={tabPillRef}
@@ -1181,20 +1181,20 @@ export function LiffBottomNav() {
                           key={tab.id}
                           type="button"
                           onClick={() => handleSelectCategory(tab.id)}
-                          className={`liff-menu-tab-btn relative z-10 flex items-center justify-center gap-1.5 py-2 px-1 rounded-xl text-xs font-black transition-colors duration-150 cursor-pointer select-none ${
+                          className={`liff-menu-tab-btn relative z-10 flex items-center justify-center gap-1 min-[380px]:gap-1.5 py-2 px-1.5 rounded-xl text-[11.5px] min-[380px]:text-xs font-black whitespace-nowrap transition-colors duration-150 cursor-pointer select-none ${
                             isSelected
                               ? "text-foreground"
                               : "text-muted-foreground hover:text-foreground"
                           }`}
                         >
                           <TabIcon
-                            className={`w-3.5 h-3.5 shrink-0 transition-colors duration-150 ${
+                            className={`hidden min-[380px]:block w-3.5 h-3.5 shrink-0 transition-colors duration-150 ${
                               isSelected ? "text-primary" : ""
                             }`}
                           />
-                          <span className="truncate">{tab.label}</span>
+                          <span className="whitespace-nowrap">{tab.label}</span>
                           <span
-                            className={`text-[10px] px-1.5 py-0.2 rounded-full border font-black transition-colors duration-150 ${
+                            className={`shrink-0 text-[10px] px-1.5 py-0.2 rounded-full border font-black transition-colors duration-150 ${
                               isSelected
                                 ? "bg-primary/12 text-primary border-transparent"
                                 : "bg-card text-muted-foreground border-border"

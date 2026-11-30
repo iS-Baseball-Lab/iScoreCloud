@@ -138,16 +138,25 @@ export function canCallerMutateTenantEntity(
   if (access.isSystemAdmin) return true;
   if (!canCallerAccessTenantEntity(entity, access)) return false;
 
-  if (options?.requireManage) {
-    if (entity.teamId && access.canManageTeamId(entity.teamId)) return true;
-    return access.managedTeamIds.size > 0;
+  const checkForTeam = (tid: string): boolean => {
+    if (options?.requireManage) {
+      return access.canManageTeamId(tid);
+    }
+    if (options?.requirePlayerManage) {
+      return access.canManagePlayersForTeam(tid) || access.canManageTeamId(tid);
+    }
+    return access.canMutateTeamData(tid);
+  };
+
+  if (entity.teamId) {
+    return checkForTeam(entity.teamId);
   }
 
-  if (options?.requirePlayerManage) {
-    if (entity.teamId && access.canManagePlayersForTeam(entity.teamId)) return true;
-    return access.playerManageableTeamIds.size > 0;
+  if (entity.organizationId) {
+    const orgTeamIds = access.teamsByOrgId?.get(entity.organizationId) || [];
+    return orgTeamIds.some((tid) => checkForTeam(tid));
   }
 
-  if (entity.teamId && access.canMutateTeamData(entity.teamId)) return true;
-  return access.mutableTeamIds.size > 0;
+  return false;
 }
+

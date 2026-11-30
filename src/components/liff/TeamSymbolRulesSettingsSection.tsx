@@ -18,7 +18,12 @@ import {
   X,
 } from "lucide-react";
 import { toast } from "sonner";
-import { normalizeClientFetchErrorMessage } from "@/lib/liff/api-cache";
+import {
+  fetchLiffJsonSWR,
+  invalidateLiffApiCache,
+  normalizeClientFetchErrorMessage,
+  peekLiffApiCache,
+} from "@/lib/liff/api-cache";
 import { cn } from "@/lib/utils";
 import {
   DEFAULT_TEAM_SCOREBOOK_SYMBOL_RULES,
@@ -46,6 +51,14 @@ interface ExtractSymbolRulesApiResponse {
   error?: string;
 }
 
+interface SymbolRulesContextApiResponse {
+  success: boolean;
+  team?: {
+    id: string;
+    scorebookSymbolRules?: ScorebookSymbolRules | null;
+  } | null;
+}
+
 export interface TeamSymbolRulesSettingsSectionProps {
   teamId: string;
   teamName: string;
@@ -71,15 +84,38 @@ export function TeamSymbolRulesSettingsSection({
   onRulesChange,
   onOpenChartGenerator,
 }: TeamSymbolRulesSettingsSectionProps) {
+  const effectiveTeamKey = isDemo ? "demo-team" : (teamId || "").trim();
+
+  const initialSwrRules = React.useMemo(() => {
+    if (initialCloudRules) {
+      return sanitizeScorebookSymbolRules(
+        initialCloudRules,
+        DEFAULT_TEAM_SCOREBOOK_SYMBOL_RULES
+      );
+    }
+    if (typeof window !== "undefined" && effectiveTeamKey) {
+      const swrHit = peekLiffApiCache<SymbolRulesContextApiResponse>(
+        `/api/liff/scorebook/context?teamId=${encodeURIComponent(effectiveTeamKey)}`
+      );
+      if (swrHit?.success && swrHit.team?.scorebookSymbolRules) {
+        return sanitizeScorebookSymbolRules(
+          swrHit.team.scorebookSymbolRules,
+          DEFAULT_TEAM_SCOREBOOK_SYMBOL_RULES
+        );
+      }
+    }
+    return loadCachedTeamSymbolRules(effectiveTeamKey);
+  }, [effectiveTeamKey, initialCloudRules]);
+
   const [rules, setRules] = useState<ScorebookSymbolRules>(
-    DEFAULT_TEAM_SCOREBOOK_SYMBOL_RULES
+    () => initialSwrRules ?? DEFAULT_TEAM_SCOREBOOK_SYMBOL_RULES
   );
   const [isSaving, setIsSaving] = useState(false);
   const [isExtractingAi, setIsExtractingAi] = useState(false);
   const [lastAiSummary, setLastAiSummary] = useState<string | null>(null);
-  const [hasSavedCloud, setHasSavedCloud] = useState(false);
-
-  const effectiveTeamKey = isDemo ? "demo-team" : (teamId || "").trim();
+  const [hasSavedCloud, setHasSavedCloud] = useState<boolean>(() =>
+    Boolean(initialSwrRules)
+  );
 
   useEffect(() => {
     setLastAiSummary(null);
@@ -87,7 +123,19 @@ export function TeamSymbolRulesSettingsSection({
 
   useEffect(() => {
     if (isLoadingTeam) {
-      const cached = loadCachedTeamSymbolRules(effectiveTeamKey);
+      const swrHit = effectiveTeamKey
+        ? peekLiffApiCache<SymbolRulesContextApiResponse>(
+            `/api/liff/scorebook/context?teamId=${encodeURIComponent(effectiveTeamKey)}`
+          )
+        : null;
+      const fromSwr =
+        swrHit?.success && swrHit.team?.scorebookSymbolRules
+          ? sanitizeScorebookSymbolRules(
+              swrHit.team.scorebookSymbolRules,
+              DEFAULT_TEAM_SCOREBOOK_SYMBOL_RULES
+            )
+          : null;
+      const cached = fromSwr ?? loadCachedTeamSymbolRules(effectiveTeamKey);
       const next = cached ?? DEFAULT_TEAM_SCOREBOOK_SYMBOL_RULES;
       setRules(next);
       setHasSavedCloud(Boolean(cached));
@@ -120,12 +168,54 @@ export function TeamSymbolRulesSettingsSection({
       return;
     }
 
-    // 切替先チームにまだクラウド保存ルールがない場合は、前チームの値・補足メモを残さず初期値へ完全リセット
-    setRules(DEFAULT_TEAM_SCOREBOOK_SYMBOL_RULES);
-    setHasSavedCloud(false);
-    saveCachedTeamSymbolRules(null, effectiveTeamKey);
-    saveTeamScoreNameDisplayMode(effectiveTeamKey, "organization");
-    onRulesChange?.(DEFAULT_TEAM_SCOREBOOK_SYMBOL_RULES);
+    let cancelled = false;
+    const contextUrl = `/api/liff/scorebook/context?teamId=${encodeURIComponent(effectiveTeamKey)}`;
+    const cachedSwr = peekLiffApiCache<SymbolRulesContextApiResponse>(contextUrl);
+    if (cachedSwr?.success && cachedSwr.team?.scorebookSymbolRules) {
+      const sanitized = sanitizeScorebookSymbolRules(
+        cachedSwr.team.scorebookSymbolRules,
+        DEFAULT_TEAM_SCOREBOOK_SYMBOL_RULES
+      );
+      setRules(sanitized);
+      setHasSavedCloud(true);
+      saveCachedTeamSymbolRules(sanitized, effectiveTeamKey);
+      saveTeamScoreNameDisplayMode(
+        effectiveTeamKey,
+        sanitized.scoreTeamNameMode ?? "organization"
+      );
+      onRulesChange?.(sanitized);
+    } else {
+      // 切替先チームにまだクラウド保存ルールがない場合は、前チームの値・補足メモを残さず初期値へ完全リセット
+      setRules(DEFAULT_TEAM_SCOREBOOK_SYMBOL_RULES);
+      setHasSavedCloud(false);
+      saveCachedTeamSymbolRules(null, effectiveTeamKey);
+      saveTeamScoreNameDisplayMode(effectiveTeamKey, "organization");
+      onRulesChange?.(DEFAULT_TEAM_SCOREBOOK_SYMBOL_RULES);
+    }
+
+    void fetchLiffJsonSWR<SymbolRulesContextApiResponse>(contextUrl, {
+      onRevalidate: (fresh) => {
+        if (cancelled || !fresh?.success || !fresh.team?.scorebookSymbolRules) {
+          return;
+        }
+        const sanitized = sanitizeScorebookSymbolRules(
+          fresh.team.scorebookSymbolRules,
+          DEFAULT_TEAM_SCOREBOOK_SYMBOL_RULES
+        );
+        setRules(sanitized);
+        setHasSavedCloud(true);
+        saveCachedTeamSymbolRules(sanitized, effectiveTeamKey);
+        saveTeamScoreNameDisplayMode(
+          effectiveTeamKey,
+          sanitized.scoreTeamNameMode ?? "organization"
+        );
+        onRulesChange?.(sanitized);
+      },
+    }).catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
   }, [effectiveTeamKey, initialCloudRules, isDemo, isLoadingTeam, onRulesChange]);
 
   const persistRules = useCallback(
@@ -168,6 +258,7 @@ export function TeamSymbolRulesSettingsSection({
         if (!res.ok || !json.success) {
           throw new Error(json.error || "チーム記号ルールの保存に失敗しました");
         }
+        invalidateLiffApiCache();
         setHasSavedCloud(true);
         if (toastLabel) {
           toast.success(`${toastLabel}をチーム共通ルールとして保存しました`);
@@ -249,6 +340,7 @@ export function TeamSymbolRulesSettingsSection({
         effectiveTeamKey,
         sanitizedAi.scoreTeamNameMode ?? "organization"
       );
+      invalidateLiffApiCache();
       onRulesChange?.(sanitizedAi);
       if (json.summary) {
         setLastAiSummary(json.summary);

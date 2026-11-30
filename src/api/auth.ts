@@ -112,6 +112,10 @@ app.get('/me', async (c) => {
     });
   } catch (error) {
     console.error("[iScore Error]", error);
+    return c.json(
+      { success: false, error: "認証情報の取得中にエラーが発生しました" },
+      500
+    );
   }
 
   return c.json({

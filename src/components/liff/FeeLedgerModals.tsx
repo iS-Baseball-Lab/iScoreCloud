@@ -160,13 +160,38 @@ export function CreateOrEditFeeEventModal(props: {
     setMounted(true);
   }, []);
 
+  const mergedCandidates = useMemo(() => {
+    if (!editingEvent) return candidates;
+    const knownKeys = new Set(candidates.map((c) => c.targetKey));
+    const extras: FeeTargetCandidate[] = [];
+    for (const r of editingEvent.records) {
+      if (knownKeys.has(r.targetKey)) continue;
+      knownKeys.add(r.targetKey);
+      extras.push({
+        targetKey: r.targetKey,
+        targetType: r.targetType,
+        targetId: r.targetId,
+        name: r.targetName,
+        uniformNumber: r.uniformNumber,
+        subLabel:
+          r.parentNames.length > 0
+            ? `保護者：${r.parentNames.join("・")}`
+            : "登録済対象",
+        parentNames: r.parentNames,
+        isOnLeave: false,
+        isMyTarget: r.isMyTarget,
+      });
+    }
+    return extras.length > 0 ? [...candidates, ...extras] : candidates;
+  }, [candidates, editingEvent]);
+
   const playerCandidates = useMemo(
-    () => candidates.filter((c) => c.targetType === "player"),
-    [candidates]
+    () => mergedCandidates.filter((c) => c.targetType === "player"),
+    [mergedCandidates]
   );
   const memberCandidates = useMemo(
-    () => candidates.filter((c) => c.targetType === "member"),
-    [candidates]
+    () => mergedCandidates.filter((c) => c.targetType === "member"),
+    [mergedCandidates]
   );
 
   useEffect(() => {
@@ -192,7 +217,10 @@ export function CreateOrEditFeeEventModal(props: {
       setSelectedKeys(keys);
       const customMap: Record<string, string> = {};
       for (const r of editingEvent.records) {
-        if (r.amount !== editingEvent.defaultAmount) {
+        if (
+          r.status === "confirmed" ||
+          r.amount !== editingEvent.defaultAmount
+        ) {
           customMap[r.targetKey] = String(r.amount);
         }
       }
@@ -606,10 +634,22 @@ export function CreateOrEditFeeEventModal(props: {
                 </span>
               </div>
 
-              {Object.keys(customAmountsMap).length > 0 && (
+              {Object.keys(customAmountsMap).some(
+                (k) => lockedRecordStatusByKey.get(k) !== "confirmed"
+              ) && (
                 <button
                   type="button"
-                  onClick={() => setCustomAmountsMap({})}
+                  onClick={() =>
+                    setCustomAmountsMap((prev) => {
+                      const next: Record<string, string> = {};
+                      for (const [k, val] of Object.entries(prev)) {
+                        if (lockedRecordStatusByKey.get(k) === "confirmed") {
+                          next[k] = val;
+                        }
+                      }
+                      return next;
+                    })
+                  }
                   className="text-[10.5px] font-black text-primary hover:underline cursor-pointer"
                 >
                   全員を基本金額({formatYen(parsedDefaultAmount)})に揃える
@@ -757,6 +797,7 @@ export function CreateOrEditFeeEventModal(props: {
                             min={0}
                             max={1000000}
                             step={100}
+                            disabled={lockedStatus === "confirmed"}
                             value={
                               customVal !== undefined
                                 ? customVal
@@ -770,7 +811,7 @@ export function CreateOrEditFeeEventModal(props: {
                               }));
                             }}
                             aria-label={`${cand.name}の集金金額`}
-                            className="w-20 h-7 px-2 rounded-lg border border-border bg-background text-right text-xs font-black text-foreground tabular-nums"
+                            className="w-20 h-7 px-2 rounded-lg border border-border bg-background text-right text-xs font-black text-foreground tabular-nums disabled:opacity-60 disabled:bg-muted disabled:cursor-not-allowed"
                           />
                         </div>
                       )}

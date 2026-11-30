@@ -40,7 +40,7 @@ export default function LiffToolsIndexPage() {
               グラウンドのベンチ・応援席ですぐ使える専用ツール
             </h2>
             <p className="text-[11px] font-bold text-muted-foreground leading-relaxed">
-              「LINE試合速報」と「スコアAI取込」が稼働中です。配車の作成・編集は「配車・送迎」からご利用いただけます。
+              「LINE試合速報」「スコアAI取込」「応援歌・コール」の全3機能が稼働中です。配車の作成・編集は「配車・送迎」からご利用いただけます。
             </p>
           </div>
         </div>
@@ -50,7 +50,9 @@ export default function LiffToolsIndexPage() {
             const Icon = tool.icon;
             const isCarpool = tool.href.includes("carpool");
             const isLiveTool =
-              tool.id === "scorebook-import" || tool.id === "news-generator";
+              tool.id === "scorebook-import" ||
+              tool.id === "news-generator" ||
+              tool.id === "cheer-songs";
             return (
               <Link
                 key={tool.id}

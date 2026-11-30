@@ -55,7 +55,10 @@ export const teams = sqliteTable('teams', {
   rolePermissionsJson: text('role_permissions_json'), // 規定9役職カスタム・チーム独自役職＆7軸権限設定JSON
   umpireSettingsJson: text('umpire_settings_json'), // 審判スキル設定一覧の対象メンバーカテゴリー設定JSON
   createdAt: integer('created_at', { mode: 'timestamp' }).notNull().default(sql`(strftime('%s', 'now'))`),
-});
+}, (table) => ({
+  orgIdx: index("idx_teams_org_id").on(table.organizationId),
+  createdByIdx: index("idx_teams_created_by").on(table.createdBy),
+}));
 
 // ==========================================
 // 👤 選手名簿（ロースター）テーブル

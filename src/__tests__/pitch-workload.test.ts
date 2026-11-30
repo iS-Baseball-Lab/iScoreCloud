@@ -106,5 +106,35 @@ describe("pitch-workload protection engine", () => {
         dailyLimit: 70,
       }).severity
     ).toBe("none");
+
+    // Same-day doubleheader Game 1 pitches must deduct from daily limit immediately
+    const sameDayPartial = evaluatePreMatchWorkloadWarning({
+      todayPitches: 45,
+      yesterdayPitches: 0,
+      last7DaysPitches: 45,
+      dailyLimit: 70,
+    });
+    expect(sameDayPartial.severity).toBe("caution");
+    expect(sameDayPartial.message).toContain("残り25球");
+
+    const sameDayExhausted = evaluatePreMatchWorkloadWarning({
+      todayPitches: 70,
+      yesterdayPitches: 0,
+      last7DaysPitches: 70,
+      dailyLimit: 70,
+    });
+    expect(sameDayExhausted.severity).toBe("high");
+    expect(sameDayExhausted.message).toContain("上限到達");
+
+    // 2 consecutive prior days pitched -> 3-consecutive-day pitching caution
+    const threeConsecutive = evaluatePreMatchWorkloadWarning({
+      todayPitches: 0,
+      yesterdayPitches: 20,
+      twoDaysAgoPitches: 25,
+      last7DaysPitches: 45,
+      dailyLimit: 70,
+    });
+    expect(threeConsecutive.severity).toBe("caution");
+    expect(threeConsecutive.message).toContain("2日連続登板中");
   });
 });

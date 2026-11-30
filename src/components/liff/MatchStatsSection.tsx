@@ -20,6 +20,7 @@ import { EmptyState } from "@/components/layout/EmptyState";
 import { ScorebookSingleCellThumbnail } from "@/components/liff/ScorebookCellGuideModal";
 import {
   buildTeamEarnedRunDiscrepancyExplanation,
+  formatOfficialBaseballRate,
   formatOfficialEra,
   normalizeRegulationInnings,
   type OfficialPitcherDecisionExplanation,
@@ -1546,13 +1547,15 @@ export function MatchStatsSection({
     [needTables, stats]
   );
 
-  const teamAvgStr = useMemo(() => {
-    if (batterTotal.atBats === 0) return ".000";
-    const val = batterTotal.hits / batterTotal.atBats;
-    const raw = val.toFixed(3);
-    if (raw.startsWith("0.")) return raw.slice(1);
-    return raw;
-  }, [batterTotal.atBats, batterTotal.hits]);
+  const teamAvgStr = useMemo(
+    () =>
+      formatOfficialBaseballRate(
+        batterTotal.hits,
+        batterTotal.atBats,
+        ".000"
+      ),
+    [batterTotal.atBats, batterTotal.hits]
+  );
 
   // 投手成績合計（Web版と同一の全項目＋チーム投球回＋チーム防御率）
   const pitcherTotal = useMemo(

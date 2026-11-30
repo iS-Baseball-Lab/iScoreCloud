@@ -1,7 +1,7 @@
 // filepath: src/app/liff/schedule/page.tsx
 "use client";
 
-import React, { useState, useEffect, useCallback, useMemo } from "react";
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
 import dynamic from "next/dynamic";
 import Link from "next/link";
@@ -397,43 +397,55 @@ export default function LiffSchedulePage() {
   const [filter, setFilter] = useState<"all" | "match" | "practice">("all");
   const [sortOrder, setSortOrder] = useState<"asc" | "desc">("asc");
   const [showPastDates, setShowPastDates] = useState<boolean>(false);
+  const readCachedScheduleForTeam = useCallback(
+    (tid: string) => {
+      if (typeof window === "undefined" || !tid) return null;
+      const rawUid =
+        profile?.userId ||
+        localStorage.getItem("iscore_user_id") ||
+        localStorage.getItem("iscore_userId") ||
+        "";
+      const uid = rawUid === "cached-user" ? "" : rawUid;
+      const uName =
+        profile?.displayName || localStorage.getItem("iscore_user_name") || "";
+      const cachedMid = localStorage.getItem(`iscore_member_id_${tid}`) || "";
+      const schedParams = new URLSearchParams({
+        teamId: tid,
+        userId: uid,
+        userName: uName,
+      });
+      if (cachedMid) schedParams.set("memberId", cachedMid);
+      const hit = peekLiffApiCache<{
+        success: boolean;
+        events?: ScheduleEvent[];
+        specialEvents?: HubSpecialEventSummary[];
+        attendanceStatusConfig?: GroupStatusConfigSummary;
+        scheduleDefaultTimes?: TeamScheduleDefaultTimes;
+      }>(`/api/liff/schedule?${schedParams.toString()}`);
+      if (!hit?.events) return null;
+      return {
+        events: hit.events.map(normalizeScheduleEventRecord),
+        specialEvents: Array.isArray(hit.specialEvents) ? hit.specialEvents : [],
+        attendanceStatusConfig: normalizeGroupStatusSummaryConfig(
+          hit.attendanceStatusConfig
+        ),
+        scheduleDefaultTimes: hit.scheduleDefaultTimes
+          ? normalizeTeamScheduleDefaultTimes(hit.scheduleDefaultTimes)
+          : null,
+      };
+    },
+    [profile?.userId, profile?.displayName]
+  );
+
   const initialCachedSchedule = useMemo(() => {
     if (typeof window === "undefined") return null;
     const tid =
       currentTeam?.id ||
       localStorage.getItem("iscore_selectedTeamId") ||
       "demo-team";
-    const rawUid =
-      profile?.userId ||
-      localStorage.getItem("iscore_user_id") ||
-      localStorage.getItem("iscore_userId") ||
-      "";
-    const uid = rawUid === "cached-user" ? "" : rawUid;
-    const uName = profile?.displayName || localStorage.getItem("iscore_user_name") || "";
-    const cachedMid = localStorage.getItem(`iscore_member_id_${tid}`) || "";
-    const schedParams = new URLSearchParams({
-      teamId: tid,
-      userId: uid,
-      userName: uName,
-    });
-    if (cachedMid) schedParams.set("memberId", cachedMid);
-    const hit = peekLiffApiCache<{
-      success: boolean;
-      events?: ScheduleEvent[];
-      specialEvents?: HubSpecialEventSummary[];
-      attendanceStatusConfig?: GroupStatusConfigSummary;
-      scheduleDefaultTimes?: TeamScheduleDefaultTimes;
-    }>(`/api/liff/schedule?${schedParams.toString()}`);
-    if (!hit?.events) return null;
-    return {
-      events: hit.events.map(normalizeScheduleEventRecord),
-      specialEvents: Array.isArray(hit.specialEvents) ? hit.specialEvents : [],
-      attendanceStatusConfig: normalizeGroupStatusSummaryConfig(hit.attendanceStatusConfig),
-      scheduleDefaultTimes: hit.scheduleDefaultTimes
-        ? normalizeTeamScheduleDefaultTimes(hit.scheduleDefaultTimes)
-        : null,
-    };
-  }, [currentTeam?.id, profile?.userId, profile?.displayName]);
+    return readCachedScheduleForTeam(tid);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const [events, setEvents] = useState<ScheduleEvent[]>(
     () => initialCachedSchedule?.events ?? []
@@ -463,6 +475,8 @@ export default function LiffSchedulePage() {
     () => initialCachedSchedule === null
   );
   const [loadError, setLoadError] = useState<boolean>(false);
+  const hasScheduleDataRef = useRef<boolean>(initialCachedSchedule !== null);
+  const prevTeamIdRef = useRef<string | undefined>(currentTeam?.id);
 
   useEffect(() => {
     setMounted(true);
@@ -531,14 +545,102 @@ export default function LiffSchedulePage() {
   // 👥 各カードでアクティブなグループタブ
   const [activeGroupTabMap, setActiveGroupTabMap] = useState<Record<string, string>>({});
 
+  const effectiveTeamIdForStorage =
+    currentTeam?.id ||
+    (typeof window !== "undefined"
+      ? localStorage.getItem("iscore_selectedTeamId") || "demo-team"
+      : "demo-team");
+  const effectiveUidForStorage = (() => {
+    const raw =
+      profile?.userId ||
+      (typeof window !== "undefined"
+        ? localStorage.getItem("iscore_user_id") ||
+          localStorage.getItem("iscore_userId") ||
+          ""
+        : "");
+    return raw === "cached-user" ? "" : raw;
+  })();
+  const storageScope = `${effectiveTeamIdForStorage}_${effectiveUidForStorage || "anon"}`;
+
+  const myAttStorageKey = useCallback(
+    (evId: string) => `iscore_my_att_${storageScope}_${evId}`,
+    [storageScope]
+  );
+  const childAttStorageKey = useCallback(
+    (evId: string, cId: string) => `iscore_child_att_${storageScope}_${evId}_${cId}`,
+    [storageScope]
+  );
+
+  const initialFamilyCached = useMemo(() => {
+    if (typeof window === "undefined") return null;
+    const uName =
+      profile?.displayName || localStorage.getItem("iscore_user_name") || "";
+    return peekLiffApiCache<{
+      success: boolean;
+      memberId?: string | null;
+      children?: Array<{
+        id: string;
+        name: string;
+        uniformNumber?: string;
+        parentName?: string;
+      }>;
+      attendances?: Record<string, Record<string, AttendanceMarkType | string>>;
+      childGroupMap?: Record<string, Record<string, string>>;
+      parentAttendances?: Record<string, AttendanceMarkType | string>;
+      parentGroupMap?: Record<string, string>;
+    }>(
+      `/api/liff/my-family?teamId=${encodeURIComponent(effectiveTeamIdForStorage)}&userId=${encodeURIComponent(effectiveUidForStorage)}&userName=${encodeURIComponent(uName)}`
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   // ユーザーの立場とお子様リスト
   const [userRole, setUserRole] = useState<"parent" | "coach" | "player" | "staff">("parent");
-  const [children, setChildren] = useState<Array<{ id: string; name: string; uniformNumber?: string; parentName?: string }>>([]);
-  const [memberId, setMemberId] = useState<string | null>(null);
-  const [attendanceMap, setAttendanceMap] = useState<Record<string, AttendanceMarkType | string>>({});
-  const [parentGroupMap, setParentGroupMap] = useState<Record<string, string>>({});
-  const [childAttendanceMap, setChildAttendanceMap] = useState<Record<string, Record<string, AttendanceMarkType | string>>>({});
-  const [childGroupMap, setChildGroupMap] = useState<Record<string, Record<string, string>>>({});
+  const [children, setChildren] = useState<
+    Array<{ id: string; name: string; uniformNumber?: string; parentName?: string }>
+  >(() => {
+    if (
+      initialFamilyCached?.success &&
+      Array.isArray(initialFamilyCached.children) &&
+      initialFamilyCached.children.length > 0
+    ) {
+      const seen = new Set<string>();
+      return initialFamilyCached.children.filter((c) => {
+        if (seen.has(c.id)) return false;
+        seen.add(c.id);
+        return true;
+      });
+    }
+    return [];
+  });
+  const [memberId, setMemberId] = useState<string | null>(
+    () => initialFamilyCached?.memberId ?? null
+  );
+  const [attendanceMap, setAttendanceMap] = useState<
+    Record<string, AttendanceMarkType | string>
+  >(() => {
+    const fromEvents: Record<string, AttendanceMarkType | string> = {};
+    if (initialCachedSchedule?.events) {
+      for (const ev of initialCachedSchedule.events) {
+        if (ev.id && ev.myStatus && ev.myStatus !== "pending") {
+          fromEvents[ev.id] = ev.myStatus;
+        }
+      }
+    }
+    return {
+      ...fromEvents,
+      ...(initialFamilyCached?.parentAttendances || {}),
+    };
+  });
+  const [parentGroupMap, setParentGroupMap] = useState<Record<string, string>>(
+    () => initialFamilyCached?.parentGroupMap ?? {}
+  );
+  const [childAttendanceMap, setChildAttendanceMap] = useState<
+    Record<string, Record<string, AttendanceMarkType | string>>
+  >(() => initialFamilyCached?.attendances ?? {});
+  const [childGroupMap, setChildGroupMap] = useState<
+    Record<string, Record<string, string>>
+  >(() => initialFamilyCached?.childGroupMap ?? {});
 
   // 📝 連絡事項のアコーディオン展開ステート (eventId -> boolean)
   const [expandedMemos, setExpandedMemos] = useState<Record<string, boolean>>({});
@@ -642,18 +744,62 @@ export default function LiffSchedulePage() {
   }, [currentTeam?.id]);
 
   // 👨‍👦 DBの親子関係・お子様データおよび出欠の自動取得
-  const fetchFamilyData = async () => {
+  const fetchFamilyData = useCallback(async () => {
     try {
-      const tid = currentTeam?.id || (typeof window !== "undefined" ? (localStorage.getItem("iscore_selectedTeamId") || "demo-team") : "demo-team");
-      const rawUid = profile?.userId || (typeof window !== "undefined" ? (localStorage.getItem("iscore_user_id") || localStorage.getItem("iscore_userId") || "") : "");
+      const tid =
+        currentTeam?.id ||
+        (typeof window !== "undefined"
+          ? localStorage.getItem("iscore_selectedTeamId") || "demo-team"
+          : "demo-team");
+      const rawUid =
+        profile?.userId ||
+        (typeof window !== "undefined"
+          ? localStorage.getItem("iscore_user_id") ||
+            localStorage.getItem("iscore_userId") ||
+            ""
+          : "");
       const uid = rawUid === "cached-user" ? "" : rawUid;
-      const uName = profile?.displayName || (typeof window !== "undefined" ? (localStorage.getItem("iscore_user_name") || "") : "");
+      const uName =
+        profile?.displayName ||
+        (typeof window !== "undefined"
+          ? localStorage.getItem("iscore_user_name") || ""
+          : "");
+      const familyUrl = `/api/liff/my-family?teamId=${encodeURIComponent(tid)}&userId=${encodeURIComponent(uid)}&userName=${encodeURIComponent(uName)}`;
 
-      if (tid !== "demo-team" && !currentTeam?.isDemo) {
+      const syncFamily = peekLiffApiCache<{
+        success: boolean;
+        memberId?: string | null;
+        children?: Array<{
+          id: string;
+          name: string;
+          uniformNumber?: string;
+          parentName?: string;
+        }>;
+        attendances?: Record<string, Record<string, AttendanceMarkType | string>>;
+        childGroupMap?: Record<string, Record<string, string>>;
+        parentAttendances?: Record<string, AttendanceMarkType | string>;
+        parentGroupMap?: Record<string, string>;
+      }>(familyUrl);
+
+      if (syncFamily?.success) {
+        if (syncFamily.memberId) {
+          setMemberId(syncFamily.memberId);
+        }
+        if (Array.isArray(syncFamily.children) && syncFamily.children.length > 0) {
+          const seen = new Set<string>();
+          setChildren(
+            syncFamily.children.filter((c) => {
+              if (seen.has(c.id)) return false;
+              seen.add(c.id);
+              return true;
+            })
+          );
+        }
+      } else if (tid !== "demo-team" && !currentTeam?.isDemo) {
         setChildren([]);
       }
 
-      const res = await fetch(`/api/liff/my-family?teamId=${tid}&userId=${encodeURIComponent(uid)}&userName=${encodeURIComponent(uName)}`);
+      const res = await fetch(familyUrl);
       if (res.ok) {
         const json = (await res.json()) as {
           success: boolean;
@@ -688,50 +834,99 @@ export default function LiffSchedulePage() {
             setChildren([]);
           }
           if (json.attendances) {
-            setChildAttendanceMap(prev => ({ ...json.attendances, ...prev }));
+            const freshChildAttendances = json.attendances;
+            setChildAttendanceMap((prev) => {
+              const next = { ...prev };
+              for (const [evId, childMap] of Object.entries(freshChildAttendances)) {
+                next[evId] = { ...(prev[evId] || {}), ...childMap };
+                if (typeof window !== "undefined") {
+                  for (const [cId, st] of Object.entries(childMap)) {
+                    try {
+                      if (st === "pending") {
+                        localStorage.removeItem(childAttStorageKey(evId, cId));
+                      } else {
+                        localStorage.setItem(childAttStorageKey(evId, cId), st);
+                      }
+                    } catch {}
+                  }
+                }
+              }
+              return next;
+            });
           }
           if (json.childGroupMap) {
-            setChildGroupMap(prev => ({ ...json.childGroupMap, ...prev }));
+            const freshChildGroups = json.childGroupMap;
+            setChildGroupMap((prev) => {
+              const next = { ...prev };
+              for (const [evId, grpMap] of Object.entries(freshChildGroups)) {
+                next[evId] = { ...(prev[evId] || {}), ...grpMap };
+              }
+              return next;
+            });
           }
 
-          // 自分の出欠・選択グループを復元
+          // 自分の出欠・選択グループを最新DBレスポンス優先で復元
           const parentAtts = json.parentAttendances;
           if (parentAtts && Object.keys(parentAtts).length > 0) {
-            setAttendanceMap(prev => ({ ...parentAtts, ...prev }));
-            setEvents(prev => prev.map(ev => ({
-              ...ev,
-              myStatus: parentAtts[ev.id] || ev.myStatus
-            })));
+            setAttendanceMap((prev) => ({ ...prev, ...parentAtts }));
+            if (typeof window !== "undefined") {
+              for (const [evId, st] of Object.entries(parentAtts)) {
+                try {
+                  if (st === "pending") {
+                    localStorage.removeItem(myAttStorageKey(evId));
+                  } else {
+                    localStorage.setItem(myAttStorageKey(evId), st);
+                  }
+                } catch {}
+              }
+            }
+            setEvents((prev) =>
+              prev.map((ev) => ({
+                ...ev,
+                myStatus:
+                  Object.prototype.hasOwnProperty.call(parentAtts, ev.id)
+                    ? parentAtts[ev.id]
+                    : ev.myStatus,
+              }))
+            );
           }
           if (json.parentGroupMap) {
-            setParentGroupMap(prev => ({ ...json.parentGroupMap, ...prev }));
+            const freshParentGroups = json.parentGroupMap;
+            setParentGroupMap((prev) => ({ ...prev, ...freshParentGroups }));
           }
         }
       }
     } catch (err) {
       console.error("Failed to load family data:", err);
     }
-  };
+  }, [
+    childAttStorageKey,
+    currentTeam?.id,
+    currentTeam?.isDemo,
+    myAttStorageKey,
+    profile?.displayName,
+    profile?.userId,
+  ]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
-    setChildren([]);
-    fetchFamilyData();
-  }, [currentTeam?.id, profile?.displayName, profile?.userId]);
+    void fetchFamilyData();
+  }, [fetchFamilyData]);
 
   const VALID_ATTENDANCE_STATUSES = ["duty", "help", "setup", "game", "present", "late", "partial", "absent"];
 
   const getChildAttendance = (eventId: string, childId: string): AttendanceMarkType | string => {
-    if (childAttendanceMap[eventId]?.[childId] && childAttendanceMap[eventId][childId] !== "pending") {
-      return childAttendanceMap[eventId][childId];
+    const evMap = childAttendanceMap[eventId];
+    if (evMap && Object.prototype.hasOwnProperty.call(evMap, childId)) {
+      return evMap[childId];
     }
     if (typeof window !== "undefined") {
-      const cached = localStorage.getItem(`iscore_child_att_${eventId}_${childId}`);
+      const cached = localStorage.getItem(childAttStorageKey(eventId, childId));
       if (cached && VALID_ATTENDANCE_STATUSES.includes(cached)) {
         return cached as AttendanceMarkType;
       }
     }
-    return childAttendanceMap[eventId]?.[childId] || "pending";
+    return "pending";
   };
 
   const getChildSelectedGroup = (eventId: string, childId: string, defaultGroupId?: string) => {
@@ -739,16 +934,16 @@ export default function LiffSchedulePage() {
   };
 
   const getEventAttendance = (eventId: string, defaultStatus?: string): AttendanceMarkType | string => {
-    if (attendanceMap[eventId] && attendanceMap[eventId] !== "pending") {
+    if (Object.prototype.hasOwnProperty.call(attendanceMap, eventId)) {
       return attendanceMap[eventId];
     }
     if (typeof window !== "undefined") {
-      const cached = localStorage.getItem(`iscore_my_att_${eventId}`);
+      const cached = localStorage.getItem(myAttStorageKey(eventId));
       if (cached && VALID_ATTENDANCE_STATUSES.includes(cached)) {
         return cached as AttendanceMarkType;
       }
     }
-    return attendanceMap[eventId] || defaultStatus || "pending";
+    return defaultStatus || "pending";
   };
 
   const getParentSelectedGroup = (eventId: string, defaultGroupId?: string) => {
@@ -781,7 +976,13 @@ export default function LiffSchedulePage() {
     }
 
     if (typeof window !== "undefined") {
-      localStorage.setItem(`iscore_child_att_${eventId}_${childId}`, status);
+      try {
+        if (status === "pending") {
+          localStorage.removeItem(childAttStorageKey(eventId, childId));
+        } else {
+          localStorage.setItem(childAttStorageKey(eventId, childId), status);
+        }
+      } catch {}
     }
 
     try {
@@ -815,7 +1016,13 @@ export default function LiffSchedulePage() {
     }
 
     if (typeof window !== "undefined") {
-      localStorage.setItem(`iscore_my_att_${eventId}`, status);
+      try {
+        if (status === "pending") {
+          localStorage.removeItem(myAttStorageKey(eventId));
+        } else {
+          localStorage.setItem(myAttStorageKey(eventId), status);
+        }
+      } catch {}
     }
     setEvents((prev) =>
       prev.map((ev) => (ev.id === eventId ? {
@@ -826,7 +1033,7 @@ export default function LiffSchedulePage() {
     );
 
     try {
-      const uid = profile?.userId || (typeof window !== "undefined" ? (localStorage.getItem("iscore_user_id") || localStorage.getItem("iscore_userId") || "") : "");
+      const uid = effectiveUidForStorage;
       const isAttending = status !== "absent" && status !== "pending";
       await fetch("/api/liff/attendance", {
         method: "POST",
@@ -879,12 +1086,24 @@ export default function LiffSchedulePage() {
           : peekLiffApiCache<{
               success: boolean;
               events?: ScheduleEvent[];
+              specialEvents?: HubSpecialEventSummary[];
               attendanceStatusConfig?: GroupStatusConfigSummary;
               scheduleDefaultTimes?: TeamScheduleDefaultTimes;
             }>(url);
         if (syncCached?.events) {
+          setEvents(syncCached.events.map(normalizeScheduleEventRecord));
+          if (Array.isArray(syncCached.specialEvents)) {
+            setSpecialEvents(syncCached.specialEvents);
+          }
+          if (syncCached.attendanceStatusConfig) {
+            setAttendanceStatusConfig(
+              normalizeGroupStatusSummaryConfig(syncCached.attendanceStatusConfig)
+            );
+          }
+          hasScheduleDataRef.current = true;
+          setLoadError(false);
           setIsLoading(false);
-        } else {
+        } else if (!hasScheduleDataRef.current) {
           setIsLoading(true);
         }
         const res = await fetch(
@@ -892,7 +1111,9 @@ export default function LiffSchedulePage() {
           bypassCache ? { headers: { "x-iscore-bypass-cache": "1" } } : undefined
         );
         if (!res.ok) {
-          setLoadError(true);
+          if (!hasScheduleDataRef.current) {
+            setLoadError(true);
+          }
           return;
         }
         const data = (await res.json()) as {
@@ -903,7 +1124,9 @@ export default function LiffSchedulePage() {
           scheduleDefaultTimes?: TeamScheduleDefaultTimes;
         };
         if (data.success === false) {
-          setLoadError(true);
+          if (!hasScheduleDataRef.current) {
+            setLoadError(true);
+          }
           return;
         }
         if (Array.isArray(data.specialEvents)) {
@@ -932,16 +1155,19 @@ export default function LiffSchedulePage() {
             }
           }
           if (Object.keys(map).length > 0) {
-            setAttendanceMap((prev) => ({ ...map, ...prev }));
+            setAttendanceMap((prev) => ({ ...prev, ...map }));
           }
           if (Object.keys(pGrpMap).length > 0) {
-            setParentGroupMap((prev) => ({ ...pGrpMap, ...prev }));
+            setParentGroupMap((prev) => ({ ...prev, ...pGrpMap }));
           }
           setEvents(normalizedEvents);
+          hasScheduleDataRef.current = true;
         }
       } catch (err) {
         console.error("Failed to fetch schedule:", err);
-        setLoadError(true);
+        if (!hasScheduleDataRef.current) {
+          setLoadError(true);
+        }
       } finally {
         setIsLoading(false);
       }
@@ -950,9 +1176,43 @@ export default function LiffSchedulePage() {
   );
 
   useEffect(() => {
+    const nextTid = currentTeam?.id;
+    if (prevTeamIdRef.current && nextTid && prevTeamIdRef.current !== nextTid) {
+      setEditingEvent(null);
+      setSelectedDateStr(null);
+      setAttendanceMap({});
+      setParentGroupMap({});
+      setChildAttendanceMap({});
+      setChildGroupMap({});
+      setMemberId(null);
+      setChildren([]);
+      setExpandedMemos({});
+      setCollapsedAttendance({});
+      setActiveGroupTabMap({});
+
+      const nextCached = readCachedScheduleForTeam(nextTid);
+      if (nextCached) {
+        setEvents(nextCached.events);
+        setSpecialEvents(nextCached.specialEvents);
+        setAttendanceStatusConfig(nextCached.attendanceStatusConfig);
+        if (nextCached.scheduleDefaultTimes) {
+          setScheduleDefaultTimes(nextCached.scheduleDefaultTimes);
+        }
+        hasScheduleDataRef.current = true;
+        setLoadError(false);
+        setIsLoading(false);
+      } else {
+        setEvents([]);
+        setSpecialEvents([]);
+        hasScheduleDataRef.current = false;
+        setLoadError(false);
+        setIsLoading(true);
+      }
+    }
+    prevTeamIdRef.current = nextTid;
     setLoadError(false);
     void loadSchedule();
-  }, [loadSchedule]);
+  }, [currentTeam?.id, loadSchedule, readCachedScheduleForTeam]);
 
   // ✏️ 個別予定の保存ハンドラー
   const handleSaveEventEdit = async () => {
@@ -1603,14 +1863,14 @@ export default function LiffSchedulePage() {
             <button
               type="button"
               onClick={() => setFilter("all")}
-              className={`flex-1 flex items-center justify-center gap-1 py-1.5 px-1 rounded-xl text-xs transition-all cursor-pointer ${
+              className={`flex-1 flex items-center justify-center gap-1 py-1.5 px-1.5 rounded-xl text-xs whitespace-nowrap transition-all cursor-pointer ${
                 filter === "all"
                   ? "bg-card text-foreground shadow-sm border border-border font-black"
                   : "text-muted-foreground hover:text-foreground font-bold border border-transparent"
               }`}
             >
               <span>すべて</span>
-              <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-black leading-none ${
+              <span className={`shrink-0 px-1.5 py-0.2 rounded-full text-[10px] font-black leading-none ${
                 filter === "all" ? "bg-primary/12 text-primary" : "bg-card text-muted-foreground"
               }`}>
                 {eventsInCurrentMonth.length}
@@ -1619,7 +1879,7 @@ export default function LiffSchedulePage() {
             <button
               type="button"
               onClick={() => setFilter("match")}
-              className={`flex-1 py-1.5 rounded-xl text-xs transition-all cursor-pointer ${
+              className={`flex-1 py-1.5 px-1.5 rounded-xl text-xs whitespace-nowrap transition-all cursor-pointer ${
                 filter === "match"
                   ? "bg-card text-foreground shadow-sm border border-border font-black"
                   : "text-muted-foreground hover:text-foreground font-bold border border-transparent"
@@ -1630,7 +1890,7 @@ export default function LiffSchedulePage() {
             <button
               type="button"
               onClick={() => setFilter("practice")}
-              className={`flex-1 py-1.5 rounded-xl text-xs transition-all cursor-pointer ${
+              className={`flex-1 py-1.5 px-1.5 rounded-xl text-xs whitespace-nowrap transition-all cursor-pointer ${
                 filter === "practice"
                   ? "bg-card text-foreground shadow-sm border border-border font-black"
                   : "text-muted-foreground hover:text-foreground font-bold border border-transparent"
@@ -1645,7 +1905,7 @@ export default function LiffSchedulePage() {
             <button
               type="button"
               onClick={() => setShowPastDates(prev => !prev)}
-              className={`flex items-center gap-1 px-2.5 py-2 rounded-2xl text-xs transition-all active:scale-95 cursor-pointer ${
+              className={`flex items-center gap-1 px-2.5 py-2 rounded-2xl text-xs whitespace-nowrap transition-all active:scale-95 cursor-pointer ${
                 showPastDates
                   ? "bg-primary/12 text-primary border border-primary/35 font-black shadow-2xs"
                   : "bg-card text-muted-foreground border border-border hover:text-foreground hover:bg-muted font-bold"
@@ -1654,12 +1914,12 @@ export default function LiffSchedulePage() {
             >
               {showPastDates ? (
                 <>
-                  <Eye className="w-3.5 h-3.5" />
+                  <Eye className="w-3.5 h-3.5 shrink-0" />
                   <span>過去日: 表示中</span>
                 </>
               ) : (
                 <>
-                  <EyeOff className="w-3.5 h-3.5" />
+                  <EyeOff className="w-3.5 h-3.5 shrink-0" />
                   <span>過去日: 非表示</span>
                 </>
               )}
@@ -1669,7 +1929,7 @@ export default function LiffSchedulePage() {
             <button
               type="button"
               onClick={() => setSortOrder(prev => prev === "asc" ? "desc" : "asc")}
-              className="py-2 px-2.5 rounded-2xl bg-card hover:bg-muted text-foreground text-xs font-black border border-border shadow-2xs transition-all active:scale-95 flex items-center gap-1 shrink-0 cursor-pointer"
+              className="py-2 px-2.5 rounded-2xl bg-card hover:bg-muted text-foreground text-xs font-black whitespace-nowrap border border-border shadow-2xs transition-all active:scale-95 flex items-center gap-1 shrink-0 cursor-pointer"
               title={sortOrder === "asc" ? "現在：昇順（直近から）" : "現在：降順（未来から）"}
             >
               <span>{sortOrder === "asc" ? "↑ 昇順" : "↓ 降順"}</span>

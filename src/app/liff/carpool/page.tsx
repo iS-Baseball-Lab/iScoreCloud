@@ -1,7 +1,7 @@
 // filepath: src/app/liff/carpool/page.tsx
 "use client";
 
-import React, { useState, useEffect, useCallback, Suspense } from "react";
+import React, { useState, useEffect, useCallback, useRef, Suspense } from "react";
 import Link from "next/link";
 import dynamic from "next/dynamic";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -12,6 +12,7 @@ import { EmptyState } from "@/components/layout/EmptyState";
 import { LiffDataLoadErrorCard } from "@/components/liff/LiffDataLoadErrorCard";
 import { useLiff, useLiffPermissions } from "@/components/liff/LiffProvider";
 import {
+  fetchLiffJsonSWR,
   invalidateLiffApiCache,
   peekLiffApiCache,
 } from "@/lib/liff/api-cache";
@@ -184,12 +185,39 @@ function LiffCarpoolContent() {
   const [editorInitialEventId, setEditorInitialEventId] = useState<
     string | undefined
   >(undefined);
+  const hasCarpoolDataRef = useRef<boolean>(
+    Boolean(initialCachedCarpool && initialCachedCarpool.success !== false)
+  );
+  const prevTeamIdRef = useRef<string | undefined>(currentTeam?.id);
 
   useEffect(() => {
     setIsTestConvoyMode(false);
     setIsEditorOpen(false);
     setIsShareModalOpen(false);
-  }, [currentTeam?.id]);
+
+    if (prevTeamIdRef.current === currentTeam?.id) return;
+    prevTeamIdRef.current = currentTeam?.id;
+    setLoadError(false);
+
+    if (typeof window === "undefined") return;
+    const nextTid =
+      currentTeam?.id ||
+      localStorage.getItem("iscore_selectedTeamId") ||
+      "demo-team";
+    const evQ = eventIdParam ? `&eventId=${encodeURIComponent(eventIdParam)}` : "";
+    const nextCached = peekLiffApiCache<{ success: boolean; carpool?: CarpoolData }>(
+      `/api/liff/carpool?teamId=${encodeURIComponent(nextTid)}${evQ}`
+    );
+    if (nextCached && nextCached.success !== false) {
+      setCarpoolInfo(nextCached.carpool ?? null);
+      hasCarpoolDataRef.current = true;
+      setIsLoading(false);
+    } else {
+      setCarpoolInfo(null);
+      hasCarpoolDataRef.current = false;
+      setIsLoading(true);
+    }
+  }, [currentTeam?.id, eventIdParam]);
 
   useEffect(() => {
     if (openEditorParam && effectiveCanEditCarpool) {
@@ -201,7 +229,12 @@ function LiffCarpoolContent() {
   const loadCarpool = useCallback(
     async (overrideEventId?: string, bypassCache?: boolean) => {
       try {
-        const teamId = currentTeam?.id || "demo-team";
+        const teamId =
+          currentTeam?.id ||
+          (typeof window !== "undefined"
+            ? localStorage.getItem("iscore_selectedTeamId")
+            : null) ||
+          "demo-team";
         const targetEvId =
           overrideEventId !== undefined ? overrideEventId : eventIdParam;
         const eventQuery = targetEvId
@@ -215,36 +248,41 @@ function LiffCarpoolContent() {
           : null;
         if (syncCached && syncCached.success !== false) {
           setCarpoolInfo(syncCached.carpool ?? null);
+          hasCarpoolDataRef.current = true;
           setLoadError(false);
           setIsLoading(false);
-        } else {
+        } else if (!hasCarpoolDataRef.current) {
           setIsLoading(true);
         }
 
-        const res = await fetch(
-          url,
-          bypassCache ? { headers: { "x-iscore-bypass-cache": "1" } } : undefined
-        );
-        if (!res.ok) {
-          setLoadError(true);
-          return;
-        }
-        const data = (await res.json()) as {
+        const data = await fetchLiffJsonSWR<{
           success: boolean;
           carpool?: CarpoolData;
-        };
+        }>(url, {
+          forceRefresh: Boolean(bypassCache),
+          onRevalidate: (fresh) => {
+            if (fresh.success !== false) {
+              setCarpoolInfo(fresh.carpool ?? null);
+              hasCarpoolDataRef.current = true;
+              setLoadError(false);
+            }
+          },
+        });
         if (data.success === false) {
-          setLoadError(true);
+          if (!hasCarpoolDataRef.current) {
+            setLoadError(true);
+          }
           return;
         }
         setLoadError(false);
-        if (data.carpool) {
-          setCarpoolInfo(data.carpool);
-        } else {
-          setCarpoolInfo(null);
-        }
+        setCarpoolInfo(data.carpool ?? null);
+        hasCarpoolDataRef.current = true;
       } catch (err) {
-        setLoadError(true);
+        if (!hasCarpoolDataRef.current) {
+          setLoadError(true);
+        } else if (bypassCache) {
+          toast.error("配車データの再取得に失敗しました");
+        }
         console.error("Failed to fetch carpool:", err);
       } finally {
         setIsLoading(false);
@@ -586,38 +624,48 @@ function LiffCarpoolContent() {
               <button
                 type="button"
                 onClick={() => setDirection("outbound")}
-                className={`flex-1 py-2 px-2 rounded-xl text-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                className={`flex-1 min-w-0 py-1.5 px-2 rounded-xl text-xs transition-all flex flex-col items-center justify-center gap-0.5 cursor-pointer ${
                   direction === "outbound"
                     ? "bg-card text-foreground shadow-sm border border-border font-black"
                     : "text-muted-foreground hover:text-foreground font-bold border border-transparent"
                 }`}
               >
-                <Car
-                  className={`w-3.5 h-3.5 shrink-0 ${
-                    direction === "outbound"
-                      ? "text-primary"
-                      : "text-muted-foreground"
-                  }`}
-                />
-                <span>行き便 (集合場所 ➔ 目的地)</span>
+                <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                  <Car
+                    className={`w-3.5 h-3.5 shrink-0 ${
+                      direction === "outbound"
+                        ? "text-primary"
+                        : "text-muted-foreground"
+                    }`}
+                  />
+                  <span>行き便</span>
+                </span>
+                <span className="text-[10px] leading-tight opacity-75 whitespace-nowrap">
+                  集合場所 ➔ 目的地
+                </span>
               </button>
               <button
                 type="button"
                 onClick={() => setDirection("return")}
-                className={`flex-1 py-2 px-2 rounded-xl text-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                className={`flex-1 min-w-0 py-1.5 px-2 rounded-xl text-xs transition-all flex flex-col items-center justify-center gap-0.5 cursor-pointer ${
                   direction === "return"
                     ? "bg-card text-foreground shadow-sm border border-border font-black"
                     : "text-muted-foreground hover:text-foreground font-bold border border-transparent"
                 }`}
               >
-                <Car
-                  className={`w-3.5 h-3.5 shrink-0 ${
-                    direction === "return"
-                      ? "text-primary"
-                      : "text-muted-foreground"
-                  }`}
-                />
-                <span>帰り便 (目的地 ➔ 解散場所)</span>
+                <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                  <Car
+                    className={`w-3.5 h-3.5 shrink-0 ${
+                      direction === "return"
+                        ? "text-primary"
+                        : "text-muted-foreground"
+                    }`}
+                  />
+                  <span>帰り便</span>
+                </span>
+                <span className="text-[10px] leading-tight opacity-75 whitespace-nowrap">
+                  目的地 ➔ 解散場所
+                </span>
               </button>
             </div>
 
@@ -847,43 +895,53 @@ function LiffCarpoolContent() {
               <button
                 type="button"
                 onClick={() => setDirection("outbound")}
-                className={`flex-1 py-2 px-2 rounded-xl text-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                className={`flex-1 min-w-0 py-1.5 px-2 rounded-xl text-xs transition-all flex flex-col items-center justify-center gap-0.5 cursor-pointer ${
                   direction === "outbound"
                     ? "bg-card text-foreground shadow-sm border border-border font-black"
                     : "text-muted-foreground hover:text-foreground font-bold border border-transparent"
                 }`}
               >
-                <Car
-                  className={`w-3.5 h-3.5 shrink-0 ${
-                    direction === "outbound"
-                      ? "text-teal-600"
-                      : "text-muted-foreground"
-                  }`}
-                />
-                <span>行き便 (集合場所 ➔ 目的地)</span>
+                <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                  <Car
+                    className={`w-3.5 h-3.5 shrink-0 ${
+                      direction === "outbound"
+                        ? "text-teal-600"
+                        : "text-muted-foreground"
+                    }`}
+                  />
+                  <span>行き便</span>
+                </span>
+                <span className="text-[10px] leading-tight opacity-75 whitespace-nowrap">
+                  集合場所 ➔ 目的地
+                </span>
               </button>
               <button
                 type="button"
                 onClick={() => setDirection("return")}
-                className={`flex-1 py-2 px-2 rounded-xl text-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                className={`flex-1 min-w-0 py-1.5 px-2 rounded-xl text-xs transition-all flex flex-col items-center justify-center gap-0.5 cursor-pointer ${
                   direction === "return"
                     ? "bg-card text-foreground shadow-sm border border-border font-black"
                     : "text-muted-foreground hover:text-foreground font-bold border border-transparent"
                 }`}
               >
-                <RefreshCw
-                  className={`w-3.5 h-3.5 shrink-0 ${
-                    direction === "return"
-                      ? "text-amber-600"
-                      : "text-muted-foreground"
-                  }`}
-                />
-                <span>帰り便 (目的地 ➔ 解散場所)</span>
-                {returnDiffCarCount > 0 && (
-                  <span className="px-1.5 py-0.5 rounded bg-amber-400 text-slate-950 text-[10px] font-black shrink-0 tabular-nums">
-                    変更{returnDiffCarCount}
-                  </span>
-                )}
+                <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 shrink-0 ${
+                      direction === "return"
+                        ? "text-amber-600"
+                        : "text-muted-foreground"
+                    }`}
+                  />
+                  <span>帰り便</span>
+                  {returnDiffCarCount > 0 && (
+                    <span className="px-1.5 py-0.2 rounded bg-amber-400 text-slate-950 text-[9.5px] font-black shrink-0 tabular-nums">
+                      変更{returnDiffCarCount}
+                    </span>
+                  )}
+                </span>
+                <span className="text-[10px] leading-tight opacity-75 whitespace-nowrap">
+                  目的地 ➔ 解散場所
+                </span>
               </button>
             </div>
 
@@ -1263,6 +1321,7 @@ function LiffCarpoolContent() {
         <CarpoolSummaryShareModal
           isOpen={isShareModalOpen}
           carpool={carpoolInfo}
+          teamId={currentTeam?.id || null}
           liff={liff}
           onClose={() => setIsShareModalOpen(false)}
         />

@@ -223,6 +223,43 @@ app.get('/:id/all-matches', async (c) => {
   }
 });
 
+interface RawCalendarMatchRow {
+  id: string;
+  date: string;
+  opponent: string;
+  myScore: number;
+  opponentScore: number;
+  matchType: string;
+  status: string;
+  battingOrder: string | null;
+  venueName: string | null;
+  venueShortName: string | null;
+}
+
+interface RawCalendarEventRow {
+  id: string;
+  title: string;
+  startAt: number | string | null;
+  endAt: number | string | null;
+  eventType: string | null;
+  amType: string | null;
+  pmType: string | null;
+  description: string | null;
+  location: string | null;
+  dutyGroup: string | null;
+  pmStartAt: string | null;
+  pmEndAt: string | null;
+  pmLocation: string | null;
+  status: string | null;
+}
+
+interface RawCalendarVenueRow {
+  id: string;
+  name: string;
+  shortName: string | null;
+  mapUrl: string | null;
+}
+
 // チームの全試合予定と結果、および出欠日程を取得するAPI（カレンダー用）
 app.get('/:id/calendar-matches', async (c) => {
   const teamId = c.req.param('id');
@@ -235,7 +272,7 @@ app.get('/:id/calendar-matches', async (c) => {
       FROM matches m
       LEFT JOIN venues v ON m.venue_id = v.id
       WHERE m.team_id = ?
-    `).bind(teamId).all();
+    `).bind(teamId).all<RawCalendarMatchRow>();
 
     // 2. events (出欠日程) を取得
     const { results: eventsList } = await c.env.DB.prepare(`
@@ -245,16 +282,17 @@ app.get('/:id/calendar-matches', async (c) => {
              pm_end_at as pmEndAt, pm_location as pmLocation, status
       FROM events
       WHERE team_id = ?
-    `).bind(teamId).all();
+    `).bind(teamId).all<RawCalendarEventRow>();
 
-    // 2.5. venues (球場マスタ) を取得
+    // 2.5. venues (球場マスタ) を取得（自チームおよび所属クラブのテナントに厳格スコープ）
     const { results: venuesList } = await c.env.DB.prepare(`
       SELECT id, name, short_name as shortName, map_url as mapUrl
       FROM venues
-    `).all();
+      WHERE team_id = ? OR organization_id = (SELECT organization_id FROM teams WHERE id = ?)
+    `).bind(teamId, teamId).all<RawCalendarVenueRow>();
 
     // 3. 試合データを共通形式に整形
-    const formattedMatches = matchesList.map((m: any) => ({
+    const formattedMatches = (matchesList || []).map((m) => ({
       id: m.id,
       type: 'match',
       source: 'match',
@@ -271,7 +309,8 @@ app.get('/:id/calendar-matches', async (c) => {
     }));
 
     // 4. イベントデータを共通形式に整形
-    const formattedEvents = eventsList.map((e: any) => {
+    const safeVenues = venuesList || [];
+    const formattedEvents = (eventsList || []).map((e) => {
       let dateObj: Date;
       if (typeof e.startAt === 'number') {
         const val = e.startAt;
@@ -300,20 +339,24 @@ app.get('/:id/calendar-matches', async (c) => {
       const dateStr = `${y}-${month}-${d}`;
 
       // 場所に対応する球場マスタを探し、map_urlを紐づける
-      const matchedVenue = venuesList.find((v: any) => 
-        e.location && (
-          e.location === v.name || 
-          e.location === v.shortName || 
-          (v.name && e.location.includes(v.name)) || 
-          (v.shortName && e.location.includes(v.shortName))
+      const matchedVenue = safeVenues.find((v) =>
+        Boolean(
+          e.location && (
+            e.location === v.name ||
+            e.location === v.shortName ||
+            (v.name && e.location.includes(v.name)) ||
+            (v.shortName && e.location.includes(v.shortName))
+          )
         )
       );
-      const pmMatchedVenue = venuesList.find((v: any) => 
-        e.pmLocation && (
-          e.pmLocation === v.name || 
-          e.pmLocation === v.shortName || 
-          (v.name && e.pmLocation.includes(v.name)) || 
-          (v.shortName && e.pmLocation.includes(v.shortName))
+      const pmMatchedVenue = safeVenues.find((v) =>
+        Boolean(
+          e.pmLocation && (
+            e.pmLocation === v.name ||
+            e.pmLocation === v.shortName ||
+            (v.name && e.pmLocation.includes(v.name)) ||
+            (v.shortName && e.pmLocation.includes(v.shortName))
+          )
         )
       );
 
@@ -343,8 +386,9 @@ app.get('/:id/calendar-matches', async (c) => {
     allItems.sort((a, b) => a.date.localeCompare(b.date));
 
     return c.json(allItems);
-  } catch (e: any) {
-    return c.json({ error: 'スケジュールの取得に失敗しました', details: e.message }, 500);
+  } catch (e: unknown) {
+    const details = e instanceof Error ? e.message : String(e);
+    return c.json({ error: 'スケジュールの取得に失敗しました', details }, 500);
   }
 });
 

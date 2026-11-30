@@ -643,5 +643,32 @@ describe("special-events-schema", () => {
     expect(summaryWithSite).toContain(
       "🗺️ 地図・会場: https://maps.google.com/?q=35.5308,139.6969"
     );
+
+    // 6. javascript:/data: XSS URLは .ok 検証により完全遮断される
+    const xssAttempt = resolveSpecialEventMapInfo({
+      location: "",
+      locationUrl: "javascript:alert(1)",
+      venueSiteUrl: "data:text/html,<script>alert(1)</script>",
+      embedMapUrl: "javascript:alert(2)",
+    });
+    expect(xssAttempt.hasVenueOrLink).toBe(false);
+    expect(xssAttempt.hasMapEmbed).toBe(false);
+    expect(xssAttempt.embedUrl).toBe("");
+    expect(xssAttempt.externalSiteUrl).toBe("");
+    expect(xssAttempt.venueSiteUrl).toBe("");
+
+    // 7. CSV数式インジェクション防御（先頭 = / + / - / @ のシングルクォート無害化）
+    const baseEv = demo.events[0]!;
+    const firstHousehold = baseEv.households[0]!;
+    const csvSafe = buildSpecialEventCsvContent({
+      ...baseEv,
+      households: [
+        {
+          ...firstHousehold,
+          comment: "=HYPERLINK(\"https://evil.example\",\"click\")",
+        },
+      ],
+    });
+    expect(csvSafe).toContain("'=HYPERLINK");
   });
 });

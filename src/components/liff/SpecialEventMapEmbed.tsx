@@ -18,7 +18,11 @@ import {
   normalizeRawMapUrlInput,
 } from "@/lib/google-maps";
 import { resolveVenueSiteLabel } from "@/lib/liff/special-events-schema";
-import { cn, validateSafeHttpUrl } from "@/lib/utils";
+import {
+  cn,
+  sanitizeSafeExternalHref,
+  validateSafeHttpUrl,
+} from "@/lib/utils";
 
 const CLIENT_RESOLVED_EMBED_CACHE = new Map<string, string>();
 
@@ -48,7 +52,7 @@ export function isGoogleMapsFamilyUrl(urlStr: string): boolean {
 function sanitizeSafeExternalVenueUrl(raw?: string | null): string {
   const cleaned = normalizeRawMapUrlInput(raw);
   if (!cleaned) return "";
-  return validateSafeHttpUrl(cleaned) ? cleaned : "";
+  return validateSafeHttpUrl(cleaned, { allowEmpty: false }).ok ? cleaned : "";
 }
 
 export interface ResolvedSpecialEventMapInfo {
@@ -78,9 +82,14 @@ export function resolveSpecialEventMapInfo(params: {
   const layer = params.layer || "roadmap";
 
   const isGoogleUrl = isGoogleMapsFamilyUrl(normalizedUrl);
+  const rawProvidedEmbed = (params.embedMapUrl || "").trim();
+  const safeProvidedEmbed = validateSafeHttpUrl(rawProvidedEmbed, {
+    allowEmpty: false,
+  }).ok
+    ? rawProvidedEmbed
+    : "";
   const directEmbed =
-    (params.embedMapUrl || "").trim() ||
-    buildGoogleMapsEmbedFromUrl(normalizedUrl);
+    safeProvidedEmbed || buildGoogleMapsEmbedFromUrl(normalizedUrl);
 
   const canToggleLayer =
     Boolean(directEmbed) &&
@@ -93,7 +102,7 @@ export function resolveSpecialEventMapInfo(params: {
       : directEmbed;
 
   const pinTarget = extractDirectionsTargetFromUrl(
-    directEmbed || normalizedUrl
+    directEmbed || (isGoogleUrl ? normalizedUrl : "")
   );
   const navTarget = pinTarget || (directEmbed ? cleanLocation : "");
 
@@ -108,10 +117,10 @@ export function resolveSpecialEventMapInfo(params: {
               navTarget
             )}`
           : "https://maps.google.com";
-      } else {
+      } else if (validateSafeHttpUrl(normalizedUrl, { allowEmpty: false }).ok) {
         externalMapUrl = normalizedUrl;
       }
-    } else if (validateSafeHttpUrl(normalizedUrl)) {
+    } else if (validateSafeHttpUrl(normalizedUrl, { allowEmpty: false }).ok) {
       externalSiteUrl = normalizedUrl;
     }
   }
@@ -127,7 +136,7 @@ export function resolveSpecialEventMapInfo(params: {
 
   return {
     hasVenueOrLink: Boolean(
-      cleanLocation || normalizedUrl || directEmbed || effectiveVenueSiteUrl
+      cleanLocation || externalMapUrl || directEmbed || effectiveVenueSiteUrl
     ),
     hasMapEmbed: Boolean(embedUrl),
     embedUrl,
@@ -305,16 +314,30 @@ export function SpecialEventLocationMapCard({
     return () => observer.disconnect();
   }, [eager, previewOnly, shouldMountMap, showMapFrame]);
 
+  const safeExternalSiteHref = sanitizeSafeExternalHref(
+    mapInfo.externalSiteUrl,
+    ""
+  );
+  const safeVenueSiteHref = sanitizeSafeExternalHref(mapInfo.venueSiteUrl, "");
+  const safeExternalMapHref = sanitizeSafeExternalHref(
+    mapInfo.externalMapUrl,
+    ""
+  );
+  const safeDirectionsHref = sanitizeSafeExternalHref(
+    mapInfo.directionsUrl,
+    ""
+  );
+
   if (previewOnly) {
     if (!normalizedInputUrl) return null;
     if (!mapInfo.hasMapEmbed && !isResolvingShortUrl) {
-      if (mapInfo.externalSiteUrl) {
+      if (safeExternalSiteHref) {
         return (
           <div className="px-3 py-2.5 rounded-xl border border-amber-500/35 bg-amber-500/5 space-y-2 text-[11px]">
             <p className="font-bold text-foreground leading-snug">
               {onMoveToVenueSiteUrl
                 ? `「${resolveVenueSiteLabel(
-                    mapInfo.externalSiteUrl
+                    safeExternalSiteHref
                   )}」のURLが入力されています（上の「食べログ・お店サイトURL」欄へ移すとGoogleマップも併用できます）`
                 : "外部WebページURLとして案内ボタンを表示します（地図埋め込みはGoogleマップURLで有効）"}
             </p>
@@ -322,14 +345,14 @@ export function SpecialEventLocationMapCard({
               {onMoveToVenueSiteUrl && (
                 <button
                   type="button"
-                  onClick={() => onMoveToVenueSiteUrl(mapInfo.externalSiteUrl)}
+                  onClick={() => onMoveToVenueSiteUrl(safeExternalSiteHref)}
                   className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[10px] font-black whitespace-nowrap cursor-pointer"
                 >
                   お店サイトURL欄へ移動
                 </button>
               )}
               <a
-                href={mapInfo.externalSiteUrl}
+                href={safeExternalSiteHref}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="px-2 py-1 rounded-lg bg-slate-800 text-white text-[10px] font-black inline-flex items-center gap-1 whitespace-nowrap shrink-0"
@@ -356,9 +379,9 @@ export function SpecialEventLocationMapCard({
             <MapPin className="w-3.5 h-3.5 text-sky-400 shrink-0" />
             <span className="truncate">案内ページに表示される地図プレビュー</span>
           </span>
-          {mapInfo.externalMapUrl && (
+          {safeExternalMapHref && (
             <a
-              href={mapInfo.externalMapUrl}
+              href={safeExternalMapHref}
               target="_blank"
               rel="noopener noreferrer"
               className="px-2 py-0.5 rounded-md bg-[#1A73E8] hover:bg-[#1557B0] text-white text-[9.5px] font-black inline-flex items-center gap-0.5 whitespace-nowrap shrink-0"
@@ -421,10 +444,10 @@ export function SpecialEventLocationMapCard({
   }
 
   const hasActionButtons = Boolean(
-    mapInfo.venueSiteUrl ||
+    safeVenueSiteHref ||
       (collapsible && mapInfo.hasMapEmbed) ||
-      (mapInfo.directionsUrl && mapInfo.hasMapEmbed) ||
-      mapInfo.externalMapUrl
+      (safeDirectionsHref && mapInfo.hasMapEmbed) ||
+      safeExternalMapHref
   );
 
   return (
@@ -450,9 +473,9 @@ export function SpecialEventLocationMapCard({
 
         {hasActionButtons && (
           <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-border/60">
-            {mapInfo.venueSiteUrl && (
+            {safeVenueSiteHref && (
               <a
-                href={mapInfo.venueSiteUrl}
+                href={safeVenueSiteHref}
                 target="_blank"
                 rel="noopener noreferrer"
                 className={cn(
@@ -484,9 +507,9 @@ export function SpecialEventLocationMapCard({
               </button>
             )}
 
-            {mapInfo.directionsUrl && mapInfo.hasMapEmbed && (
+            {safeDirectionsHref && mapInfo.hasMapEmbed && (
               <a
-                href={mapInfo.directionsUrl}
+                href={safeDirectionsHref}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="px-2.5 py-1.5 rounded-lg border border-border bg-card hover:bg-muted text-foreground text-[10.5px] font-black inline-flex items-center gap-1 whitespace-nowrap"
@@ -496,9 +519,9 @@ export function SpecialEventLocationMapCard({
               </a>
             )}
 
-            {mapInfo.externalMapUrl && (
+            {safeExternalMapHref && (
               <a
-                href={mapInfo.externalMapUrl}
+                href={safeExternalMapHref}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="px-2.5 py-1.5 rounded-lg bg-[#1A73E8] hover:bg-[#1557B0] text-white text-[10.5px] font-black inline-flex items-center gap-1 whitespace-nowrap"

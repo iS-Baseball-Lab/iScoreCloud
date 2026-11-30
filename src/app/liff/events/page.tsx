@@ -46,6 +46,7 @@ import {
   useScoreTeamDisplayName,
 } from "@/components/liff/LiffProvider";
 import {
+  LIFF_CACHE_INVALIDATED_EVENT,
   fetchLiffJsonSWR,
   invalidateLiffApiCache,
   peekLiffApiCache,
@@ -185,6 +186,7 @@ function LiffSpecialEventsContent() {
     canMutate,
     canEditSchedule,
     canManagePlayers,
+    canManageOps,
     canManageTeam,
     isDemoMode,
   } = useLiffPermissions();
@@ -255,7 +257,12 @@ function LiffSpecialEventsContent() {
   const didAutoFocusRef = useRef<string>("");
 
   const effectiveCanEdit =
-    canEditSchedule || canManagePlayers || canManageTeam || isDemoMode || isDemo;
+    canEditSchedule ||
+    canManagePlayers ||
+    canManageOps ||
+    canManageTeam ||
+    isDemoMode ||
+    isDemo;
   const effectiveCanRespond = canMutate || isDemoMode || isDemo;
 
   const applyApiData = useCallback((data: SpecialEventsApiResponse) => {
@@ -325,17 +332,29 @@ function LiffSpecialEventsContent() {
 
   useEffect(() => {
     const onResume = () => {
-      if (!hasLoadedRef.current) {
+      if (!hasLoadedRef.current || loadError) {
+        void loadEvents(true);
+      } else if (activeTeamId !== "demo-team" && !isDemo) {
+        void loadEvents(false);
+      }
+    };
+    const onCacheInvalidated = () => {
+      if (activeTeamId !== "demo-team" && !isDemo) {
         void loadEvents(true);
       }
     };
     window.addEventListener("online", onResume);
     window.addEventListener(LIFF_WEBVIEW_RESUMED_EVENT, onResume);
+    window.addEventListener(LIFF_CACHE_INVALIDATED_EVENT, onCacheInvalidated);
     return () => {
       window.removeEventListener("online", onResume);
       window.removeEventListener(LIFF_WEBVIEW_RESUMED_EVENT, onResume);
+      window.removeEventListener(
+        LIFF_CACHE_INVALIDATED_EVENT,
+        onCacheInvalidated
+      );
     };
-  }, [loadEvents]);
+  }, [activeTeamId, isDemo, loadError, loadEvents]);
 
   useEffect(() => {
     if (shouldOpenNew && effectiveCanEdit) {
@@ -1521,6 +1540,7 @@ function LiffSpecialEventsContent() {
           event={respondingEvent}
           initialHouseholdKey={respondingHouseholdKey}
           myHouseholdKey={myHouseholdKey}
+          canProxyEdit={effectiveCanEdit}
           isSubmitting={isSubmittingResponse}
           onClose={() => {
             setRespondingEventId(null);

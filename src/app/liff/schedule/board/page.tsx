@@ -6,6 +6,7 @@ import { createPortal } from "react-dom";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import dynamic from "next/dynamic";
 import { LiffHeader } from "@/components/liff/LiffHeader";
+import { LiffDataLoadErrorCard } from "@/components/liff/LiffDataLoadErrorCard";
 import { ImportantNoticeBanner } from "@/components/liff/ImportantNoticeBanner";
 import { useLiff, useLiffPermissions } from "@/components/liff/LiffProvider";
 
@@ -731,7 +732,26 @@ function AttendanceMatrixBoardContent() {
   }, [urlGroupTab, urlMonthParam]);
 
   // メンバー並び順状態
-  const [memberSortOrder, setMemberSortOrder] = useState<MemberSortOrderMap>({});
+  const [memberSortOrder, setMemberSortOrder] = useState<MemberSortOrderMap>(() => {
+    if (typeof window === "undefined") {
+      return initialCachedMatrix?.memberSortOrder ?? {};
+    }
+    const tid =
+      currentTeam?.id ||
+      localStorage.getItem("iscore_selectedTeamId") ||
+      "demo-team";
+    let base: MemberSortOrderMap = {};
+    try {
+      const localSaved = localStorage.getItem(`iscore_matrix_order_${tid}`);
+      if (localSaved) {
+        base = JSON.parse(localSaved) as MemberSortOrderMap;
+      }
+    } catch {}
+    if (initialCachedMatrix?.memberSortOrder) {
+      base = { ...base, ...initialCachedMatrix.memberSortOrder };
+    }
+    return base;
+  });
   const [isOrderModalOpen, setIsOrderModalOpen] = useState(false);
   const [orderModalGroup, setOrderModalGroup] = useState<SortGroupKey>("player");
   const [tempOrders, setTempOrders] = useState<Record<SortGroupKey, MemberPerson[]>>({
@@ -742,6 +762,9 @@ function AttendanceMatrixBoardContent() {
   });
   const [isSavingOrder, setIsSavingOrder] = useState(false);
   const [mounted, setMounted] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const hasMatrixDataRef = useRef<boolean>(Boolean(initialCachedMatrix));
+  const prevTeamIdRef = useRef<string | undefined>(currentTeam?.id);
 
   useEffect(() => {
     setMounted(true);
@@ -775,8 +798,28 @@ function AttendanceMatrixBoardContent() {
   const [isLegendMeaningOpen, setIsLegendMeaningOpen] = useState(false);
 
   // 🏷️ メンバーサブラベル（班・役職等）状態
-  const [memberSubLabels, setMemberSubLabels] = useState<Record<string, string>>({});
+  const [memberSubLabels, setMemberSubLabels] = useState<Record<string, string>>(() => {
+    if (typeof window === "undefined") {
+      return initialCachedMatrix?.memberSubLabels ?? {};
+    }
+    const tid =
+      currentTeam?.id ||
+      localStorage.getItem("iscore_selectedTeamId") ||
+      "demo-team";
+    let base: Record<string, string> = {};
+    try {
+      const localSaved = localStorage.getItem(`iscore_matrix_sublabels_${tid}`);
+      if (localSaved) {
+        base = JSON.parse(localSaved) as Record<string, string>;
+      }
+    } catch {}
+    if (initialCachedMatrix?.memberSubLabels) {
+      base = { ...base, ...initialCachedMatrix.memberSubLabels };
+    }
+    return base;
+  });
   const [isSubLabelsModalOpen, setIsSubLabelsModalOpen] = useState(false);
+  const [isConfirmClearSubLabelsOpen, setIsConfirmClearSubLabelsOpen] = useState(false);
   const [subLabelsModalGroup, setSubLabelsModalGroup] = useState<SortGroupKey>("player");
   const [tempSubLabels, setTempSubLabels] = useState<Record<string, string>>({});
   const [isSavingSubLabels, setIsSavingSubLabels] = useState(false);
@@ -824,14 +867,6 @@ function AttendanceMatrixBoardContent() {
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [isToolsSheetOpen, setIsToolsSheetOpen] = useState(false);
   const [isPageShareModalOpen, setIsPageShareModalOpen] = useState(false);
-
-  useEffect(() => {
-    setSharingSummaryEvent(null);
-    setIsLegendMeaningOpen(false);
-    setIsToolsSheetOpen(false);
-    setIsPageShareModalOpen(false);
-    setIsSearchOpen(false);
-  }, [currentTeam?.id]);
 
   const handleBackNavigation = useCallback(() => {
     if (canGoBackInLiff()) {
@@ -1038,9 +1073,83 @@ function AttendanceMatrixBoardContent() {
         effectiveSubLabels = { ...effectiveSubLabels, ...data.memberSubLabels };
       }
       setMemberSubLabels(effectiveSubLabels);
+      hasMatrixDataRef.current = true;
+      setLoadError(null);
     },
     []
   );
+
+  // チーム切替時: 全モーダルを閉じ、次チームのキャッシュ即時復元または旧チームデータをクリア
+  useEffect(() => {
+    if (prevTeamIdRef.current === currentTeam?.id) return;
+    prevTeamIdRef.current = currentTeam?.id;
+
+    setEditingCell(null);
+    setViewingComment(null);
+    setEditingDayNote(null);
+    setIsOrderModalOpen(false);
+    setIsStatusConfigModalOpen(false);
+    setIsSubLabelsModalOpen(false);
+    setIsConfirmClearSubLabelsOpen(false);
+    setEditingSingleSubLabel(null);
+    setSharingSummaryEvent(null);
+    setIsLegendMeaningOpen(false);
+    setIsToolsSheetOpen(false);
+    setIsPageShareModalOpen(false);
+    setIsSearchOpen(false);
+    setIsManagerOverrideMode(false);
+    setLoadError(null);
+
+    if (typeof window === "undefined") return;
+    const nextTid =
+      currentTeam?.id ||
+      localStorage.getItem("iscore_selectedTeamId") ||
+      "demo-team";
+    const rawUid =
+      profile?.userId ||
+      localStorage.getItem("iscore_user_id") ||
+      localStorage.getItem("iscore_userId") ||
+      "";
+    const effectiveUid = rawUid === "cached-user" ? "" : rawUid;
+    const effectiveName = profile?.displayName || localStorage.getItem("iscore_user_name") || "";
+    const cachedMemberId = localStorage.getItem(`iscore_member_id_${nextTid}`) || "";
+    const params = new URLSearchParams({
+      teamId: nextTid,
+      userId: effectiveUid,
+      userName: effectiveName,
+    });
+    if (cachedMemberId) params.set("memberId", cachedMemberId);
+    const nextCached = peekLiffApiCache<AttendanceMatrixApiResponse>(
+      `/api/liff/attendance-matrix?${params.toString()}`
+    );
+    const nextHasId = Boolean(
+      nextCached?.success &&
+        (nextCached.myInfo?.memberId ||
+          (nextCached.myInfo?.memberIds && nextCached.myInfo.memberIds.length > 0) ||
+          (nextCached.myInfo?.playerIds && nextCached.myInfo.playerIds.length > 0) ||
+          nextCached.isDemo)
+    );
+    if (nextCached && nextHasId) {
+      applyMatrixPayload(nextCached, nextTid, true);
+      setIsLoading(false);
+    } else {
+      hasMatrixDataRef.current = false;
+      setEvents([]);
+      setGroups({ players: [], parents: [], mothers: [], fathers: [], staff: [] });
+      setMatrix({});
+      setMemberSortOrder({});
+      setMemberSubLabels({});
+      setMyInfo({
+        memberId: null,
+        memberIds: [],
+        playerIds: [],
+        isITAdmin: false,
+        isManager: false,
+        name: "",
+      });
+      setIsLoading(true);
+    }
+  }, [applyMatrixPayload, currentTeam?.id, profile?.userId, profile?.displayName]);
 
   // データ取得（SWRキャッシュ即時表示 ＋ バックグラウンド最新化で古い権限キャッシュ固定化を完全防止）
   const loadMatrixData = useCallback(
@@ -1083,9 +1192,10 @@ function AttendanceMatrixBoardContent() {
         applyMatrixPayload(cached, teamId, true);
         setSelectedGroupTab((prev) => prev ?? "father");
         setIsLoading(false);
-      } else {
+      } else if (!hasMatrixDataRef.current) {
         setIsLoading(true);
       }
+      setLoadError(null);
 
       try {
         const shouldForce =
@@ -1101,6 +1211,9 @@ function AttendanceMatrixBoardContent() {
       } catch (err) {
         console.error("Matrix load error:", err);
         if (!cached) {
+          if (!hasMatrixDataRef.current) {
+            setLoadError("出欠一覧表データの読み込みに失敗しました");
+          }
           toast.error("出欠一覧表データの読み込みに失敗しました");
         }
       } finally {
@@ -2018,6 +2131,16 @@ function AttendanceMatrixBoardContent() {
           <div className="flex-1 flex flex-col items-center justify-center gap-2 p-6 bg-card">
             <Loader2 className="w-5 h-5 animate-spin text-primary" />
             <p className="text-[11px] text-muted-foreground font-bold">出欠一覧表を読み込み中...</p>
+          </div>
+        ) : loadError && events.length === 0 ? (
+          <div className="flex-1 flex flex-col items-center justify-center p-4 bg-background">
+            <div className="w-full max-w-md">
+              <LiffDataLoadErrorCard
+                title="出欠一覧表データの取得に失敗しました"
+                description="通信状況をご確認のうえ、再読み込みをお試しください。"
+                onRetry={() => void loadMatrixData(true)}
+              />
+            </div>
           </div>
         ) : filteredEvents.length === 0 ? (
           <div className="flex-1 flex flex-col items-center justify-center p-6 text-center bg-card">
@@ -3014,14 +3137,17 @@ function AttendanceMatrixBoardContent() {
             💬 コメント・連絡事項閲覧モーダル (閲覧専用・権限なし時用)
             ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */}
         {viewingComment && (
-          <div className="fixed inset-0 z-[9999] flex items-center justify-center p-3.5 bg-slate-950/60 animate-in fade-in duration-200">
+          <div className="fixed inset-0 z-[9999] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/60 animate-in fade-in duration-150">
             <div
               className="absolute inset-0"
               onClick={() => setViewingComment(null)}
             />
-            <div className="relative w-full max-w-sm rounded-2xl border border-border bg-card shadow-xl overflow-hidden animate-in zoom-in-95 duration-150">
+            <div
+              className="relative w-full sm:max-w-sm rounded-t-2xl sm:rounded-2xl border border-border bg-card shadow-xl overflow-hidden flex flex-col max-h-[88dvh] sm:max-h-[88vh]"
+              onClick={(e) => e.stopPropagation()}
+            >
               {/* モーダルヘッダー */}
-              <div className="bg-[#0f172a] text-slate-50 border-b-[3px] border-teal-500 px-4 py-3 flex items-start justify-between gap-2">
+              <div className="bg-[#0f172a] text-slate-50 border-b-[3px] border-teal-500 px-4 py-3 flex items-start justify-between gap-2 shrink-0">
                 <div className="flex items-center gap-2.5 min-w-0">
                   <div className="w-7 h-7 rounded-lg bg-teal-500/20 text-teal-300 border border-teal-400/30 flex items-center justify-center shrink-0">
                     <MessageSquare className="w-4 h-4" />
@@ -3068,7 +3194,7 @@ function AttendanceMatrixBoardContent() {
                 </button>
               </div>
 
-              <div className="p-4 sm:p-5 space-y-3.5">
+              <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 space-y-3.5 no-scrollbar">
                 {/* 出欠ステータス & グループ情報 */}
                 <div className="flex items-start justify-between gap-2 p-2.5 rounded-xl bg-muted/35 border border-border">
                   <div className="flex items-start gap-2 min-w-0 flex-1">
@@ -3137,12 +3263,13 @@ function AttendanceMatrixBoardContent() {
                 <p className="text-[10px] text-muted-foreground/80 text-center font-bold">
                   ※ 出欠の変更はご本人・ご家族、または管理者のみ可能です
                 </p>
+              </div>
 
-                {/* 閉じるボタン */}
+              <div className="px-4 py-3 pb-[max(env(safe-area-inset-bottom),20px)] sm:pb-3.5 border-t border-border bg-card shrink-0">
                 <button
                   type="button"
                   onClick={() => setViewingComment(null)}
-                  className="w-full py-2.5 rounded-xl bg-card hover:bg-muted text-foreground font-black text-xs active:scale-95 transition-all border border-border"
+                  className="w-full py-2.5 rounded-xl bg-card hover:bg-muted text-foreground font-black text-xs active:scale-95 transition-all border border-border cursor-pointer"
                 >
                   閉じる
                 </button>
@@ -3155,13 +3282,16 @@ function AttendanceMatrixBoardContent() {
             📝 日別メモ・備考入力モーダル
             ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */}
         {editingDayNote && (
-          <div className="fixed inset-0 z-[9990] flex items-center justify-center p-3.5 bg-slate-950/60 animate-in fade-in duration-200">
+          <div className="fixed inset-0 z-[9999] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/60 animate-in fade-in duration-150">
             <div
               className="absolute inset-0"
               onClick={() => !isSavingDayNote && setEditingDayNote(null)}
             />
 
-            <div className="relative w-full max-w-md rounded-2xl border border-border bg-card shadow-xl overflow-hidden flex flex-col max-h-[85vh]">
+            <div
+              className="relative w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl border border-border bg-card shadow-xl overflow-hidden flex flex-col max-h-[88dvh] sm:max-h-[88vh]"
+              onClick={(e) => e.stopPropagation()}
+            >
               <div className="bg-[#0f172a] text-slate-50 border-b-[3px] border-teal-500 px-4 py-3 flex items-start justify-between gap-2 shrink-0">
                 <div className="flex items-center gap-2 min-w-0">
                   <span className="w-7 h-7 rounded-lg bg-teal-500/20 text-teal-300 border border-teal-400/30 flex items-center justify-center font-black shrink-0">
@@ -3180,13 +3310,13 @@ function AttendanceMatrixBoardContent() {
                   type="button"
                   disabled={isSavingDayNote}
                   onClick={() => setEditingDayNote(null)}
-                  className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 shrink-0 transition-colors"
+                  className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 shrink-0 transition-colors cursor-pointer"
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
 
-              <div className="p-4 sm:p-5 space-y-3.5 overflow-y-auto no-scrollbar">
+              <div className="flex-1 min-h-0 p-4 sm:p-5 space-y-3.5 overflow-y-auto no-scrollbar">
                 {!effectiveCanEditSchedule ? (
                   <>
                     <ImportantNoticeBanner notice={editingDayNote.importantNotice} />
@@ -3201,15 +3331,6 @@ function AttendanceMatrixBoardContent() {
                         </p>
                       </div>
                     )}
-                    <div className="flex items-center justify-end pt-2 border-t border-border">
-                      <button
-                        type="button"
-                        onClick={() => setEditingDayNote(null)}
-                        className="px-4 py-1.5 rounded-xl bg-card border border-border text-xs font-black text-foreground hover:bg-muted active:scale-95 transition-all"
-                      >
-                        閉じる
-                      </button>
-                    </div>
                   </>
                 ) : (
                   <>
@@ -3232,7 +3353,7 @@ function AttendanceMatrixBoardContent() {
                               ...prev,
                               description: prev.description ? `${prev.description} / ${tag}` : tag
                             } : null)}
-                            className="px-2 py-0.5 rounded-md bg-muted hover:bg-muted/80 text-[9.5px] font-bold text-foreground border border-border active:scale-95 transition-all"
+                            className="px-2 py-0.5 rounded-md bg-muted hover:bg-muted/80 text-[9.5px] font-bold text-foreground border border-border active:scale-95 transition-all cursor-pointer"
                           >
                             + {tag}
                           </button>
@@ -3276,26 +3397,37 @@ function AttendanceMatrixBoardContent() {
                         className="w-full px-3 py-2 text-xs font-bold rounded-xl bg-card border border-rose-500/35 focus:outline-none focus:border-rose-500 text-foreground placeholder:text-muted-foreground resize-none leading-relaxed"
                       />
                     </div>
+                  </>
+                )}
+              </div>
 
-                    {/* フッター操作ボタン */}
-                    <div className="flex items-center justify-end gap-2 pt-2 border-t border-border">
-                      <button
-                        type="button"
-                        onClick={() => setEditingDayNote(null)}
-                        className="px-3 py-1.5 rounded-xl bg-card border border-border text-xs font-bold text-foreground hover:bg-muted active:scale-95 transition-all"
-                      >
-                        キャンセル
-                      </button>
-                      <button
-                        type="button"
-                        disabled={isSavingDayNote}
-                        onClick={() => handleSaveDayNote(editingDayNote.description, editingDayNote.importantNotice)}
-                        className="px-4 py-1.5 rounded-xl bg-primary text-primary-foreground text-xs font-black hover:bg-primary/90 active:scale-95 transition-all flex items-center gap-1"
-                      >
-                        {isSavingDayNote ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
-                        <span>保存する</span>
-                      </button>
-                    </div>
+              <div className="px-4 py-3 pb-[max(env(safe-area-inset-bottom),20px)] sm:pb-3.5 border-t border-border bg-card flex items-center justify-end gap-2 shrink-0">
+                {!effectiveCanEditSchedule ? (
+                  <button
+                    type="button"
+                    onClick={() => setEditingDayNote(null)}
+                    className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-card border border-border text-xs font-black text-foreground hover:bg-muted active:scale-95 transition-all cursor-pointer"
+                  >
+                    閉じる
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setEditingDayNote(null)}
+                      className="px-3.5 py-2 rounded-xl bg-card border border-border text-xs font-bold text-foreground hover:bg-muted active:scale-95 transition-all cursor-pointer"
+                    >
+                      キャンセル
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isSavingDayNote}
+                      onClick={() => handleSaveDayNote(editingDayNote.description, editingDayNote.importantNotice)}
+                      className="px-4 py-2 rounded-xl bg-primary text-primary-foreground text-xs font-black hover:bg-primary/90 active:scale-95 transition-all flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                    >
+                      {isSavingDayNote ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+                      <span>保存する</span>
+                    </button>
                   </>
                 )}
               </div>
@@ -3307,8 +3439,15 @@ function AttendanceMatrixBoardContent() {
             ⚙️ メンバー並び順設定モーダル
             ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */}
         {isOrderModalOpen && (
-          <div className="fixed inset-0 z-[9990] flex items-center justify-center p-3 bg-slate-950/60 animate-in fade-in duration-200">
-            <div className="w-full max-w-md rounded-2xl border border-border bg-card shadow-xl overflow-hidden flex flex-col max-h-[88vh]">
+          <div className="fixed inset-0 z-[9999] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/60 animate-in fade-in duration-150">
+            <div
+              className="absolute inset-0"
+              onClick={() => !isSavingOrder && setIsOrderModalOpen(false)}
+            />
+            <div
+              className="relative w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl border border-border bg-card shadow-xl overflow-hidden flex flex-col max-h-[88dvh] sm:max-h-[88vh]"
+              onClick={(e) => e.stopPropagation()}
+            >
               <div className="bg-[#0f172a] text-slate-50 border-b-[3px] border-teal-500 px-4 py-3 flex items-center justify-between gap-2 shrink-0">
                 <div className="flex items-center gap-2 min-w-0">
                   <span className="w-7 h-7 rounded-lg bg-teal-500/20 text-teal-300 border border-teal-400/30 flex items-center justify-center font-black shrink-0">
@@ -3322,13 +3461,13 @@ function AttendanceMatrixBoardContent() {
                 <button
                   type="button"
                   onClick={() => setIsOrderModalOpen(false)}
-                  className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 shrink-0 transition-colors"
+                  className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 shrink-0 transition-colors cursor-pointer"
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
 
-              <div className="p-3.5 space-y-3 overflow-y-auto no-scrollbar">
+              <div className="flex-1 min-h-0 p-3.5 space-y-3 overflow-y-auto no-scrollbar">
                 {/* グループ切り替えタブ */}
                 <div className="flex items-center gap-1 bg-muted p-1 rounded-xl border border-border">
                   {[
@@ -3341,7 +3480,7 @@ function AttendanceMatrixBoardContent() {
                       key={tab.key}
                       type="button"
                       onClick={() => setOrderModalGroup(tab.key)}
-                      className={`flex-1 py-1 text-center rounded-lg text-[10.5px] transition-all ${
+                      className={`flex-1 py-1 text-center rounded-lg text-[10.5px] transition-all cursor-pointer ${
                         orderModalGroup === tab.key
                           ? "bg-card text-foreground shadow-xs border border-border font-black"
                           : "text-muted-foreground hover:text-foreground font-bold border border-transparent"
@@ -3360,7 +3499,7 @@ function AttendanceMatrixBoardContent() {
                       <button
                         type="button"
                         onClick={() => handlePresetSort("number")}
-                        className="px-2 py-0.5 rounded-md bg-card hover:bg-muted text-foreground border border-border font-bold"
+                        className="px-2 py-0.5 rounded-md bg-card hover:bg-muted text-foreground border border-border font-bold cursor-pointer"
                       >
                         背番号順
                       </button>
@@ -3368,14 +3507,14 @@ function AttendanceMatrixBoardContent() {
                     <button
                       type="button"
                       onClick={() => handlePresetSort("name")}
-                      className="px-2 py-0.5 rounded-md bg-card hover:bg-muted text-foreground border border-border font-bold"
+                      className="px-2 py-0.5 rounded-md bg-card hover:bg-muted text-foreground border border-border font-bold cursor-pointer"
                     >
                       五十音順
                     </button>
                     <button
                       type="button"
                       onClick={() => handlePresetSort("reset")}
-                      className="px-2 py-0.5 rounded-md bg-card hover:bg-muted text-muted-foreground hover:text-foreground border border-border"
+                      className="px-2 py-0.5 rounded-md bg-card hover:bg-muted text-muted-foreground hover:text-foreground border border-border cursor-pointer"
                     >
                       初期順
                     </button>
@@ -3389,7 +3528,7 @@ function AttendanceMatrixBoardContent() {
                 </div>
 
                 {/* メンバー並び順リスト (Drag & Drop対応) */}
-                <div className="max-h-[45vh] overflow-y-auto pr-0.5 no-scrollbar">
+                <div className="pr-0.5">
                   {(tempOrders[orderModalGroup] || []).length === 0 ? (
                     <div className="py-6 text-center text-xs text-muted-foreground">
                       このグループに所属するメンバーはいません
@@ -3420,26 +3559,26 @@ function AttendanceMatrixBoardContent() {
                     </Reorder.Group>
                   )}
                 </div>
+              </div>
 
-                {/* フッター操作ボタン */}
-                <div className="flex items-center justify-end gap-2 pt-2 border-t border-border">
-                  <button
-                    type="button"
-                    onClick={() => setIsOrderModalOpen(false)}
-                    className="px-3 py-1.5 rounded-xl bg-card border border-border text-xs font-bold text-foreground hover:bg-muted active:scale-95 transition-all"
-                  >
-                    キャンセル
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isSavingOrder}
-                    onClick={handleSaveOrder}
-                    className="px-4 py-1.5 rounded-xl bg-primary text-primary-foreground text-xs font-black hover:bg-primary/90 active:scale-95 transition-all flex items-center gap-1"
-                  >
-                    {isSavingOrder ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
-                    <span>並び順を保存</span>
-                  </button>
-                </div>
+              {/* フッター操作ボタン */}
+              <div className="px-4 py-3 pb-[max(env(safe-area-inset-bottom),20px)] sm:pb-3.5 border-t border-border bg-card flex items-center justify-end gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setIsOrderModalOpen(false)}
+                  className="px-3.5 py-2 rounded-xl bg-card border border-border text-xs font-bold text-foreground hover:bg-muted active:scale-95 transition-all cursor-pointer"
+                >
+                  キャンセル
+                </button>
+                <button
+                  type="button"
+                  disabled={isSavingOrder}
+                  onClick={handleSaveOrder}
+                  className="px-4 py-2 rounded-xl bg-primary text-primary-foreground text-xs font-black hover:bg-primary/90 active:scale-95 transition-all flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                >
+                  {isSavingOrder ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+                  <span>並び順を保存</span>
+                </button>
               </div>
             </div>
           </div>
@@ -3653,8 +3792,15 @@ function AttendanceMatrixBoardContent() {
             🏷️ メンバー班・サブラベル一括設定モーダル
             ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */}
         {isSubLabelsModalOpen && (
-          <div className="fixed inset-0 z-[9990] flex items-center justify-center p-3 bg-slate-950/60 animate-in fade-in duration-200">
-            <div className="w-full max-w-md rounded-2xl border border-border bg-card shadow-xl overflow-hidden flex flex-col max-h-[88vh]">
+          <div className="fixed inset-0 z-[9999] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/60 animate-in fade-in duration-150">
+            <div
+              className="absolute inset-0"
+              onClick={() => !isSavingSubLabels && setIsSubLabelsModalOpen(false)}
+            />
+            <div
+              className="relative w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl border border-border bg-card shadow-xl overflow-hidden flex flex-col max-h-[88dvh] sm:max-h-[88vh]"
+              onClick={(e) => e.stopPropagation()}
+            >
               {/* ヘッダー */}
               <div className="bg-[#0f172a] text-slate-50 border-b-[3px] border-teal-500 px-4 py-3 flex items-start justify-between gap-2 shrink-0">
                 <div className="flex items-center gap-2.5 min-w-0">
@@ -3669,13 +3815,13 @@ function AttendanceMatrixBoardContent() {
                 <button
                   type="button"
                   onClick={() => setIsSubLabelsModalOpen(false)}
-                  className="p-1.5 rounded-full text-slate-300 hover:text-white hover:bg-slate-800 active:scale-90 shrink-0 transition-colors"
+                  className="p-1.5 rounded-full text-slate-300 hover:text-white hover:bg-slate-800 active:scale-90 shrink-0 transition-colors cursor-pointer"
                 >
                   <X className="w-5 h-5" />
                 </button>
               </div>
 
-              <div className="p-4 sm:p-5 space-y-3.5 overflow-y-auto no-scrollbar">
+              <div className="flex-1 min-h-0 p-4 sm:p-5 space-y-3.5 overflow-y-auto no-scrollbar">
                 {/* グループ切り替えタブ */}
                 <div className="flex items-center gap-1 bg-muted p-1 rounded-xl border border-border">
                   {[
@@ -3688,7 +3834,7 @@ function AttendanceMatrixBoardContent() {
                       key={tab.key}
                       type="button"
                       onClick={() => setSubLabelsModalGroup(tab.key)}
-                      className={`flex-1 py-1 text-center rounded-lg text-[10.5px] transition-all ${
+                      className={`flex-1 py-1 text-center rounded-lg text-[10.5px] transition-all cursor-pointer ${
                         subLabelsModalGroup === tab.key
                           ? "bg-card text-foreground shadow-xs border border-border font-black"
                           : "text-muted-foreground hover:text-foreground font-bold border border-transparent"
@@ -3709,7 +3855,7 @@ function AttendanceMatrixBoardContent() {
                 </div>
 
                 {/* メンバー一覧リスト */}
-                <div className="space-y-1.5 max-h-[46vh] overflow-y-auto pr-0.5 no-scrollbar">
+                <div className="space-y-1.5 pr-0.5">
                   {((subLabelsModalGroup === "player"
                     ? groups.players
                     : subLabelsModalGroup === "mother"
@@ -3773,7 +3919,7 @@ function AttendanceMatrixBoardContent() {
                                     [person.id]: prev[person.id] === preset ? "" : preset,
                                   }));
                                 }}
-                                className={`px-1.5 py-0.5 rounded text-[9.5px] transition-all active:scale-95 border ${
+                                className={`px-1.5 py-0.5 rounded text-[9.5px] transition-all active:scale-95 border cursor-pointer ${
                                   currentVal === preset
                                     ? "bg-primary/12 text-primary border-primary/35 font-black shadow-2xs"
                                     : "bg-card text-muted-foreground border-border hover:text-foreground hover:bg-muted font-bold"
@@ -3810,7 +3956,7 @@ function AttendanceMatrixBoardContent() {
                                     return next;
                                   });
                                 }}
-                                className="absolute -right-1 -top-1 w-3.5 h-3.5 rounded-full bg-muted-foreground/30 text-white flex items-center justify-center hover:bg-muted-foreground/60 transition-colors"
+                                className="absolute -right-1 -top-1 w-3.5 h-3.5 rounded-full bg-muted-foreground/30 text-white flex items-center justify-center hover:bg-muted-foreground/60 transition-colors cursor-pointer"
                                 title="クリア"
                               >
                                 <X className="w-2 h-2" />
@@ -3822,51 +3968,117 @@ function AttendanceMatrixBoardContent() {
                     })
                   )}
                 </div>
+              </div>
 
-                {/* フッター操作ボタン */}
-                <div className="flex items-center justify-between gap-2 pt-2 border-t border-border">
+              {/* フッター操作ボタン */}
+              <div className="px-4 py-3 pb-[max(env(safe-area-inset-bottom),20px)] sm:pb-3.5 border-t border-border bg-card flex items-center justify-between gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setIsConfirmClearSubLabelsOpen(true)}
+                  className="px-2.5 py-2 rounded-xl bg-card border border-border text-[10.5px] font-bold text-muted-foreground hover:text-foreground hover:bg-muted active:scale-95 transition-all cursor-pointer"
+                >
+                  グループ一括クリア
+                </button>
+
+                <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => {
-                      if (confirm("選択中グループのラベルをすべてクリアしますか？")) {
-                        const targetGroup = subLabelsModalGroup === "player"
-                          ? groups.players
-                          : subLabelsModalGroup === "mother"
-                          ? groups.mothers
-                          : subLabelsModalGroup === "father"
-                          ? groups.fathers
-                          : groups.staff;
-                        setTempSubLabels(prev => {
-                          const next = { ...prev };
-                          targetGroup.forEach(p => delete next[p.id]);
-                          return next;
-                        });
-                      }
-                    }}
-                    className="px-2.5 py-1.5 rounded-xl bg-card border border-border text-[10.5px] font-bold text-muted-foreground hover:text-foreground hover:bg-muted active:scale-95 transition-all"
+                    onClick={() => setIsSubLabelsModalOpen(false)}
+                    className="px-3.5 py-2 rounded-xl bg-card border border-border text-xs font-bold text-foreground hover:bg-muted active:scale-95 transition-all cursor-pointer"
                   >
-                    グループ一括クリア
+                    キャンセル
                   </button>
-
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setIsSubLabelsModalOpen(false)}
-                      className="px-3 py-1.5 rounded-xl bg-card border border-border text-xs font-bold text-foreground hover:bg-muted active:scale-95 transition-all"
-                    >
-                      キャンセル
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isSavingSubLabels}
-                      onClick={handleSaveSubLabels}
-                      className="px-4 py-1.5 rounded-xl bg-primary text-primary-foreground text-xs font-black hover:bg-primary/90 active:scale-95 transition-all flex items-center gap-1 shadow-xs"
-                    >
-                      {isSavingSubLabels ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
-                      <span>設定を保存</span>
-                    </button>
-                  </div>
+                  <button
+                    type="button"
+                    disabled={isSavingSubLabels}
+                    onClick={handleSaveSubLabels}
+                    className="px-4 py-2 rounded-xl bg-primary text-primary-foreground text-xs font-black hover:bg-primary/90 active:scale-95 transition-all flex items-center gap-1 shadow-xs cursor-pointer disabled:opacity-50"
+                  >
+                    {isSavingSubLabels ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+                    <span>設定を保存</span>
+                  </button>
                 </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+            ⚠️ グループ班・サブラベル一括クリア確認モーダル (A-3 Solid規格)
+            ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */}
+        {isConfirmClearSubLabelsOpen && (
+          <div className="fixed inset-0 z-[10020] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/60 animate-in fade-in duration-150">
+            <div
+              className="absolute inset-0"
+              onClick={() => setIsConfirmClearSubLabelsOpen(false)}
+            />
+            <div
+              className="relative w-full sm:max-w-sm rounded-t-2xl sm:rounded-2xl border border-border bg-card shadow-xl overflow-hidden flex flex-col max-h-[88dvh]"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="bg-[#0f172a] text-slate-50 border-b-[3px] border-rose-500 px-4 py-3 flex items-center justify-between gap-2 shrink-0">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="w-7 h-7 rounded-xl bg-rose-500/20 text-rose-300 border border-rose-400/30 flex items-center justify-center shrink-0">
+                    <AlertTriangle className="w-4 h-4" />
+                  </span>
+                  <h3 className="text-sm font-black text-white truncate">
+                    ラベルの一括クリア確認
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsConfirmClearSubLabelsOpen(false)}
+                  className="p-1.5 rounded-full text-slate-300 hover:text-white hover:bg-slate-800 shrink-0 transition-colors cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="p-4 space-y-2 overflow-y-auto flex-1 min-h-0">
+                <p className="text-xs font-bold text-foreground leading-relaxed">
+                  現在選択中のグループ（
+                  {subLabelsModalGroup === "player"
+                    ? "選手"
+                    : subLabelsModalGroup === "mother"
+                    ? "母"
+                    : subLabelsModalGroup === "father"
+                    ? "父"
+                    : "スタッフ"}
+                  ）の班・サブラベルをすべてクリアしますか？
+                </p>
+                <p className="text-[11px] font-medium text-muted-foreground">
+                  クリア後に「設定を保存」を押すと確定されます。
+                </p>
+              </div>
+              <div className="px-4 py-3 pb-[max(env(safe-area-inset-bottom),20px)] sm:pb-3.5 border-t border-border bg-card flex items-center justify-end gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setIsConfirmClearSubLabelsOpen(false)}
+                  className="px-3.5 py-2 rounded-xl bg-card border border-border text-xs font-bold text-foreground hover:bg-muted active:scale-95 transition-all cursor-pointer"
+                >
+                  キャンセル
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const targetGroup =
+                      subLabelsModalGroup === "player"
+                        ? groups.players
+                        : subLabelsModalGroup === "mother"
+                        ? groups.mothers
+                        : subLabelsModalGroup === "father"
+                        ? groups.fathers
+                        : groups.staff;
+                    setTempSubLabels((prev) => {
+                      const next = { ...prev };
+                      targetGroup.forEach((p) => delete next[p.id]);
+                      return next;
+                    });
+                    setIsConfirmClearSubLabelsOpen(false);
+                  }}
+                  className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-black active:scale-95 transition-all cursor-pointer"
+                >
+                  一括クリアする
+                </button>
               </div>
             </div>
           </div>
@@ -3876,10 +4088,17 @@ function AttendanceMatrixBoardContent() {
             🏷️ 単一メンバーのクイック表示ラベル設定ポップアップ
             ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */}
         {editingSingleSubLabel && (
-          <div className="fixed inset-0 z-[9995] flex items-center justify-center p-4 bg-slate-950/60 animate-in fade-in duration-150">
-            <div className="w-full max-w-xs rounded-2xl border border-border bg-card shadow-xl overflow-hidden">
+          <div className="fixed inset-0 z-[9999] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/60 animate-in fade-in duration-150">
+            <div
+              className="absolute inset-0"
+              onClick={() => !isSavingSingleSubLabel && setEditingSingleSubLabel(null)}
+            />
+            <div
+              className="relative w-full sm:max-w-xs rounded-t-2xl sm:rounded-2xl border border-border bg-card shadow-xl overflow-hidden flex flex-col max-h-[88dvh] sm:max-h-[88vh]"
+              onClick={(e) => e.stopPropagation()}
+            >
               {/* ヘッダー */}
-              <div className="bg-[#0f172a] text-slate-50 border-b-[3px] border-teal-500 px-4 py-3 flex items-start justify-between gap-2">
+              <div className="bg-[#0f172a] text-slate-50 border-b-[3px] border-teal-500 px-4 py-3 flex items-start justify-between gap-2 shrink-0">
                 <div className="flex items-center gap-2 min-w-0">
                   <span className="w-6 h-6 rounded-lg bg-teal-500/20 text-teal-300 border border-teal-400/30 flex items-center justify-center font-black shrink-0">
                     <Tag className="w-3.5 h-3.5" />
@@ -3894,13 +4113,13 @@ function AttendanceMatrixBoardContent() {
                 <button
                   type="button"
                   onClick={() => setEditingSingleSubLabel(null)}
-                  className="p-1 rounded-full text-slate-300 hover:text-white hover:bg-slate-800 shrink-0 transition-colors"
+                  className="p-1 rounded-full text-slate-300 hover:text-white hover:bg-slate-800 shrink-0 transition-colors cursor-pointer"
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
 
-              <div className="p-4 space-y-3">
+              <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-3 no-scrollbar">
                 {/* クイック選択候補 */}
                 <div className="space-y-1">
                   <span className="text-[9.5px] font-bold text-muted-foreground">候補をワンタップ選択:</span>
@@ -3910,7 +4129,7 @@ function AttendanceMatrixBoardContent() {
                         key={preset}
                         type="button"
                         onClick={() => setEditingSingleSubLabel(prev => prev ? { ...prev, label: preset } : null)}
-                        className={`px-2 py-0.5 rounded text-[10px] transition-all active:scale-95 border ${
+                        className={`px-2 py-0.5 rounded text-[10px] transition-all active:scale-95 border cursor-pointer ${
                           editingSingleSubLabel.label === preset
                             ? "bg-primary/12 text-primary border-primary/35 font-black shadow-2xs"
                             : "bg-card text-muted-foreground border-border hover:text-foreground hover:bg-muted font-bold"
@@ -3922,7 +4141,7 @@ function AttendanceMatrixBoardContent() {
                     <button
                       type="button"
                       onClick={() => setEditingSingleSubLabel(prev => prev ? { ...prev, label: "" } : null)}
-                      className="px-2 py-0.5 rounded text-[10px] font-bold bg-card hover:bg-muted text-muted-foreground border border-border"
+                      className="px-2 py-0.5 rounded text-[10px] font-bold bg-card hover:bg-muted text-muted-foreground border border-border cursor-pointer"
                     >
                       クリア
                     </button>
@@ -3947,26 +4166,26 @@ function AttendanceMatrixBoardContent() {
                     }}
                   />
                 </div>
+              </div>
 
-                {/* フッター */}
-                <div className="flex items-center justify-end gap-1.5 pt-2 border-t border-border">
-                  <button
-                    type="button"
-                    onClick={() => setEditingSingleSubLabel(null)}
-                    className="px-3 py-1 rounded-lg bg-card border border-border text-[11px] font-bold text-foreground hover:bg-muted transition-all"
-                  >
-                    キャンセル
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isSavingSingleSubLabel}
-                    onClick={() => handleSaveSingleSubLabel(editingSingleSubLabel.label)}
-                    className="px-3.5 py-1 rounded-lg bg-primary text-primary-foreground text-[11px] font-black hover:bg-primary/90 active:scale-95 transition-all flex items-center gap-1 shadow-xs"
-                  >
-                    {isSavingSingleSubLabel ? <Loader2 className="w-3 h-3 animate-spin" /> : <Check className="w-3 h-3" />}
-                    <span>保存</span>
-                  </button>
-                </div>
+              {/* フッター */}
+              <div className="px-4 py-3 pb-[max(env(safe-area-inset-bottom),20px)] sm:pb-3.5 border-t border-border bg-card flex items-center justify-end gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setEditingSingleSubLabel(null)}
+                  className="px-3.5 py-2 rounded-xl bg-card border border-border text-xs font-bold text-foreground hover:bg-muted transition-all cursor-pointer"
+                >
+                  キャンセル
+                </button>
+                <button
+                  type="button"
+                  disabled={isSavingSingleSubLabel}
+                  onClick={() => handleSaveSingleSubLabel(editingSingleSubLabel.label)}
+                  className="px-4 py-2 rounded-xl bg-primary text-primary-foreground text-xs font-black hover:bg-primary/90 active:scale-95 transition-all flex items-center gap-1 shadow-xs cursor-pointer disabled:opacity-50"
+                >
+                  {isSavingSingleSubLabel ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+                  <span>保存</span>
+                </button>
               </div>
             </div>
           </div>
@@ -3976,13 +4195,13 @@ function AttendanceMatrixBoardContent() {
             📖 記号の凡例・確認項目の意味ボトムシート (A-3 Solid規格)
             ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */}
         {isLegendMeaningOpen && (
-          <div className="fixed inset-0 z-[9998] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/60 animate-in fade-in duration-150">
+          <div className="fixed inset-0 z-[9999] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/60 animate-in fade-in duration-150">
             <div
               className="absolute inset-0"
               onClick={() => setIsLegendMeaningOpen(false)}
             />
             <div
-              className="relative w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl border border-border bg-card shadow-xl overflow-hidden flex flex-col max-h-[85dvh] sm:max-h-[85vh]"
+              className="relative w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl border border-border bg-card shadow-xl overflow-hidden flex flex-col max-h-[88dvh] sm:max-h-[88vh]"
               onClick={(e) => e.stopPropagation()}
             >
               <div className="bg-[#0f172a] text-slate-50 border-b-[3px] border-teal-500 px-4 py-3 flex items-start justify-between gap-2 shrink-0">
@@ -4128,7 +4347,7 @@ function AttendanceMatrixBoardContent() {
             ⚙️ 出欠一覧表の表示設定・代理入力・共有ボトムシート (A-3 Solid規格)
             ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */}
         {isToolsSheetOpen && (
-          <div className="fixed inset-0 z-[9994] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/60 animate-in fade-in duration-150">
+          <div className="fixed inset-0 z-[9999] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/60 animate-in fade-in duration-150">
             <div
               className="absolute inset-0"
               onClick={() => setIsToolsSheetOpen(false)}

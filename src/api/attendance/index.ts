@@ -11,6 +11,7 @@ import { players, teamMembers } from '@/db/schema/team';
 import { parentChildRelations } from '@/db/schema';
 import { user } from '@/db/schema/auth';
 import { ensureEventColumns } from '@/lib/db-helper';
+import { parsePlayerProfileDetails } from '@/lib/liff/player-profile-schema';
 import type { WorkerEnv } from '@/types/api';
 
 const app = new Hono<{ Bindings: WorkerEnv }>();
@@ -35,37 +36,64 @@ app.get('/', async (c) => {
       .where(eq(events.teamId, teamId))
       .orderBy(events.startAt);
 
-    // 2. チームの選手一覧を取得
-    const teamPlayers = await db.select()
+    // 2. チームの選手一覧を取得（非公開の conditionNote および hideWeight 指定の体重を除去）
+    const rawPlayers = await db.select()
       .from(players)
       .where(eq(players.teamId, teamId));
 
-    // 3. チームの指導者・スタッフ・保護者メンバー一覧を取得 (active のみ)
+    const sanitizedPlayers = rawPlayers.map((p) => {
+      const profileDetails = parsePlayerProfileDetails(p.profileDetails);
+      const { conditionNote: _conditionNote, ...playerPublic } = p;
+      return {
+        ...playerPublic,
+        weight: profileDetails.hideWeight ? null : p.weight,
+      };
+    });
+
+    // 3. チームの指導者・スタッフ・保護者メンバー一覧を取得 (active のみ・電話番号/メールアドレスは除去)
     const membersList = await db.select()
       .from(teamMembers)
       .leftJoin(user, eq(teamMembers.userId, user.id))
       .where(and(eq(teamMembers.teamId, teamId), eq(teamMembers.status, "active")));
 
-    const playerUserIds = teamPlayers.map(p => p.userId).filter(Boolean);
+    const playerUserIds = rawPlayers.map(p => p.userId).filter(Boolean);
 
     const formattedMembers = membersList
-      .map(item => ({
-        ...item.team_members,
-        avatarUrl: item.team_members.avatarUrl || item.user?.image || null,
-        authProviders: []
-      }))
+      .map(item => {
+        const { phone: _phone, email: _email, ...memberPublic } = item.team_members;
+        return {
+          ...memberPublic,
+          avatarUrl: item.team_members.avatarUrl || item.user?.image || null,
+          authProviders: [] as string[],
+        };
+      })
       .filter(m => {
         if (m.memberType === 'player') return false;
         return !m.userId || !playerUserIds.includes(m.userId);
       });
 
-    // 4. 全イベントIDのリスト
+    // 4. 全イベントIDのリスト（D1 の 100 バインド変数上限を回避するため 80 件ずつチャンク取得）
     const eventIds = teamEvents.map(e => e.id);
 
-    let attendanceRecords: any[] = [];
-    if (eventIds.length > 0) {
-      // 5. チームのイベント群に紐づく出欠データを一括取得
-      attendanceRecords = await db.select({
+    interface AttendanceRecordSummary {
+      id: string;
+      eventId: string;
+      playerId: string | null;
+      memberId: string | null;
+      userId: string | null;
+      status: string | null;
+      roleInEvent: string | null;
+      hasCar: boolean | null;
+      carId: string | null;
+      comment: string | null;
+      updatedAt: Date | null;
+    }
+
+    const attendanceRecords: AttendanceRecordSummary[] = [];
+    const CHUNK_SIZE = 80;
+    for (let i = 0; i < eventIds.length; i += CHUNK_SIZE) {
+      const chunk = eventIds.slice(i, i + CHUNK_SIZE);
+      const rows = await db.select({
         id: attendances.id,
         eventId: attendances.eventId,
         playerId: attendances.playerId,
@@ -78,8 +106,9 @@ app.get('/', async (c) => {
         comment: attendances.comment,
         updatedAt: attendances.updatedAt,
       })
-      .from(attendances)
-      .where(inArray(attendances.eventId, eventIds));
+        .from(attendances)
+        .where(inArray(attendances.eventId, chunk));
+      attendanceRecords.push(...rows);
     }
 
     const relations = await db.select({
@@ -93,7 +122,7 @@ app.get('/', async (c) => {
       success: true,
       data: {
         events: teamEvents,
-        players: teamPlayers,
+        players: sanitizedPlayers,
         members: formattedMembers,
         attendances: attendanceRecords,
         parentChildRelations: relations,

@@ -67,6 +67,7 @@ export interface ServeR2WithEdgeCacheOptions {
   buildResponseHeaders: (meta: {
     httpEtag: string;
     storedContentType: string;
+    storedContentDisposition?: string;
   }) => Headers;
 }
 
@@ -108,9 +109,12 @@ export async function serveR2WithEdgeCache(
           cached.headers.get("X-Stored-Content-Type") ||
           cached.headers.get("Content-Type") ||
           "";
+        const storedContentDisposition =
+          cached.headers.get("X-Stored-Content-Disposition") || "";
         const clientHeaders = buildResponseHeaders({
           httpEtag: cachedEtag,
           storedContentType,
+          storedContentDisposition,
         });
 
         if (matchesIfNoneMatch(ifNoneMatch, cachedEtag)) {
@@ -137,9 +141,11 @@ export async function serveR2WithEdgeCache(
   const rawMetaHeaders = new Headers();
   object.writeHttpMetadata(rawMetaHeaders);
   const storedContentType = rawMetaHeaders.get("content-type") || "";
+  const storedContentDisposition = rawMetaHeaders.get("content-disposition") || "";
   const clientHeaders = buildResponseHeaders({
     httpEtag: object.httpEtag,
     storedContentType,
+    storedContentDisposition,
   });
 
   // 3. ETag 一致時は本体転送ゼロで 304 Not Modified 応答
@@ -166,6 +172,12 @@ export async function serveR2WithEdgeCache(
       cacheHeaders.set("ETag", object.httpEtag);
       if (storedContentType) {
         cacheHeaders.set("X-Stored-Content-Type", storedContentType);
+      }
+      if (storedContentDisposition) {
+        cacheHeaders.set(
+          "X-Stored-Content-Disposition",
+          storedContentDisposition
+        );
       }
       cacheHeaders.set("Cache-Control", `public, max-age=${edgeTtlSeconds}`);
 

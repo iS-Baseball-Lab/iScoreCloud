@@ -372,46 +372,265 @@ function MatchesContent() {
   const { scoreTeamName } = useScoreTeamDisplayName("自チーム");
   const practiceMatchLabel = usePracticeMatchLabel();
 
-  // 単一試合詳細用ステート
-  const [match, setMatch] = useState<Match | null>(null);
-  const [prevMatch, setPrevMatch] = useState<AdjacentMatchSummary | null>(null);
-  const [nextMatch, setNextMatch] = useState<AdjacentMatchSummary | null>(null);
+  const initialDetailCache = useMemo(() => {
+    if (typeof window === "undefined" || !matchId) {
+      return null;
+    }
+    if (isDemoMatchId(matchId)) {
+      const demoMatch = getDemoMatchById(matchId);
+      if (!demoMatch) return null;
+      const demoAdjacent = getDemoAdjacentMatches(matchId);
+      const demoLineups = loadDemoMatchLineups(matchId);
+      const demoBundle = getDemoMatchStatsBundle(matchId, demoMatch.status);
+      return {
+        match: demoMatch as Match & { teamId?: string },
+        prevMatch: demoAdjacent.prevMatch,
+        nextMatch: demoAdjacent.nextMatch,
+        matchPosition:
+          demoAdjacent.matchOrderNumber && demoAdjacent.totalMatches > 0
+            ? {
+                current: demoAdjacent.matchOrderNumber,
+                total: demoAdjacent.totalMatches,
+              }
+            : null,
+        myLineup: demoLineups.myLineup || [],
+        opponentLineup: demoLineups.opponentLineup || [],
+        opponentBench: demoLineups.opponentBench || [],
+        lineupsMatchCreatedAt: null as number | null,
+        mySubstitutions: [] as MatchSubstitutionRow[],
+        myAttendance: demoLineups.myAttendance || {},
+        teamPlayers: DEMO_LINEUP_PLAYERS,
+        matchStats: demoBundle.stats,
+        pitcherStats: demoBundle.pitcherStats,
+        teamPitchingMeta: null as LiffTeamPitchingMeta | null,
+        gameDetails: demoBundle.gameDetails,
+        playLogs: demoBundle.playLogs,
+        boxscoreAtBats: [] as LiffBoxscoreAtBatItem[],
+        hasStats: true,
+        opsContext: null as LiffMatchOpsContextResponse | null,
+      };
+    }
+
+    const cachedDetail = peekLiffApiCache<MatchDetailApiResponse>(
+      `/api/matches/${encodeURIComponent(matchId)}`
+    );
+    if (!cachedDetail?.match) {
+      return null;
+    }
+
+    const cachedLineups = peekLiffApiCache<MatchLineupsApiResponse>(
+      `/api/matches/${encodeURIComponent(matchId)}/lineups`
+    );
+    const cachedStats = peekLiffApiCache<MatchStatsApiResponse>(
+      `/api/matches/${encodeURIComponent(matchId)}/stats`
+    );
+    const cachedLogs = peekLiffApiCache<MatchLogsApiResponse>(
+      `/api/matches/${encodeURIComponent(matchId)}/logs`
+    );
+    const cachedBoxscore = peekLiffApiCache<unknown>(
+      `/api/matches/${encodeURIComponent(matchId)}/boxscore`
+    );
+
+    const effTid =
+      cachedDetail.match.teamId ||
+      currentTeam?.id ||
+      localStorage.getItem("iscore_selectedTeamId") ||
+      "";
+    const cachedPlayers =
+      effTid && !isDemoTeamId(effTid)
+        ? peekLiffApiCache<LineupPlayer[]>(
+            `/api/teams/${encodeURIComponent(effTid)}/players`
+          )
+        : null;
+
+    const uid =
+      profile?.userId ||
+      localStorage.getItem("iscore_user_id") ||
+      localStorage.getItem("iscore_userId") ||
+      "";
+    const uName =
+      profile?.displayName || localStorage.getItem("iscore_user_name") || "";
+
+    let cachedOps: LiffMatchOpsContextResponse | null = null;
+    if (effTid) {
+      const exactOpsQs = new URLSearchParams({
+        teamId: effTid,
+        matchDate: cachedDetail.match.date || "",
+      });
+      if (cachedDetail.match.matchDayOps?.linkedEventId) {
+        exactOpsQs.set(
+          "linkedEventId",
+          cachedDetail.match.matchDayOps.linkedEventId
+        );
+      }
+      if (uid) exactOpsQs.set("userId", uid);
+      if (uName) exactOpsQs.set("userName", uName);
+      cachedOps = peekLiffApiCache<LiffMatchOpsContextResponse>(
+        `/api/liff/match-ops-context?${exactOpsQs.toString()}`
+      );
+      if (!cachedOps) {
+        const warmupOpsQs = new URLSearchParams({ teamId: effTid });
+        if (uid) warmupOpsQs.set("userId", uid);
+        if (uName) warmupOpsQs.set("userName", uName);
+        cachedOps = peekLiffApiCache<LiffMatchOpsContextResponse>(
+          `/api/liff/match-ops-context?${warmupOpsQs.toString()}`
+        );
+      }
+    }
+
+    return {
+      match: cachedDetail.match,
+      prevMatch:
+        cachedDetail.prevMatch ??
+        (cachedDetail.prevMatchId
+          ? { id: cachedDetail.prevMatchId, opponent: "前の試合", date: "" }
+          : null),
+      nextMatch:
+        cachedDetail.nextMatch ??
+        (cachedDetail.nextMatchId
+          ? { id: cachedDetail.nextMatchId, opponent: "次の試合", date: "" }
+          : null),
+      matchPosition:
+        typeof cachedDetail.matchOrderNumber === "number" &&
+        typeof cachedDetail.totalMatches === "number" &&
+        cachedDetail.totalMatches > 0
+          ? {
+              current: cachedDetail.matchOrderNumber,
+              total: cachedDetail.totalMatches,
+            }
+          : null,
+      myLineup: cachedLineups?.lineups?.myLineup || [],
+      opponentLineup: cachedLineups?.lineups?.opponentLineup || [],
+      opponentBench: Array.isArray(cachedLineups?.lineups?.opponentBench)
+        ? cachedLineups!.lineups!.opponentBench!
+        : [],
+      lineupsMatchCreatedAt:
+        typeof cachedLineups?.lineups?.matchCreatedAt === "number"
+          ? cachedLineups.lineups.matchCreatedAt
+          : null,
+      mySubstitutions: cachedLineups?.lineups?.mySubstitutions || [],
+      myAttendance: cachedLineups?.lineups?.myAttendance || {},
+      teamPlayers: Array.isArray(cachedPlayers)
+        ? cachedPlayers.filter((p) => p.isActive !== false && p.isActive !== 0)
+        : [],
+      matchStats:
+        cachedStats?.success && Array.isArray(cachedStats.stats)
+          ? cachedStats.stats
+          : [],
+      pitcherStats:
+        cachedStats?.success && Array.isArray(cachedStats.pitcherStats)
+          ? cachedStats.pitcherStats
+          : [],
+      teamPitchingMeta: cachedStats?.success
+        ? (cachedStats.teamPitchingMeta ?? null)
+        : null,
+      gameDetails: cachedStats?.success
+        ? (cachedStats.gameDetails ?? null)
+        : null,
+      playLogs:
+        cachedLogs?.success && Array.isArray(cachedLogs.logs)
+          ? cachedLogs.logs
+          : [],
+      boxscoreAtBats: Array.isArray(cachedBoxscore)
+        ? (cachedBoxscore as LiffBoxscoreAtBatItem[])
+        : [],
+      hasStats: Boolean(cachedStats?.success),
+      opsContext: cachedOps?.success ? cachedOps : null,
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // 単一試合詳細用ステート（キャッシュヒット時は1フレーム目から0ms同期表示）
+  const [match, setMatch] = useState<Match | null>(
+    () => initialDetailCache?.match ?? null
+  );
+  const [prevMatch, setPrevMatch] = useState<AdjacentMatchSummary | null>(
+    () => initialDetailCache?.prevMatch ?? null
+  );
+  const [nextMatch, setNextMatch] = useState<AdjacentMatchSummary | null>(
+    () => initialDetailCache?.nextMatch ?? null
+  );
   const [matchPosition, setMatchPosition] = useState<{
     current: number;
     total: number;
-  } | null>(null);
-  const [myLineup, setMyLineup] = useState<MyLineupSlot[]>([]);
-  const [opponentLineup, setOpponentLineup] = useState<OpponentLineupSlot[]>([]);
-  const [opponentBench, setOpponentBench] = useState<OpponentBenchPlayer[]>([]);
-  const [lineupsMatchCreatedAt, setLineupsMatchCreatedAt] = useState<number | null>(null);
+  } | null>(() => initialDetailCache?.matchPosition ?? null);
+  const [myLineup, setMyLineup] = useState<MyLineupSlot[]>(
+    () => initialDetailCache?.myLineup ?? []
+  );
+  const [opponentLineup, setOpponentLineup] = useState<OpponentLineupSlot[]>(
+    () => initialDetailCache?.opponentLineup ?? []
+  );
+  const [opponentBench, setOpponentBench] = useState<OpponentBenchPlayer[]>(
+    () => initialDetailCache?.opponentBench ?? []
+  );
+  const [lineupsMatchCreatedAt, setLineupsMatchCreatedAt] = useState<
+    number | null
+  >(() => initialDetailCache?.lineupsMatchCreatedAt ?? null);
   const [lineupTeamTab, setLineupTeamTab] = useState<"my" | "opponent">("my");
-  const [mySubstitutions, setMySubstitutions] = useState<MatchSubstitutionRow[]>([]);
-  const [myAttendance, setMyAttendance] = useState<PlayerMatchAttendanceMap>({});
-  const [teamPlayers, setTeamPlayers] = useState<LineupPlayer[]>([]);
-  const [matchStats, setMatchStats] = useState<LiffBatterStatItem[]>([]);
-  const [pitcherStats, setPitcherStats] = useState<LiffPitcherStatItem[]>([]);
+  const [mySubstitutions, setMySubstitutions] = useState<MatchSubstitutionRow[]>(
+    () => initialDetailCache?.mySubstitutions ?? []
+  );
+  const [myAttendance, setMyAttendance] = useState<PlayerMatchAttendanceMap>(
+    () => initialDetailCache?.myAttendance ?? {}
+  );
+  const [teamPlayers, setTeamPlayers] = useState<LineupPlayer[]>(
+    () => initialDetailCache?.teamPlayers ?? []
+  );
+  const [matchStats, setMatchStats] = useState<LiffBatterStatItem[]>(
+    () => initialDetailCache?.matchStats ?? []
+  );
+  const [pitcherStats, setPitcherStats] = useState<LiffPitcherStatItem[]>(
+    () => initialDetailCache?.pitcherStats ?? []
+  );
   const [teamPitchingMeta, setTeamPitchingMeta] =
-    useState<LiffTeamPitchingMeta | null>(null);
-  const [gameDetails, setGameDetails] = useState<LiffMatchGameDetails | null>(null);
-  const [playLogs, setPlayLogs] = useState<LiffRawPlayLogItem[]>([]);
-  const [boxscoreAtBats, setBoxscoreAtBats] = useState<LiffBoxscoreAtBatItem[]>([]);
-  const [isStatsLoading, setIsStatsLoading] = useState<boolean>(false);
-  const [isDetailLoading, setIsDetailLoading] = useState<boolean>(() => Boolean(matchId));
-  const [loadedMatchId, setLoadedMatchId] = useState<string | null>(null);
+    useState<LiffTeamPitchingMeta | null>(
+      () => initialDetailCache?.teamPitchingMeta ?? null
+    );
+  const [gameDetails, setGameDetails] = useState<LiffMatchGameDetails | null>(
+    () => initialDetailCache?.gameDetails ?? null
+  );
+  const [playLogs, setPlayLogs] = useState<LiffRawPlayLogItem[]>(
+    () => initialDetailCache?.playLogs ?? []
+  );
+  const [boxscoreAtBats, setBoxscoreAtBats] = useState<LiffBoxscoreAtBatItem[]>(
+    () => initialDetailCache?.boxscoreAtBats ?? []
+  );
+  const [isStatsLoading, setIsStatsLoading] = useState<boolean>(() =>
+    Boolean(matchId && !initialDetailCache?.hasStats)
+  );
+  const [isDetailLoading, setIsDetailLoading] = useState<boolean>(() =>
+    Boolean(matchId && !initialDetailCache?.match)
+  );
+  const [loadedMatchId, setLoadedMatchId] = useState<string | null>(() =>
+    initialDetailCache?.match && matchId ? matchId : null
+  );
   const [detailError, setDetailError] = useState<string | null>(null);
   const [detailIsNotFound, setDetailIsNotFound] = useState<boolean>(false);
   const [detailReloadKey, setDetailReloadKey] = useState<number>(0);
-  const hydratedStatsMatchIdRef = useRef<string | null>(null);
+  const hydratedStatsMatchIdRef = useRef<string | null>(
+    initialDetailCache?.hasStats && matchId ? matchId : null
+  );
   const [isAddressCopied, setIsAddressCopied] = useState(false);
   const [showDeleteStatsModal, setShowDeleteStatsModal] = useState(false);
   const [isDeletingPersonalStats, setIsDeletingPersonalStats] = useState(false);
   const [showDeleteMatchModal, setShowDeleteMatchModal] = useState(false);
   const [isDeletingMatch, setIsDeletingMatch] = useState(false);
   const [isManageMenuOpen, setIsManageMenuOpen] = useState(false);
-  const [opsAdultMembers, setOpsAdultMembers] = useState<LiffAdultMemberOption[]>([]);
-  const [opsMyIdentity, setOpsMyIdentity] = useState<LiffMyMatchIdentity | null>(null);
+  const [opsAdultMembers, setOpsAdultMembers] = useState<
+    LiffAdultMemberOption[]
+  >(() =>
+    Array.isArray(initialDetailCache?.opsContext?.adultMembers)
+      ? initialDetailCache!.opsContext!.adultMembers!
+      : []
+  );
+  const [opsMyIdentity, setOpsMyIdentity] =
+    useState<LiffMyMatchIdentity | null>(
+      () => initialDetailCache?.opsContext?.myIdentity ?? null
+    );
   const [opsScheduleSync, setOpsScheduleSync] =
-    useState<LiffMatchScheduleSyncInfo | null>(null);
+    useState<LiffMatchScheduleSyncInfo | null>(
+      () => initialDetailCache?.opsContext?.scheduleSync ?? null
+    );
   const [opsEditorState, setOpsEditorState] = useState<{
     isOpen: boolean;
     initialTab: MatchDayOpsEditorTab;
@@ -445,6 +664,35 @@ function MatchesContent() {
     setInspectedCellModalState(null);
   }, []);
 
+  const readCachedMatchesForTeam = useCallback(
+    (tid: string): MatchCardData[] | null => {
+      if (typeof window === "undefined" || !tid) return null;
+      const direct = peekLiffApiCache<LiffMatchesApiResponse>(
+        `/api/liff/matches?teamId=${encodeURIComponent(tid)}`
+      );
+      if (Array.isArray(direct?.matches)) {
+        return isDemoTeamId(tid)
+          ? getHydratedDemoMatchCards(direct.matches)
+          : direct.matches;
+      }
+      const uid =
+        profile?.userId ||
+        localStorage.getItem("iscore_user_id") ||
+        localStorage.getItem("iscore_userId") ||
+        "";
+      const uName =
+        profile?.displayName || localStorage.getItem("iscore_user_name") || "";
+      const hubCached = peekLiffApiCache<{ matches?: MatchCardData[] }>(
+        buildLiffHubUrl({ teamId: tid, userId: uid, userName: uName })
+      );
+      if (Array.isArray(hubCached?.matches)) {
+        return hubCached.matches;
+      }
+      return null;
+    },
+    [profile?.userId, profile?.displayName]
+  );
+
   // 試合一覧用ステート（キャッシュがあれば1フレーム目から0ms同期ハイドレーション）
   const initialCachedMatchesList = useMemo<MatchCardData[] | null>(() => {
     if (typeof window === "undefined") return null;
@@ -452,28 +700,9 @@ function MatchesContent() {
       currentTeam?.id ||
       localStorage.getItem("iscore_selectedTeamId") ||
       "demo-team";
-    const direct = peekLiffApiCache<LiffMatchesApiResponse>(
-      `/api/liff/matches?teamId=${encodeURIComponent(tid)}`
-    );
-    if (Array.isArray(direct?.matches)) {
-      return isDemoTeamId(tid)
-        ? getHydratedDemoMatchCards(direct.matches)
-        : direct.matches;
-    }
-    const uid =
-      profile?.userId ||
-      localStorage.getItem("iscore_user_id") ||
-      localStorage.getItem("iscore_userId") ||
-      "";
-    const uName = profile?.displayName || localStorage.getItem("iscore_user_name") || "";
-    const hubCached = peekLiffApiCache<{ matches?: MatchCardData[] }>(
-      buildLiffHubUrl({ teamId: tid, userId: uid, userName: uName })
-    );
-    if (Array.isArray(hubCached?.matches) && hubCached.matches.length > 0) {
-      return hubCached.matches;
-    }
-    return null;
-  }, [currentTeam?.id, profile?.userId, profile?.displayName]);
+    return readCachedMatchesForTeam(tid);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const [matchesList, setMatchesList] = useState<MatchCardData[]>(
     () => initialCachedMatchesList ?? []
@@ -482,6 +711,8 @@ function MatchesContent() {
     () => initialCachedMatchesList === null
   );
   const [listLoadError, setListLoadError] = useState<boolean>(false);
+  const hasListDataRef = useRef<boolean>(initialCachedMatchesList !== null);
+  const prevListTeamIdRef = useRef<string | undefined>(currentTeam?.id);
   const [filter, setFilter] = useState<"all" | "scheduled" | "video" | "official">("all");
   const [scorebookFilter, setScorebookFilter] = useState<
     "all" | "imported" | "unimported"
@@ -609,7 +840,9 @@ function MatchesContent() {
     }
   }, [match, isDeletingMatch, currentTeam?.id, router]);
 
-  const loadedDetailMatchIdRef = useRef<string | null>(null);
+  const loadedDetailMatchIdRef = useRef<string | null>(
+    initialDetailCache?.match && matchId ? matchId : null
+  );
   const scrolledVideoMatchIdRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -648,6 +881,7 @@ function MatchesContent() {
     if (!matchId) {
       loadedDetailMatchIdRef.current = null;
       hydratedStatsMatchIdRef.current = null;
+      setLoadedMatchId(null);
       setDetailError(null);
       setDetailIsNotFound(false);
       setPrevMatch(null);
@@ -689,6 +923,7 @@ function MatchesContent() {
           if (cachedDetail?.match) {
             hasHydratedDetailFromCache = true;
             loadedDetailMatchIdRef.current = targetMatchId;
+            setLoadedMatchId(targetMatchId);
             setMatch(cachedDetail.match);
             setPrevMatch(
               cachedDetail.prevMatch ??
@@ -710,6 +945,51 @@ function MatchesContent() {
                 : null
             );
             setIsDetailLoading(false);
+
+            const cachedLineups = peekLiffApiCache<MatchLineupsApiResponse>(
+              `/api/matches/${encodeURIComponent(targetMatchId)}/lineups`
+            );
+            if (cachedLineups?.success && cachedLineups.lineups) {
+              setMyLineup(cachedLineups.lineups.myLineup || []);
+              setOpponentLineup(cachedLineups.lineups.opponentLineup || []);
+              setOpponentBench(
+                Array.isArray(cachedLineups.lineups.opponentBench)
+                  ? cachedLineups.lineups.opponentBench
+                  : []
+              );
+              setLineupsMatchCreatedAt(
+                typeof cachedLineups.lineups.matchCreatedAt === "number"
+                  ? cachedLineups.lineups.matchCreatedAt
+                  : null
+              );
+              setMySubstitutions(cachedLineups.lineups.mySubstitutions || []);
+              setMyAttendance(cachedLineups.lineups.myAttendance || {});
+            } else {
+              setMyLineup([]);
+              setOpponentLineup([]);
+              setOpponentBench([]);
+              setLineupsMatchCreatedAt(null);
+              setMySubstitutions([]);
+              setMyAttendance({});
+            }
+
+            const cachedLogs = peekLiffApiCache<MatchLogsApiResponse>(
+              `/api/matches/${encodeURIComponent(targetMatchId)}/logs`
+            );
+            setPlayLogs(
+              cachedLogs?.success && Array.isArray(cachedLogs.logs)
+                ? cachedLogs.logs
+                : []
+            );
+
+            const cachedBoxscore = peekLiffApiCache<unknown>(
+              `/api/matches/${encodeURIComponent(targetMatchId)}/boxscore`
+            );
+            setBoxscoreAtBats(
+              Array.isArray(cachedBoxscore)
+                ? (cachedBoxscore as LiffBoxscoreAtBatItem[])
+                : []
+            );
           } else if (!hasHydratedDetailFromCache) {
             setIsDetailLoading(true);
           }
@@ -732,7 +1012,7 @@ function MatchesContent() {
           } else if (!hasHydratedStatsFromCache) {
             setIsStatsLoading(true);
           }
-        } else {
+        } else if (!hasHydratedDetailFromCache) {
           setIsDetailLoading(true);
           setIsStatsLoading(true);
         }
@@ -748,6 +1028,7 @@ function MatchesContent() {
           loadedDetailMatchIdRef.current = targetMatchId;
           hydratedStatsMatchIdRef.current = targetMatchId;
           const demoAdjacent = getDemoAdjacentMatches(targetMatchId);
+          setLoadedMatchId(targetMatchId);
           setMatch(demoMatch);
           setPrevMatch(demoAdjacent.prevMatch);
           setNextMatch(demoAdjacent.nextMatch);
@@ -854,6 +1135,7 @@ function MatchesContent() {
 
         if (isCancelled) return;
         loadedDetailMatchIdRef.current = targetMatchId;
+        setLoadedMatchId(targetMatchId);
         setDetailIsNotFound(false);
         setMatch(data.match);
         setPrevMatch(
@@ -871,6 +1153,7 @@ function MatchesContent() {
             ? { current: data.matchOrderNumber, total: data.totalMatches }
             : null
         );
+        setIsDetailLoading(false);
 
         if (lineupsRes && lineupsRes.ok) {
           const lineupsJson = (await lineupsRes.json()) as MatchLineupsApiResponse;
@@ -994,7 +1277,9 @@ function MatchesContent() {
       try {
         // 初回アクセス等でまだ teamId が未確定の場合は /api/liff/hub から承認済みチームID（または demo-team）を解決
         if (!resolvedTeamId) {
-          setIsListLoading(true);
+          if (!hasListDataRef.current) {
+            setIsListLoading(true);
+          }
           try {
             const hubRes = await fetch(
               buildLiffHubUrl({
@@ -1006,7 +1291,9 @@ function MatchesContent() {
                 : { cache: "no-store" }
             );
             if (!hubRes.ok) {
-              setListLoadError(true);
+              if (!hasListDataRef.current) {
+                setListLoadError(true);
+              }
               return;
             }
             const hubData = (await hubRes.json()) as {
@@ -1015,12 +1302,16 @@ function MatchesContent() {
               team?: { id?: string | null };
             };
             if (hubData.success === false) {
-              setListLoadError(true);
+              if (!hasListDataRef.current) {
+                setListLoadError(true);
+              }
               return;
             }
             resolvedTeamId = hubData.team?.id || "demo-team";
           } catch {
-            setListLoadError(true);
+            if (!hasListDataRef.current) {
+              setListLoadError(true);
+            }
             return;
           }
         }
@@ -1036,8 +1327,10 @@ function MatchesContent() {
               ? getHydratedDemoMatchCards(syncCachedList.matches)
               : syncCachedList.matches
           );
+          hasListDataRef.current = true;
+          setListLoadError(false);
           setIsListLoading(false);
-        } else {
+        } else if (!hasListDataRef.current) {
           setIsListLoading(true);
         }
 
@@ -1051,11 +1344,13 @@ function MatchesContent() {
                 setMatchesList(
                   getHydratedDemoMatchCards(Array.isArray(data.matches) ? data.matches : undefined)
                 );
+                hasListDataRef.current = true;
                 return;
               }
             }
           } catch {}
           setMatchesList(getHydratedDemoMatchCards());
+          hasListDataRef.current = true;
           return;
         }
 
@@ -1068,15 +1363,20 @@ function MatchesContent() {
         if (res.status === 403) {
           setListLoadError(false);
           setMatchesList(getHydratedDemoMatchCards());
+          hasListDataRef.current = true;
           return;
         }
         if (!res.ok) {
-          setListLoadError(true);
+          if (!hasListDataRef.current) {
+            setListLoadError(true);
+          }
           return;
         }
         const data = (await res.json()) as LiffMatchesApiResponse;
         if (data.success === false) {
-          setListLoadError(true);
+          if (!hasListDataRef.current) {
+            setListLoadError(true);
+          }
           return;
         }
         setListLoadError(false);
@@ -1095,12 +1395,14 @@ function MatchesContent() {
         } else {
           setMatchesList([]);
         }
+        hasListDataRef.current = true;
       } catch (err) {
         console.error("Error loading matches list:", err);
         if (isDemo || isDemoTeamId(resolvedTeamId)) {
           setListLoadError(false);
           setMatchesList(getHydratedDemoMatchCards());
-        } else {
+          hasListDataRef.current = true;
+        } else if (!hasListDataRef.current) {
           setListLoadError(true);
         }
       } finally {
@@ -1111,9 +1413,29 @@ function MatchesContent() {
   );
 
   useEffect(() => {
+    const nextTid = currentTeam?.id;
+    if (prevListTeamIdRef.current && nextTid && prevListTeamIdRef.current !== nextTid) {
+      setShowDeleteStatsModal(false);
+      setShowDeleteMatchModal(false);
+      setInspectedCellModalState(null);
+      setOpsEditorState({ isOpen: false, initialTab: "guide" });
+      const nextCached = readCachedMatchesForTeam(nextTid);
+      if (nextCached !== null) {
+        setMatchesList(nextCached);
+        hasListDataRef.current = true;
+        setListLoadError(false);
+        setIsListLoading(false);
+      } else {
+        setMatchesList([]);
+        hasListDataRef.current = false;
+        setListLoadError(false);
+        setIsListLoading(true);
+      }
+    }
+    prevListTeamIdRef.current = nextTid;
     setListLoadError(false);
     void loadMatchesList();
-  }, [loadMatchesList]);
+  }, [currentTeam?.id, loadMatchesList, readCachedMatchesForTeam]);
 
   useEffect(() => {
     if (matchId) return;
@@ -1438,7 +1760,31 @@ function MatchesContent() {
           qs.set("userName", profile.displayName);
         }
 
-        const res = await fetch(`/api/liff/match-ops-context?${qs.toString()}`, {
+        const endpoint = `/api/liff/match-ops-context?${qs.toString()}`;
+        let cachedOps = peekLiffApiCache<LiffMatchOpsContextResponse>(endpoint);
+        if (!cachedOps) {
+          const warmupQs = new URLSearchParams({ teamId: effectiveTeamId });
+          if (profile?.userId) warmupQs.set("userId", profile.userId);
+          if (profile?.displayName) warmupQs.set("userName", profile.displayName);
+          cachedOps = peekLiffApiCache<LiffMatchOpsContextResponse>(
+            `/api/liff/match-ops-context?${warmupQs.toString()}`
+          );
+        }
+        if (cachedOps?.success) {
+          setOpsAdultMembers(
+            Array.isArray(cachedOps.adultMembers) ? cachedOps.adultMembers : []
+          );
+          setOpsMyIdentity(cachedOps.myIdentity || null);
+          if (cachedOps.scheduleSync !== undefined) {
+            setOpsScheduleSync(cachedOps.scheduleSync || null);
+          }
+        } else {
+          setOpsAdultMembers([]);
+          setOpsMyIdentity(null);
+          setOpsScheduleSync(null);
+        }
+
+        const res = await fetch(endpoint, {
           cache: "no-store",
         });
         if (!res.ok || cancelled) return;

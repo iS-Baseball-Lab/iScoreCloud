@@ -394,6 +394,7 @@ export interface UmpireDispatchRecordItem {
   notes: string;
   createdByName: string | null;
   updatedAtIso: string | null;
+  canDelete?: boolean;
 }
 
 export interface MemberUmpireTrackRecord {
@@ -1623,11 +1624,12 @@ export function buildUmpireTrackRecordCsv(
   records: readonly MemberUmpireTrackRecord[]
 ): string {
   const escapeCsv = (val: string | number): string => {
-    const s = String(val ?? "");
-    if (/[",\n\r]/.test(s)) {
-      return `"${s.replace(/"/g, '""')}"`;
+    const raw = String(val ?? "");
+    const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+    if (/[",\r\n]/.test(safe)) {
+      return `"${safe.replace(/"/g, '""')}"`;
     }
-    return s;
+    return safe;
   };
 
   const header = [
@@ -1666,7 +1668,7 @@ export function buildUmpireTrackRecordCsv(
       .join(",");
   });
 
-  return `\uFEFF${[header.join(","), ...rows].join("\r\n")}`;
+  return `\uFEFF${[header.map(escapeCsv).join(","), ...rows].join("\r\n")}`;
 }
 
 /**
@@ -1996,6 +1998,7 @@ export function buildDemoUmpireHubBundle(todayDateKey = "2026-11-01"): UmpireHub
       notes: "雨天時は当日06:30に連盟連絡網で決定",
       createdByName: "田中 パパ",
       updatedAtIso: "2026-10-28T10:00:00.000Z",
+      canDelete: true,
     },
     {
       id: "demo-disp-2",
@@ -2034,6 +2037,7 @@ export function buildDemoUmpireHubBundle(todayDateKey = "2026-11-01"): UmpireHub
       notes: "連盟年間義務講習（3名受講完了）",
       createdByName: "田中 パパ",
       updatedAtIso: "2026-04-12T16:00:00.000Z",
+      canDelete: true,
     },
   ];
 

@@ -9,10 +9,12 @@ import {
   LiffDataLoadErrorCard,
   useLiffAutoRetryOnResume,
 } from "@/components/liff/LiffDataLoadErrorCard";
+import { EmptyState } from "@/components/layout/EmptyState";
 import {
   LiffSelect,
   type LiffSelectOption,
 } from "@/components/liff/LiffSelect";
+import { useLiffConfirmDialog } from "@/components/liff/LiffConfirmDialog";
 import { SubLinksEditorSection } from "@/components/liff/SubLinksEditorSection";
 import { useLiff, useLiffPermissions } from "@/components/liff/LiffProvider";
 import {
@@ -111,29 +113,41 @@ const CATEGORY_SHORT_LABELS: Record<string, string> = {
   other: "その他・お役立ち",
 };
 
+function readStoredTeamIdFallback(): string {
+  if (typeof window === "undefined") return "demo-team";
+  try {
+    return localStorage.getItem("iscore_selectedTeamId") || "demo-team";
+  } catch {
+    return "demo-team";
+  }
+}
+
 export default function LiffLinksPage() {
   const { currentTeam, profile } = useLiff();
   const { canEditSchedule, canManageTeam, isDemoMode } = useLiffPermissions();
   const effectiveCanEdit = canEditSchedule || canManageTeam || isDemoMode;
 
+  const activeTeamId =
+    currentTeam?.id || readStoredTeamIdFallback() || "demo-team";
+
   const initialCachedLinks = React.useMemo(() => {
     if (typeof window === "undefined") return null;
-    const tid =
-      currentTeam?.id ||
-      localStorage.getItem("iscore_selectedTeamId") ||
-      "demo-team";
     return peekLiffApiCache<{ success: boolean; links?: LinkItem[] }>(
-      `/api/liff/links?teamId=${tid}`
+      `/api/liff/links?teamId=${encodeURIComponent(activeTeamId)}`
     );
-  }, [currentTeam?.id]);
+  }, [activeTeamId]);
 
   const [links, setLinks] = useState<LinkItem[]>(
     () => initialCachedLinks?.links ?? []
   );
+  const [hasLoaded, setHasLoaded] = useState<boolean>(() =>
+    Array.isArray(initialCachedLinks?.links)
+  );
   const [isLoading, setIsLoading] = useState<boolean>(
-    () => !initialCachedLinks?.links
+    () => !Array.isArray(initialCachedLinks?.links)
   );
   const [loadError, setLoadError] = useState<boolean>(false);
+  const [isRetrying, setIsRetrying] = useState<boolean>(false);
   const [selectedCategory, setSelectedCategory] = useState<string>("all");
   const [selectedScope, setSelectedScope] = useState<
     "all" | "organization" | "team"
@@ -174,74 +188,91 @@ export default function LiffLinksPage() {
   const [isEditUploadingImage, setIsEditUploadingImage] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
   const editFileInputRef = useRef<HTMLInputElement>(null);
+  const { requestConfirm, confirmDialogNode } = useLiffConfirmDialog();
 
   // サブリンク専用クイック追加・編集モーダル用ステート
   const [subLinkTarget, setSubLinkTarget] = useState<LinkItem | null>(null);
   const [quickSubLinks, setQuickSubLinks] = useState<TeamSubLinkDraft[]>([]);
   const [quickFocusSignal, setQuickFocusSignal] = useState<number>(0);
 
-  const linksCountRef = useRef(links.length);
+  const hasLoadedRef = useRef<boolean>(hasLoaded);
+  hasLoadedRef.current = hasLoaded;
+  const linksCountRef = useRef<number>(links.length);
   linksCountRef.current = links.length;
+  const loadedTeamIdRef = useRef<string>(
+    Array.isArray(initialCachedLinks?.links) ? activeTeamId : ""
+  );
 
   useEffect(() => {
     setMounted(true);
   }, []);
 
-  const loadLinks = useCallback(async () => {
-    const teamId = currentTeam?.id || "demo-team";
-    const cached = peekLiffApiCache<{ success: boolean; links?: LinkItem[] }>(
-      `/api/liff/links?teamId=${teamId}`
-    );
-    if (cached?.links) {
-      setLinks(cached.links);
-      setIsLoading(false);
-      setLoadError(false);
-    } else if (linksCountRef.current === 0) {
-      setIsLoading(true);
-    }
+  const loadLinks = useCallback(
+    async (options?: { manualRetry?: boolean }) => {
+      const tid = activeTeamId;
+      const url = `/api/liff/links?teamId=${encodeURIComponent(tid)}`;
+      const isSameTeamLoaded =
+        loadedTeamIdRef.current === tid &&
+        (hasLoadedRef.current || linksCountRef.current > 0);
+      const cached = peekLiffApiCache<{ success: boolean; links?: LinkItem[] }>(
+        url
+      );
+      const hasCachedArray = Array.isArray(cached?.links);
 
-    try {
-      const res = await fetch(`/api/liff/links?teamId=${teamId}`);
-      if (!res.ok) {
-        throw new Error(`HTTP ${res.status}`);
-      }
-      const data = (await res.json()) as {
-        success: boolean;
-        links?: LinkItem[];
-      };
-      if (data.success && Array.isArray(data.links)) {
-        setLinks(data.links);
+      if (hasCachedArray) {
+        setLinks(cached!.links!);
+        loadedTeamIdRef.current = tid;
+        setHasLoaded(true);
+        setIsLoading(false);
         setLoadError(false);
-      } else if (linksCountRef.current === 0 && !cached?.links) {
-        setLoadError(true);
+      } else if (!isSameTeamLoaded) {
+        setLinks([]);
+        setHasLoaded(false);
+        setLoadError(false);
+        setIsLoading(true);
       }
-    } catch (err) {
-      console.error("Failed to fetch links:", err);
-      if (linksCountRef.current === 0 && !cached?.links) {
-        setLoadError(true);
+
+      if (options?.manualRetry) {
+        setIsRetrying(true);
       }
-    } finally {
-      setIsLoading(false);
-    }
-  }, [currentTeam?.id]);
+
+      try {
+        const res = await fetch(url);
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
+        }
+        const data = (await res.json()) as {
+          success: boolean;
+          links?: LinkItem[];
+          error?: string;
+        };
+        if (!data.success || !Array.isArray(data.links)) {
+          throw new Error(data.error || "関連リンクの取得に失敗しました");
+        }
+        setLinks(data.links);
+        loadedTeamIdRef.current = tid;
+        setHasLoaded(true);
+        setLoadError(false);
+      } catch (err) {
+        console.error("Failed to fetch links:", err);
+        if (!isSameTeamLoaded && !hasCachedArray) {
+          setLoadError(true);
+        }
+      } finally {
+        setIsLoading(false);
+        setIsRetrying(false);
+      }
+    },
+    [activeTeamId]
+  );
 
   useEffect(() => {
-    setLoadError(false);
-    const tid = currentTeam?.id || "demo-team";
-    const cached = peekLiffApiCache<{ success: boolean; links?: LinkItem[] }>(
-      `/api/liff/links?teamId=${tid}`
-    );
-    if (cached?.links) {
-      setLinks(cached.links);
-      setIsLoading(false);
-    } else {
-      setLinks([]);
-      setIsLoading(true);
-    }
-    loadLinks();
-  }, [currentTeam?.id, loadLinks]);
+    void loadLinks();
+  }, [loadLinks]);
 
-  useLiffAutoRetryOnResume(loadError && links.length === 0, loadLinks);
+  useLiffAutoRetryOnResume(loadError && !hasLoaded, () => {
+    void loadLinks();
+  });
 
   // URL コピー処理（メインリンク・サブリンク共通）
   const handleCopyTextUrl = (
@@ -273,12 +304,15 @@ export default function LiffLinksPage() {
 
       const formData = new FormData();
       formData.append("file", file);
-      formData.append("teamId", currentTeam?.id || "general");
+      formData.append("teamId", activeTeamId);
 
-      const res = await fetch("/api/liff/links/upload", {
-        method: "POST",
-        body: formData,
-      });
+      const res = await fetch(
+        `/api/liff/links/upload?teamId=${encodeURIComponent(activeTeamId)}`,
+        {
+          method: "POST",
+          body: formData,
+        }
+      );
 
       const data = (await res.json()) as {
         success: boolean;
@@ -354,7 +388,7 @@ export default function LiffLinksPage() {
     try {
       setIsSubmitting(true);
       setSubmitError(null);
-      const teamId = currentTeam?.id || "demo-team";
+      const teamId = activeTeamId;
 
       const candidateUrl = normalizeHttpUrlInput(newUrl);
       const createUrlCheck = validateSafeHttpUrl(candidateUrl, {
@@ -450,7 +484,7 @@ export default function LiffLinksPage() {
     try {
       setIsSubmitting(true);
       setSubmitError(null);
-      const teamId = currentTeam?.id || "demo-team";
+      const teamId = activeTeamId;
 
       const candidateUrl = normalizeHttpUrlInput(editUrl);
       const updateUrlCheck = validateSafeHttpUrl(candidateUrl, {
@@ -537,7 +571,7 @@ export default function LiffLinksPage() {
     try {
       setIsSubmitting(true);
       setSubmitError(null);
-      const teamId = currentTeam?.id || "demo-team";
+      const teamId = activeTeamId;
 
       const subLinksCheck = validateAndNormalizeSubLinksInput(quickSubLinks);
       if (!subLinksCheck.ok) {
@@ -585,9 +619,12 @@ export default function LiffLinksPage() {
   const handleDeleteLink = async () => {
     if (!editingLink || !effectiveCanEdit) return;
     if (
-      !confirm(
-        `このリンク（${editingLink.title.slice(0, 20)}...）を削除してもよろしいですか？`
-      )
+      !(await requestConfirm({
+        title: "関連リンクを削除しますか？",
+        description: `「${editingLink.title}」を削除します。この操作は元に戻せません。`,
+        confirmLabel: "削除する",
+        tone: "danger",
+      }))
     ) {
       return;
     }
@@ -595,7 +632,7 @@ export default function LiffLinksPage() {
     try {
       setIsDeleting(true);
       setSubmitError(null);
-      const teamId = currentTeam?.id || "demo-team";
+      const teamId = activeTeamId;
 
       const res = await fetch(
         `/api/liff/links/${encodeURIComponent(editingLink.id)}?teamId=${encodeURIComponent(teamId)}`,
@@ -898,30 +935,28 @@ export default function LiffLinksPage() {
           </div>
 
           <div className="p-4">
-            {isLoading && links.length === 0 ? (
+            {isLoading && !hasLoaded ? (
               <div className="flex flex-col items-center justify-center py-12 text-muted-foreground gap-2">
                 <Loader2 className="w-6 h-6 animate-spin text-primary" />
                 <span className="text-xs font-bold">
                   関連リンクを読み込み中...
                 </span>
               </div>
-            ) : loadError && links.length === 0 ? (
+            ) : loadError && !hasLoaded ? (
               <LiffDataLoadErrorCard
-                onRetry={loadLinks}
-                isRetrying={isLoading}
+                onRetry={() => void loadLinks({ manualRetry: true })}
+                isRetrying={isRetrying}
               />
             ) : filteredLinks.length === 0 ? (
-              <div className="p-8 rounded-2xl border border-border bg-muted/20 text-center space-y-2">
-                <AlertCircle className="w-8 h-8 text-amber-600 dark:text-amber-400 mx-auto" />
-                <p className="text-xs font-black text-foreground">
-                  該当する関連リンクが見つかりませんでした
-                </p>
-                <p className="text-[11px] text-muted-foreground">
-                  {effectiveCanEdit
+              <EmptyState
+                icon={Link2}
+                title="該当する関連リンクが見つかりませんでした"
+                description={
+                  effectiveCanEdit
                     ? "検索条件を変更するか、新しいリンクを登録してください。"
-                    : "検索条件やカテゴリを変更して再度ご確認ください。"}
-                </p>
-              </div>
+                    : "検索条件やカテゴリを変更して再度ご確認ください。"
+                }
+              />
             ) : (
               <div className="space-y-3">
                 {filteredLinks.map((link) => {
@@ -1047,7 +1082,7 @@ export default function LiffLinksPage() {
 
                           {/* 🌐 サイトを開くリンクボタン（外部サービスは公式ソリッドブランドカラー） */}
                           <a
-                            href={sanitizeSafeExternalHref(link.url)}
+                            href={sanitizeSafeExternalHref(link.url, "")}
                             target="_blank"
                             rel="noopener noreferrer"
                             className={`px-3.5 py-1.5 rounded-xl text-xs font-black flex items-center gap-1 shrink-0 active:scale-95 transition-all shadow-xs cursor-pointer ${brandStyle.buttonClass}`}
@@ -1099,7 +1134,7 @@ export default function LiffLinksPage() {
                                   className="rounded-xl border border-border bg-card hover:border-primary/45 transition-colors flex items-center gap-1.5 p-1.5 pl-2.5 shadow-2xs"
                                 >
                                   <a
-                                    href={sanitizeSafeExternalHref(sub.url)}
+                                    href={sanitizeSafeExternalHref(sub.url, "")}
                                     target="_blank"
                                     rel="noopener noreferrer"
                                     className="flex items-center gap-2.5 min-w-0 flex-1 py-0.5 group cursor-pointer"
@@ -1836,6 +1871,7 @@ export default function LiffLinksPage() {
           </div>,
           document.body
         )}
+      {confirmDialogNode}
     </div>
   );
 }

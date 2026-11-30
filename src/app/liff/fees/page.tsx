@@ -220,6 +220,7 @@ function LiffFeesContent() {
     "open"
   );
   const [categoryFilter, setCategoryFilter] = useState<string>("all");
+  const [showArchived, setShowArchived] = useState<boolean>(false);
 
   // 各集金イベントごとの台帳展開・行フィルター状態
   const [expandedEventIds, setExpandedEventIds] = useState<
@@ -400,6 +401,11 @@ function LiffFeesContent() {
     [events]
   );
 
+  const archivedEventsCount = useMemo(
+    () => events.filter((e) => e.status === "archived").length,
+    [events]
+  );
+
   const totalPendingConfirmRecords = useMemo(
     () =>
       events
@@ -422,18 +428,21 @@ function LiffFeesContent() {
 
   const filteredEvents = useMemo(() => {
     return events.filter((ev) => {
-      if (ev.status === "archived") return false;
-      if (eventTab === "open" && ev.status !== "open") return false;
-      if (eventTab === "pending_confirm" && ev.summary.reportedCount === 0) {
-        return false;
+      if (ev.status === "archived") {
+        if (!(eventTab === "closed" && showArchived)) return false;
+      } else {
+        if (eventTab === "open" && ev.status !== "open") return false;
+        if (eventTab === "pending_confirm" && ev.summary.reportedCount === 0) {
+          return false;
+        }
+        if (eventTab === "closed" && ev.status !== "closed") return false;
       }
-      if (eventTab === "closed" && ev.status !== "closed") return false;
       if (categoryFilter !== "all" && ev.category !== categoryFilter) {
         return false;
       }
       return true;
     });
-  }, [categoryFilter, eventTab, events]);
+  }, [categoryFilter, eventTab, events, showArchived]);
 
   // 1タップ 保護者・本人の「支払済」申告（または取消）
   const handleParentReport = async (params: {
@@ -442,7 +451,9 @@ function LiffFeesContent() {
     cancel?: boolean;
   }) => {
     const { event, record, cancel = false } = params;
-    if (!canReport || busyRecordId === record.id) return;
+    if (!canReport || busyRecordId === record.id || event.status !== "open") {
+      return;
+    }
 
     const chosenMethod =
       draftMethodByRecord[record.id] ||
@@ -570,6 +581,18 @@ function LiffFeesContent() {
             paymentMethod: nextStatus === "unpaid" ? null : effMethod,
             paymentMethodLabel: nextStatus === "unpaid" ? "" : mMeta.shortLabel,
             paymentMethodIcon: nextStatus === "unpaid" ? "" : mMeta.icon,
+            reportedAtSec:
+              nextStatus === "unpaid"
+                ? 0
+                : nextStatus === "reported"
+                ? r.reportedAtSec || nowSec
+                : r.reportedAtSec,
+            reportedAtLabel:
+              nextStatus === "unpaid"
+                ? ""
+                : nextStatus === "reported"
+                ? r.reportedAtLabel || nowLabel
+                : r.reportedAtLabel,
             confirmedAtSec: nextStatus === "confirmed" ? nowSec : 0,
             confirmedAtLabel: nextStatus === "confirmed" ? nowLabel : "",
             confirmedByName:
@@ -642,17 +665,21 @@ function LiffFeesContent() {
     setEvents((curr) =>
       curr.map((ev) => {
         if (ev.id !== event.id) return ev;
-        const nextRecs = ev.records.map((r) =>
-          r.status === "reported"
-            ? {
-                ...r,
-                status: "confirmed" as const,
-                confirmedAtSec: nowSec,
-                confirmedAtLabel: nowLabel,
-                confirmedByName: myDisplayName || callerName || "会計担当",
-              }
-            : r
-        );
+        const nextRecs = ev.records.map((r) => {
+          if (r.status !== "reported") return r;
+          const effMethod = r.paymentMethod || "cash";
+          const mMeta = getFeePaymentMethodMeta(effMethod);
+          return {
+            ...r,
+            status: "confirmed" as const,
+            paymentMethod: effMethod,
+            paymentMethodLabel: r.paymentMethodLabel || mMeta.shortLabel,
+            paymentMethodIcon: r.paymentMethodIcon || mMeta.icon,
+            confirmedAtSec: nowSec,
+            confirmedAtLabel: nowLabel,
+            confirmedByName: myDisplayName || callerName || "会計担当",
+          };
+        });
         return recomputeEventAfterRecordsChange(ev, nextRecs, todayKey);
       })
     );
@@ -708,7 +735,10 @@ function LiffFeesContent() {
         const nextRecs: FeeRecordDetailItem[] = payload.targets.map((t, idx) => {
           const ex = existingRecByKey.get(t.targetKey);
           if (ex) {
-            return { ...ex, amount: t.amount };
+            return {
+              ...ex,
+              amount: ex.status === "confirmed" ? ex.amount : t.amount,
+            };
           }
           const cand = candMap.get(t.targetKey);
           const parsed = parseFeeTargetKey(t.targetKey);
@@ -1073,6 +1103,26 @@ function LiffFeesContent() {
               className="w-full sm:w-auto"
             />
           </div>
+
+          {eventTab === "closed" && (
+            <div className="flex items-center justify-end pt-1">
+              <button
+                type="button"
+                onClick={() => setShowArchived((prev) => !prev)}
+                className={cn(
+                  "px-2.5 py-1 rounded-lg border text-[11px] font-black inline-flex items-center gap-1.5 transition-colors cursor-pointer",
+                  showArchived
+                    ? "bg-[#0f172a] border-[#0f172a] text-amber-300 dark:bg-teal-600 dark:border-teal-600 dark:text-white"
+                    : "bg-muted/50 border-border text-muted-foreground hover:text-foreground"
+                )}
+              >
+                <span>📦 アーカイブ済みを表示</span>
+                {archivedEventsCount > 0 && (
+                  <span className="tabular-nums">({archivedEventsCount})</span>
+                )}
+              </button>
+            </div>
+          )}
         </section>
 
         {/* メインリスト */}
@@ -1120,6 +1170,7 @@ function LiffFeesContent() {
                   onClick={() => {
                     setEventTab("open");
                     setCategoryFilter("all");
+                    setShowArchived(false);
                   }}
                   className="h-9 px-4 rounded-xl border border-border bg-muted/60 hover:bg-muted text-xs font-black text-foreground cursor-pointer"
                 >
@@ -1160,7 +1211,11 @@ function LiffFeesContent() {
                       <span className="px-2 py-0.5 rounded-md bg-slate-800 border border-slate-700 text-slate-100 text-[10.5px] font-black shrink-0">
                         {catMeta.icon} {catMeta.shortLabel}
                       </span>
-                      {event.status === "closed" ? (
+                      {event.status === "archived" ? (
+                        <span className="px-2 py-0.5 rounded-full bg-slate-700 text-amber-200 text-[10px] font-black">
+                          📦 アーカイブ済
+                        </span>
+                      ) : event.status === "closed" ? (
                         <span className="px-2 py-0.5 rounded-full bg-slate-700 text-slate-200 text-[10px] font-black">
                           完了・締切済
                         </span>
@@ -1327,7 +1382,9 @@ function LiffFeesContent() {
                                     <div className="flex items-center gap-1.5 text-emerald-800 dark:text-emerald-300 text-xs font-black">
                                       <CheckCircle2 className="w-4 h-4 shrink-0" />
                                       <span>
-                                        受領確認済（{myRec.paymentMethodLabel}）
+                                        {myRec.paymentMethodLabel
+                                          ? `受領確認済（${myRec.paymentMethodLabel}）`
+                                          : "受領確認済"}
                                       </span>
                                     </div>
                                     {myRec.confirmedAtLabel && (
@@ -1346,8 +1403,13 @@ function LiffFeesContent() {
                                         <span className="text-xs font-black text-amber-900 dark:text-amber-200 flex items-center gap-1">
                                           <Clock className="w-3.5 h-3.5 shrink-0" />
                                           <span>
-                                            支払申告済（{myRec.paymentMethodIcon}{" "}
-                                            {myRec.paymentMethodLabel}）— 会計確認待ち
+                                            {myRec.paymentMethodLabel
+                                              ? `支払申告済（${
+                                                  myRec.paymentMethodIcon
+                                                    ? `${myRec.paymentMethodIcon} `
+                                                    : ""
+                                                }${myRec.paymentMethodLabel}）— 会計確認待ち`
+                                              : "支払申告済 — 会計確認待ち"}
                                           </span>
                                         </span>
                                         {myRec.payerNote && (
@@ -1377,7 +1439,9 @@ function LiffFeesContent() {
                                         )}
                                         <button
                                           type="button"
-                                          disabled={isBusy}
+                                          disabled={
+                                            isBusy || event.status !== "open"
+                                          }
                                           onClick={() =>
                                             void handleParentReport({
                                               event,
@@ -1385,7 +1449,7 @@ function LiffFeesContent() {
                                               cancel: true,
                                             })
                                           }
-                                          className="h-8 px-2.5 rounded-lg border border-border bg-card hover:bg-muted text-[10.5px] font-bold text-muted-foreground inline-flex items-center gap-1 cursor-pointer"
+                                          className="h-8 px-2.5 rounded-lg border border-border bg-card hover:bg-muted text-[10.5px] font-bold text-muted-foreground inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
                                         >
                                           <Undo2 className="w-3 h-3" />
                                           <span>申告取消</span>

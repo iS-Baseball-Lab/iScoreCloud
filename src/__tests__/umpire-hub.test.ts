@@ -361,4 +361,16 @@ describe("umpire-schema (match_day_ops 双方向同期・派遣実績集計)", (
       })
     ).toBe(true);
   });
+
+  it("escapes CSV formula injection prefixes (=, +, -, @) in buildUmpireTrackRecordCsv", () => {
+    const demo = buildDemoUmpireHubBundle("〇〇チーム");
+    const firstRec = demo.trackRecords[0]!;
+    const csv = buildUmpireTrackRecordCsv([
+      {
+        ...firstRec,
+        memberName: "=CMD|' /C calc'!A0",
+      },
+    ]);
+    expect(csv).toContain("'=CMD");
+  });
 });

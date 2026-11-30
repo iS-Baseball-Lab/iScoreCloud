@@ -204,6 +204,11 @@ interface PersonalFreeCloudDraftItem {
   updatedAt: number;
 }
 
+interface NewsRosterPlayer extends LiveReportRosterPlayer {
+  todayPitches?: number;
+  twoDaysAgoPitches?: number;
+}
+
 interface ContextApiResponse {
   success: boolean;
   isDemo?: boolean;
@@ -219,7 +224,7 @@ interface ContextApiResponse {
   };
   callerReporter?: CallerReporterInfo;
   matches?: MatchOptionWithDraft[];
-  players?: LiveReportRosterPlayer[];
+  players?: NewsRosterPlayer[];
   templates?: LineupTemplateItem[];
   matchBundle?: MatchBundlePayload | null;
   freeCloudDraft?: MatchBundlePayload["cloudDraft"];
@@ -230,7 +235,7 @@ interface MatchBundleApiResponse {
   success: boolean;
   error?: string;
   matchBundle?: MatchBundlePayload | null;
-  players?: LiveReportRosterPlayer[];
+  players?: NewsRosterPlayer[];
 }
 
 interface DraftApiResponse {
@@ -675,7 +680,7 @@ function LiffNewsGeneratorContent() {
   const [isClaimingLock, setIsClaimingLock] = useState(false);
 
   const [matches, setMatches] = useState<MatchOptionWithDraft[]>([]);
-  const [rosterPlayers, setRosterPlayers] = useState<LiveReportRosterPlayer[]>(
+  const [rosterPlayers, setRosterPlayers] = useState<NewsRosterPlayer[]>(
     []
   );
   const [lineupTemplates, setLineupTemplates] = useState<LineupTemplateItem[]>(
@@ -2609,7 +2614,9 @@ function LiffNewsGeneratorContent() {
         const res = await fetch(
           `/api/liff/news-generator/draft?teamId=${encodeURIComponent(
             resolvedTeamId
-          )}&draftId=${encodeURIComponent(requestDraftId)}${
+          )}&draftId=${encodeURIComponent(
+            requestDraftId
+          )}&ownerKey=${encodeURIComponent(personalOwnerKey)}${
             knownTs > 0 ? `&sinceUpdatedAt=${knownTs}` : ""
           }`,
           { cache: "no-store" }
@@ -3685,30 +3692,65 @@ function LiffNewsGeneratorContent() {
     [doc.battingOrder, doc.activeIsBottom]
   );
 
+  const todayPitchesByPlayerId = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const rp of rosterPlayers) {
+      if (rp.id && typeof rp.todayPitches === "number" && rp.todayPitches > 0) {
+        map.set(rp.id, rp.todayPitches);
+      }
+    }
+    return map;
+  }, [rosterPlayers]);
+
+  const activePitcherTodayPriorPitches = pitchSummary.activeMyPitcherId
+    ? todayPitchesByPlayerId.get(pitchSummary.activeMyPitcherId) || 0
+    : 0;
+
   const liveMyPitcherTotal =
     pitchSummary.activeMyPitcherPitches +
     (!isMyTeamBatting ? pendingPitches.length : 0);
 
-  const pitchAlert = useMemo(
-    () =>
-      evaluatePitchAlert(
-        liveMyPitcherTotal,
-        pitchSpec,
-        pitchSummary.activeMyPitcherName
-      ),
-    [liveMyPitcherTotal, pitchSpec, pitchSummary.activeMyPitcherName]
-  );
+  const liveMyPitcherDailyTotal =
+    activePitcherTodayPriorPitches + liveMyPitcherTotal;
+
+  const pitchAlert = useMemo(() => {
+    const base = evaluatePitchAlert(
+      liveMyPitcherDailyTotal,
+      pitchSpec,
+      pitchSummary.activeMyPitcherName
+    );
+    if (activePitcherTodayPriorPitches > 0 && pitchSpec.limit) {
+      return {
+        ...base,
+        badgeText: `${liveMyPitcherDailyTotal}/${pitchSpec.limit}球 (今試合${liveMyPitcherTotal}球+本日他${activePitcherTodayPriorPitches}球)`,
+      };
+    }
+    return base;
+  }, [
+    liveMyPitcherDailyTotal,
+    liveMyPitcherTotal,
+    activePitcherTodayPriorPitches,
+    pitchSpec,
+    pitchSummary.activeMyPitcherName,
+  ]);
 
   const viewerPitchAlerts = useMemo<PitchAlertEvaluation[]>(() => {
     const alerts: PitchAlertEvaluation[] = [];
     for (const mp of pitchSummary.myPitchers) {
-      const ev = evaluatePitchAlert(mp.pitches, pitchSpec, mp.playerName);
+      const priorToday = mp.playerId
+        ? todayPitchesByPlayerId.get(mp.playerId) || 0
+        : 0;
+      const ev = evaluatePitchAlert(
+        priorToday + mp.pitches,
+        pitchSpec,
+        mp.playerName
+      );
       if (ev.level !== "none") {
         alerts.push(ev);
       }
     }
     return alerts;
-  }, [pitchSummary.myPitchers, pitchSpec]);
+  }, [pitchSummary.myPitchers, pitchSpec, todayPitchesByPlayerId]);
 
   const handleSelectHalfInning = useCallback(
     (inning: number, isBottom: boolean) => {

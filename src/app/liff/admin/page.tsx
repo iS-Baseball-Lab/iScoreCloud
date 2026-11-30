@@ -43,6 +43,7 @@ import type { Liff } from "@line/liff";
 import { LiffHeader } from "@/components/liff/LiffHeader";
 import { LiffPageHeader } from "@/components/liff/LiffPageHeader";
 import { LiffDataLoadErrorCard } from "@/components/liff/LiffDataLoadErrorCard";
+import { useLiffConfirmDialog } from "@/components/liff/LiffConfirmDialog";
 import { ADMIN_MGMT_NAV_ITEMS } from "@/components/liff/AdminMgmtShell";
 import {
   LiffSelect,
@@ -72,6 +73,7 @@ import {
   warmupLiffEndpointForHref,
 } from "@/lib/liff/api-cache";
 import { handleLiffRootLinkClick } from "@/lib/liff/navigation";
+import { sharePlainTextViaLine } from "@/lib/liff/liff-client";
 import {
   buildLineMiniAppInviteTargets,
   getCachedLineMiniAppConfig,
@@ -316,7 +318,7 @@ function LiffAdminDashboardContent() {
     Set<string>
   >(new Set());
 
-  // 役職・権限設定（規定8役職 ＋ チーム独自カスタム役職）
+  // 役職・権限設定（規定役職 ＋ チーム独自カスタム役職）
   const [roleDefinitions, setRoleDefinitions] = useState<TeamRoleDefinition[]>(
     () =>
       parseTeamRoleDefinitions(
@@ -354,6 +356,7 @@ function LiffAdminDashboardContent() {
   const [deletingRoleDef, setDeletingRoleDef] =
     useState<TeamRoleDefinition | null>(null);
   const [isResetRolesConfirmOpen, setIsResetRolesConfirmOpen] = useState(false);
+  const { requestConfirm, confirmDialogNode } = useLiffConfirmDialog();
 
   // メンバー手動追加・権限/兼務・選手紐付け編集モーダル
   const [isMemberModalOpen, setIsMemberModalOpen] = useState(false);
@@ -1047,7 +1050,7 @@ function LiffAdminDashboardContent() {
     const nextDefs = [...resetBuiltins, ...customRoleDefs];
     const ok = await persistRoleDefinitions(
       nextDefs,
-      "規定8役職の呼称と権限を標準の初期設定に戻しました"
+      `規定${BUILTIN_ROLE_MASTER_LIST.length}役職の呼称と権限を標準の初期設定に戻しました`
     );
     if (ok) {
       setIsResetRolesConfirmOpen(false);
@@ -1089,11 +1092,14 @@ function LiffAdminDashboardContent() {
       (m) => m.memberId === selectedSourceMemberId
     );
     if (
-      !window.confirm(
-        `「${mergeTargetMember.name}（残す名簿）」に「${
+      !(await requestConfirm({
+        title: "重複メンバーを統合しますか？",
+        description: `「${mergeTargetMember.name}（残す名簿）」に「${
           source?.name || "アカウント"
-        }（LINE連携側）」を統合しますか？\n\n統合すると、過去の記録（出欠履歴・配車・親子関係等）を残したまま、重複アカウントが1つに合流されます。`
-      )
+        }（LINE連携側）」を統合します。\n\n過去の記録（出欠履歴・配車・親子関係等）を残したまま、重複アカウントが1つに合流されます。`,
+        confirmLabel: "統合する",
+        tone: "primary",
+      }))
     ) {
       return;
     }
@@ -1149,8 +1155,6 @@ function LiffAdminDashboardContent() {
       buildLineMiniAppInviteTargets({
         config: miniAppConfig,
         inviteCode,
-        origin:
-          typeof window !== "undefined" ? window.location.origin : undefined,
       }),
     [inviteCode, miniAppConfig]
   );
@@ -1317,26 +1321,14 @@ function LiffAdminDashboardContent() {
           }
         }
 
-        const textRes = await liff.shareTargetPicker([
-          {
-            type: "text",
-            text,
-          },
-        ]);
-        if (textRes) {
-          toast.success("LINEで招待を共有しました");
-        }
-      } else {
-        window.open(
-          `https://line.me/R/msg/text/?${encodeURIComponent(text)}`,
-          "_blank"
-        );
+      }
+
+      const outcome = await sharePlainTextViaLine({ text, liff });
+      if (outcome === "shared") {
+        toast.success("LINEで招待を共有しました");
       }
     } catch {
-      window.open(
-        `https://line.me/R/msg/text/?${encodeURIComponent(text)}`,
-        "_blank"
-      );
+      await sharePlainTextViaLine({ text, liff });
     }
   };
 
@@ -1541,8 +1533,8 @@ function LiffAdminDashboardContent() {
               </div>
             </div>
             <div className="p-6 text-center space-y-3">
-              <p className="text-xs text-muted-foreground font-bold">
-                この画面はチームの「監督・代表」または「IT管理者」に指定されたメンバーのみ利用可能です。
+              <p className="text-xs text-muted-foreground font-bold leading-relaxed">
+                この画面は「チーム管理」権限が付与された役職（監督・代表・IT管理者 等）のメンバーのみ利用可能です。
               </p>
               <Link
                 href="/liff"
@@ -2145,11 +2137,14 @@ function LiffAdminDashboardContent() {
                                 size="sm"
                                 variant="outline"
                                 disabled={isProcessingThis}
-                                onClick={() => {
+                                onClick={async () => {
                                   if (
-                                    window.confirm(
-                                      `${req.name} さんの参加申請を却下しますか？`
-                                    )
+                                    await requestConfirm({
+                                      title: "参加申請を却下しますか？",
+                                      description: `${req.name} さんの参加申請を却下します。`,
+                                      confirmLabel: "却下する",
+                                      tone: "danger",
+                                    })
                                   ) {
                                     void handleRequestAction(req, "reject");
                                   }
@@ -2958,7 +2953,7 @@ function LiffAdminDashboardContent() {
                   </div>
                 </section>
 
-                {/* 2. 🛡️ 規定8役職（呼称変更 ＆ 権限カスタマイズ） */}
+                {/* 2. 🛡️ 規定役職（呼称変更 ＆ 権限カスタマイズ） */}
                 <section className="rounded-2xl border border-border bg-card shadow-xs overflow-hidden">
                   <div className="px-4 py-3 bg-[#0f172a] text-slate-50 border-b-[3px] border-amber-500 flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2 min-w-0">
@@ -4270,7 +4265,7 @@ function LiffAdminDashboardContent() {
             }}
           >
             <div
-              className="w-full sm:max-w-lg max-h-[92dvh] flex flex-col rounded-t-2xl sm:rounded-2xl border border-border bg-card text-foreground shadow-2xl overflow-hidden"
+              className="w-full sm:max-w-lg max-h-[90dvh] flex flex-col rounded-t-2xl sm:rounded-2xl border border-border bg-card text-foreground shadow-2xl overflow-hidden"
               onClick={(e) => e.stopPropagation()}
             >
               <div
@@ -4480,20 +4475,20 @@ function LiffAdminDashboardContent() {
                                   }
                                 }}
                                 className={cn(
-                                  "w-12 h-6 rounded-full transition-colors relative p-0.5 shrink-0",
+                                  "inline-flex h-6 w-11 shrink-0 items-center rounded-full border border-transparent p-0.5 transition-colors",
                                   isLocked
                                     ? "opacity-75 cursor-not-allowed"
                                     : "cursor-pointer",
                                   enabled
                                     ? "bg-primary"
-                                    : "bg-muted border border-border"
+                                    : "bg-slate-300 dark:bg-slate-700"
                                 )}
                               >
-                                <div
+                                <span
                                   className={cn(
-                                    "w-5 h-5 rounded-full bg-white transition-transform",
+                                    "pointer-events-none block h-5 w-5 rounded-full bg-white transition-transform",
                                     enabled
-                                      ? "translate-x-6 shadow-xs"
+                                      ? "translate-x-5 shadow-xs"
                                       : "translate-x-0"
                                   )}
                                 />
@@ -4651,7 +4646,7 @@ function LiffAdminDashboardContent() {
               </div>
               <div className="p-4 space-y-2 text-xs">
                 <p className="font-black text-foreground">
-                  規定8役職の呼称と権限設定をすべて標準の初期値に戻しますか？
+                  規定{BUILTIN_ROLE_MASTER_LIST.length}役職の呼称と権限設定をすべて標準の初期値に戻しますか？
                 </p>
                 <p className="text-[11px] font-bold text-muted-foreground leading-relaxed">
                   ※ 追加済みの「チーム独自の役職」は消えずにそのまま残ります。
@@ -4684,6 +4679,7 @@ function LiffAdminDashboardContent() {
           </div>,
           document.body
         )}
+      {confirmDialogNode}
     </div>
   );
 }

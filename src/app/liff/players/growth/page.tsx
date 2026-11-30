@@ -1,10 +1,11 @@
 // filepath: src/app/liff/players/growth/page.tsx
 "use client";
 
-import React, { Suspense, useState, useEffect, useCallback, useMemo } from "react";
+import React, { Suspense, useState, useEffect, useCallback, useMemo, useRef } from "react";
 import Link from "next/link";
 import dynamic from "next/dynamic";
 import { useRouter, useSearchParams } from "next/navigation";
+import { toast } from "sonner";
 import {
   TrendingUp,
   ChevronLeft,
@@ -31,8 +32,13 @@ import {
 import { LiffHeader } from "@/components/liff/LiffHeader";
 import { LiffPageHeader } from "@/components/liff/LiffPageHeader";
 import { LiffSelect } from "@/components/liff/LiffSelect";
+import { LiffDataLoadErrorCard } from "@/components/liff/LiffDataLoadErrorCard";
 import { useLiff, usePracticeMatchLabel } from "@/components/liff/LiffProvider";
-import { invalidateLiffApiCache, peekLiffApiCache } from "@/lib/liff/api-cache";
+import {
+  fetchLiffJsonSWR,
+  invalidateLiffApiCache,
+  peekLiffApiCache,
+} from "@/lib/liff/api-cache";
 import type { PlayerPhotoKind } from "@/components/liff/PlayerPhotoCaptureModal";
 import {
   formatConditionPeriodRange,
@@ -190,7 +196,7 @@ function getPosMeta(raw: string | null | undefined): PositionLabelMeta {
     const gs = getGroupStyle(known.group);
     return {
       shortLabel: known.shortLabel,
-      fullLabel: `${known.shortLabel} (${known.code})`,
+      fullLabel: known.shortLabel,
       code: known.code,
       ...gs,
     };
@@ -1047,6 +1053,12 @@ function PlayerGrowthContent() {
   const [growthData, setGrowthData] = useState<PlayerGrowthResponse | null>(
     () => initialCachedGrowth
   );
+  const [teamRoster, setTeamRoster] = useState<
+    NonNullable<PlayerGrowthResponse["roster"]>
+  >(() => initialCachedGrowth?.roster ?? []);
+  const growthDataRef = useRef<PlayerGrowthResponse | null>(initialCachedGrowth);
+  growthDataRef.current = growthData;
+  const prevTeamIdRef = useRef<string | undefined>(currentTeam?.id);
 
   const [filter, setFilter] = useState<GrowthFilterKey>("all");
   const [logSortOrder, setLogSortOrder] = useState<"desc" | "asc">("desc");
@@ -1075,10 +1087,36 @@ function PlayerGrowthContent() {
       ? localStorage.getItem("iscore_user_name") || ""
       : "");
 
-  // チーム切替時に写真撮影モーダルを自動リセット（規約5遵守）
+  // チーム切替時にモーダル閉じ ＆ 次チームのキャッシュ即時復元または旧チームデータをクリア
   useEffect(() => {
     setPhotoModalKind(null);
-  }, [currentTeam?.id]);
+    if (prevTeamIdRef.current === currentTeam?.id) return;
+    prevTeamIdRef.current = currentTeam?.id;
+    setErrorMsg(null);
+
+    if (typeof window === "undefined") return;
+    const nextTid =
+      currentTeam?.id || localStorage.getItem("iscore_selectedTeamId") || "demo-team";
+    const pidParam = queryPlayerId
+      ? `&playerId=${encodeURIComponent(queryPlayerId)}`
+      : "";
+    const nextCached = applyDemoGrowthOverrides(
+      peekLiffApiCache<PlayerGrowthResponse>(
+        `/api/liff/players/growth?teamId=${encodeURIComponent(nextTid)}${pidParam}`
+      )
+    );
+    if (nextCached?.success) {
+      setGrowthData(nextCached);
+      growthDataRef.current = nextCached;
+      setTeamRoster(nextCached.roster ?? []);
+      setIsLoading(false);
+    } else {
+      setGrowthData(null);
+      growthDataRef.current = null;
+      setTeamRoster([]);
+      setIsLoading(true);
+    }
+  }, [currentTeam?.id, queryPlayerId]);
 
   const handlePhotoUpdated = useCallback(
     (
@@ -1088,6 +1126,16 @@ function PlayerGrowthContent() {
     ) => {
       const isDemoFlag = Boolean(
         growthData?.isDemo || providerDemo || activeTeamId === "demo-team"
+      );
+
+      setTeamRoster((prev) =>
+        prev.map((r) =>
+          r.id === targetPlayerId
+            ? kind === "action"
+              ? { ...r, actionImageUrl: newImageUrl }
+              : { ...r, profileImageUrl: newImageUrl }
+            : r
+        )
       );
 
       setGrowthData((prev) => {
@@ -1175,9 +1223,9 @@ function PlayerGrowthContent() {
     [activeTeamId, growthData?.isDemo, providerDemo]
   );
 
-  const loadGrowth = useCallback(async () => {
-    setErrorMsg(null);
-    try {
+  const loadGrowth = useCallback(
+    async (forceRefresh = false) => {
+      setErrorMsg(null);
       const tid =
         currentTeam?.id ||
         (typeof window !== "undefined"
@@ -1188,38 +1236,79 @@ function PlayerGrowthContent() {
         ? `&playerId=${encodeURIComponent(queryPlayerId)}`
         : "";
       const url = `/api/liff/players/growth?teamId=${encodeURIComponent(tid)}${pidParam}`;
-      const cached = peekLiffApiCache<PlayerGrowthResponse>(url);
+      const cached = !forceRefresh ? peekLiffApiCache<PlayerGrowthResponse>(url) : null;
+
+      const currentInMemory = growthDataRef.current;
+      const hasMatchingInMemory = Boolean(
+        currentInMemory?.success &&
+          (!currentInMemory.team?.id || currentInMemory.team.id === tid) &&
+          (!queryPlayerId || currentInMemory.player?.id === queryPlayerId)
+      );
+
       if (cached?.success) {
-        setGrowthData(applyDemoGrowthOverrides(cached));
+        const hydrated = applyDemoGrowthOverrides(cached);
+        setGrowthData(hydrated);
+        growthDataRef.current = hydrated;
+        if (hydrated?.roster && hydrated.roster.length > 0) {
+          setTeamRoster(hydrated.roster);
+        }
         setIsLoading(false);
-      } else {
+      } else if (!hasMatchingInMemory) {
         setIsLoading(true);
       }
+
       const needsFreshProfileFields = Boolean(
         cached?.success && cached.player && cached.player.profileDetails === undefined
       );
-      const res = await fetch(
-        url,
-        needsFreshProfileFields ? { cache: "no-store" } : undefined
-      );
-      const json = (await res.json()) as PlayerGrowthResponse;
-      if (!res.ok || !json.success) {
-        setErrorMsg(json.error || "成長データの取得に失敗しました");
-        setGrowthData(null);
-      } else {
-        setGrowthData(applyDemoGrowthOverrides(json));
+
+      try {
+        const json = await fetchLiffJsonSWR<PlayerGrowthResponse>(url, {
+          forceRefresh: forceRefresh || needsFreshProfileFields,
+          onRevalidate: (fresh) => {
+            if (fresh.success) {
+              const hydrated = applyDemoGrowthOverrides(fresh);
+              setGrowthData(hydrated);
+              growthDataRef.current = hydrated;
+              if (hydrated?.roster && hydrated.roster.length > 0) {
+                setTeamRoster(hydrated.roster);
+              }
+              setErrorMsg(null);
+            }
+          },
+        });
+        if (!json.success) {
+          const msg = json.error || "成長データの取得に失敗しました";
+          if (hasMatchingInMemory || cached?.success) {
+            toast.error(msg);
+          } else {
+            setErrorMsg(msg);
+          }
+        } else {
+          const hydrated = applyDemoGrowthOverrides(json);
+          setGrowthData(hydrated);
+          growthDataRef.current = hydrated;
+          if (hydrated?.roster && hydrated.roster.length > 0) {
+            setTeamRoster(hydrated.roster);
+          }
+          setErrorMsg(null);
+        }
+      } catch (err: unknown) {
+        const msg =
+          err instanceof Error ? err.message : "ネットワークエラーが発生しました";
+        if (hasMatchingInMemory || cached?.success) {
+          toast.error("最新データの再取得に失敗しました");
+        } else {
+          setErrorMsg(msg);
+        }
+      } finally {
+        setIsLoading(false);
       }
-    } catch (err: unknown) {
-      setErrorMsg(
-        err instanceof Error ? err.message : "ネットワークエラーが発生しました"
-      );
-    } finally {
-      setIsLoading(false);
-    }
-  }, [currentTeam?.id, queryPlayerId]);
+    },
+    [currentTeam?.id, queryPlayerId]
+  );
 
   useEffect(() => {
-    void loadGrowth();
+    void loadGrowth(false);
   }, [loadGrowth]);
 
   const activeSection = useMemo(() => {
@@ -1235,13 +1324,20 @@ function PlayerGrowthContent() {
     setSelectedPitchGameIdx(pitLen > 0 ? pitLen - 1 : 0);
   }, [growthData?.player?.id, currentTeam?.id, filter, activeSection]);
 
-  const roster = growthData?.roster || [];
-  const player = growthData?.player || null;
+  const roster = useMemo(
+    () => (growthData?.roster && growthData.roster.length > 0 ? growthData.roster : teamRoster),
+    [growthData?.roster, teamRoster]
+  );
+  const isWaitingForSwitchedPlayer = Boolean(
+    queryPlayerId && growthData?.player?.id && growthData.player.id !== queryPlayerId
+  );
+  const player = isWaitingForSwitchedPlayer ? null : growthData?.player || null;
+  const activeSelectorPlayerId = queryPlayerId || growthData?.player?.id || "";
 
   const currentRosterIdx = useMemo(() => {
-    if (!player) return -1;
-    return roster.findIndex((r) => r.id === player.id);
-  }, [roster, player]);
+    if (!activeSelectorPlayerId) return -1;
+    return roster.findIndex((r) => r.id === activeSelectorPlayerId);
+  }, [roster, activeSelectorPlayerId]);
 
   const prevRosterPlayer =
     currentRosterIdx > 0 ? roster[currentRosterIdx - 1] : null;
@@ -1251,7 +1347,23 @@ function PlayerGrowthContent() {
       : null;
 
   const handleSwitchPlayer = (nextId: string) => {
-    if (!nextId || nextId === player?.id) return;
+    if (!nextId || nextId === activeSelectorPlayerId) return;
+    const tid =
+      currentTeam?.id ||
+      (typeof window !== "undefined"
+        ? localStorage.getItem("iscore_selectedTeamId")
+        : "") ||
+      "demo-team";
+    const nextCached = peekLiffApiCache<PlayerGrowthResponse>(
+      `/api/liff/players/growth?teamId=${encodeURIComponent(tid)}&playerId=${encodeURIComponent(nextId)}`
+    );
+    if (nextCached?.success) {
+      const hydrated = applyDemoGrowthOverrides(nextCached);
+      setGrowthData(hydrated);
+      growthDataRef.current = hydrated;
+      setErrorMsg(null);
+      setIsLoading(false);
+    }
     router.replace(`/liff/players/growth?id=${encodeURIComponent(nextId)}`);
   };
 
@@ -1302,19 +1414,93 @@ function PlayerGrowthContent() {
           shareData={sharePayload}
         />
 
-        {isLoading ? (
+        {/* 未キャッシュ選手への切替中・エラー時も選手セレクターバーをマウント維持 */}
+        {(!player || isLoading || errorMsg) && roster.length > 1 && (
+          <div className="rounded-2xl border border-border bg-[#0f172a] text-slate-50 px-3.5 py-2 flex items-center justify-between gap-2 shadow-xs">
+            <div className="inline-flex items-center rounded-full bg-slate-800 border border-slate-700 p-0.5 shadow-2xs">
+              <button
+                type="button"
+                disabled={!prevRosterPlayer}
+                onClick={() =>
+                  prevRosterPlayer && handleSwitchPlayer(prevRosterPlayer.id)
+                }
+                className="w-7 h-7 rounded-full flex items-center justify-center text-slate-100 disabled:opacity-30 hover:bg-slate-700 active:scale-90 transition-all cursor-pointer"
+                aria-label="前の選手へ切替"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+              <span className="px-2 text-[11px] font-black tabular-nums text-white">
+                {(currentRosterIdx >= 0 ? currentRosterIdx : 0) + 1}/{roster.length}
+              </span>
+              <button
+                type="button"
+                disabled={!nextRosterPlayer}
+                onClick={() =>
+                  nextRosterPlayer && handleSwitchPlayer(nextRosterPlayer.id)
+                }
+                className="w-7 h-7 rounded-full flex items-center justify-center text-slate-100 disabled:opacity-30 hover:bg-slate-700 active:scale-90 transition-all cursor-pointer"
+                aria-label="次の選手へ切替"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
+
+            <LiffSelect
+              value={activeSelectorPlayerId}
+              onChange={(val) => handleSwitchPlayer(val)}
+              options={roster.map((rp) => {
+                const pMeta = getPosMeta(rp.primaryPosition);
+                const rCond = normalizePlayerConditionStatus(rp.conditionStatus);
+                return {
+                  value: rp.id,
+                  label: `#${cleanUniform(rp.uniformNumber)} ${rp.name}`,
+                  sublabel:
+                    rCond !== "active"
+                      ? PLAYER_CONDITION_META[rCond].compactBadgeText
+                      : undefined,
+                  badge: pMeta.shortLabel,
+                  badgeTone: "primary" as const,
+                  keywords: `${rp.uniformNumber || ""} ${rp.name} ${
+                    rp.nameKana || ""
+                  } ${pMeta.shortLabel}`,
+                };
+              })}
+              title="表示する選手を選択"
+              ariaLabel="表示する選手を選択"
+              variant="dark"
+              size="xs"
+              searchable={true}
+              searchPlaceholder="選手名・背番号・守備位置で検索..."
+              displayValueOverride="選手切替"
+              triggerPrefix={<Users className="w-3.5 h-3.5 text-slate-300" />}
+              className="rounded-full bg-slate-800 hover:bg-slate-700 border-slate-700 px-3 h-[32px] shadow-2xs shrink-0"
+            />
+          </div>
+        )}
+
+        {isLoading && !player ? (
           <div className="rounded-2xl border border-border bg-card p-12 flex flex-col items-center justify-center gap-2.5 shadow-xs">
             <Loader2 className="w-7 h-7 animate-spin text-primary" />
             <p className="text-xs font-bold text-muted-foreground">
               選手の成長データを分析中...
             </p>
           </div>
-        ) : errorMsg || !player || !activeSection || !growthData?.sectionsByFilter ? (
+        ) : !player && errorMsg ? (
+          <div className="space-y-4">
+            <LiffDataLoadErrorCard
+              title="成長データの取得に失敗しました"
+              description={errorMsg}
+              onRetry={() => void loadGrowth(true)}
+              isRetrying={isLoading}
+            />
+            <div className="h-8 w-full shrink-0 pointer-events-none select-none" aria-hidden="true" />
+          </div>
+        ) : !player || !activeSection || !growthData?.sectionsByFilter ? (
           <div className="space-y-4 py-6">
             <EmptyState
               icon={TrendingUp}
               title="選手データが見つかりません"
-              description={errorMsg || "PLAYER DATA NOT FOUND"}
+              description="該当する選手データが見つかりませんでした。選手名鑑から選手を選択してください。"
             />
             <div className="flex justify-center">
               <Link
@@ -1324,6 +1510,7 @@ function PlayerGrowthContent() {
                 選手名鑑へ戻る
               </Link>
             </div>
+            <div className="h-8 w-full shrink-0 pointer-events-none select-none" aria-hidden="true" />
           </div>
         ) : (
           <>
@@ -1606,7 +1793,7 @@ function PlayerGrowthContent() {
                           {player.isCaptain && (
                             <span className="px-2 py-0.5 rounded bg-amber-400 text-slate-950 text-[10px] font-black flex items-center gap-1 shadow-2xs">
                               <Crown className="w-3 h-3 fill-current" />
-                              <span>CAPTAIN</span>
+                              <span>主将</span>
                             </span>
                           )}
                           {condStatus !== "active" && (
@@ -1906,7 +2093,7 @@ function PlayerGrowthContent() {
                 <EmptyState
                   icon={ScanLine}
                   title="この条件の試合記録がまだありません"
-                  description="NO MATCH RECORDS IN THIS FILTER"
+                  description="スコアブックを取り込むか試合結果を記録すると、打撃・投球の成長推移グラフが表示されます"
                 />
                 <div className="flex items-center justify-center gap-2 flex-wrap">
                   <Link

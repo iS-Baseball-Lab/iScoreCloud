@@ -87,6 +87,7 @@ export interface CallerTeamAccess {
   carpoolEditableTeamIds: Set<string>;
   mutableTeamIds: Set<string>;
   teamRoles: Map<string, TeamRoleGrant>;
+  teamsByOrgId?: ReadonlyMap<string, readonly string[]>;
   canAccessTeam: (teamId: string | null | undefined) => boolean;
   canManageTeamId: (teamId: string | null | undefined) => boolean;
   canManageOpsForTeam: (teamId: string | null | undefined) => boolean;
@@ -924,6 +925,7 @@ async function computeCallerTeamAccess(
   const carpoolEditableTeamIds = new Set<string>();
   const mutableTeamIds = new Set<string>();
   const teamRoles = new Map<string, TeamRoleGrant>();
+  const teamsByOrgId = new Map<string, string[]>();
   let isSystemAdmin = sessionUser?.role === "SYSTEM_ADMIN";
 
   const grantAllTeamPermissions = (tid: string) => {
@@ -1050,7 +1052,6 @@ async function computeCallerTeamAccess(
     for (const t of relevantTeamsRows) mergedTeamsMap.set(t.id, t);
 
     const teamOrgById = new Map<string, string | null>();
-    const teamsByOrgId = new Map<string, string[]>();
     const roleDefsByTeamId = new Map<string, TeamRoleDefinition[]>();
     for (const t of mergedTeamsMap.values()) {
       teamOrgById.set(t.id, t.organizationId);
@@ -1225,6 +1226,7 @@ async function computeCallerTeamAccess(
     carpoolEditableTeamIds,
     mutableTeamIds,
     teamRoles,
+    teamsByOrgId,
     canAccessTeam,
     canManageTeamId,
     canManageOpsForTeam,
@@ -1431,7 +1433,7 @@ export async function verifyScopedRecordOwnership(
       .get();
     if (!row?.teamId) return false;
     if (expectedTeamId && expectedTeamId !== row.teamId) return false;
-    return access.isSystemAdmin || access.canAccessTeam(row.teamId);
+    return access.isSystemAdmin || access.canMutateTeamData(row.teamId);
   }
 
   if (kind === "car") {
@@ -1442,7 +1444,7 @@ export async function verifyScopedRecordOwnership(
       .get();
     if (!row?.teamId) return false;
     if (expectedTeamId && expectedTeamId !== row.teamId) return false;
-    return access.isSystemAdmin || access.canAccessTeam(row.teamId);
+    return access.isSystemAdmin || access.canMutateTeamData(row.teamId);
   }
 
   if (kind === "equipment") {
@@ -1453,7 +1455,7 @@ export async function verifyScopedRecordOwnership(
       .get();
     if (!row?.teamId) return false;
     if (expectedTeamId && expectedTeamId !== row.teamId) return false;
-    return access.isSystemAdmin || access.canAccessTeam(row.teamId);
+    return access.isSystemAdmin || access.canManageTeamId(row.teamId);
   }
 
   const table =
@@ -1482,9 +1484,20 @@ export async function verifyScopedRecordOwnership(
     return false;
   }
   if (access.isSystemAdmin) return true;
-  if (row.teamId && access.canAccessTeam(row.teamId)) return true;
+
+  const hasKindPermForTeam = (tid: string): boolean => {
+    if (kind === "related_team") {
+      return access.canManagePlayersForTeam(tid) || access.canManageTeamId(tid);
+    }
+    return access.canEditScheduleForTeam(tid) || access.canManageTeamId(tid);
+  };
+
+  if (row.teamId) {
+    return access.canAccessTeam(row.teamId) && hasKindPermForTeam(row.teamId);
+  }
   if (row.organizationId && access.canAccessOrganization(row.organizationId)) {
-    return true;
+    const orgTeams = access.teamsByOrgId?.get(row.organizationId) || [];
+    return orgTeams.some((tid) => hasKindPermForTeam(tid));
   }
   return false;
 }
@@ -2063,8 +2076,6 @@ export function createLiffTeamIsolationMiddleware(options?: {
 
       if (
         method !== "GET" &&
-        segs[2] !== "profile" &&
-        segs[2] !== "baseball-board" &&
         !access.canMutateTeamData(explicitTeamId)
       ) {
         return c.json(
@@ -2080,15 +2091,12 @@ export function createLiffTeamIsolationMiddleware(options?: {
       return next();
     }
 
-    // 5. teamId なしの書き込み操作は承認済みの内部メンバー所属を必須化
+    // 5. teamId なしの書き込み操作は承認済みの変更可能メンバー所属を必須化
     if (method !== "GET") {
       if (segs[2] === "grounds" && segs[3] && isDemoEntityId(segs[3])) {
         return next();
       }
-      const lacksTeamPermission =
-        segs[2] === "baseball-board"
-          ? access.activeTeamIds.size === 0
-          : access.mutableTeamIds.size === 0;
+      const lacksTeamPermission = access.mutableTeamIds.size === 0;
       if (!access.isSystemAdmin && lacksTeamPermission) {
         return c.json(
           {
@@ -2295,7 +2303,13 @@ export function createSharedApiTeamIsolationMiddleware(): MiddlewareHandler<{
         }
         return next();
       }
-      if (evId && isDemoEntityId(evId)) return next();
+      if (
+        evId &&
+        isDemoEntityId(evId) &&
+        (!explicitTeamId || explicitTeamId === "demo-team")
+      ) {
+        return next();
+      }
       if (explicitTeamId === "demo-team") return next();
       if (explicitTeamId && access.canAccessTeam(explicitTeamId)) {
         if (method !== "GET" && !access.canMutateTeamData(explicitTeamId)) {
@@ -2309,7 +2323,12 @@ export function createSharedApiTeamIsolationMiddleware(): MiddlewareHandler<{
     // 4. /api/carpools/...
     if (mod === "carpools") {
       if (segs[2] === "events" && segs[3]) {
-        if (isDemoEntityId(segs[3])) return next();
+        if (isDemoEntityId(segs[3])) {
+          if (explicitTeamId && explicitTeamId !== "demo-team") {
+            return c.json({ success: false, error: "権限がありません" }, 403);
+          }
+          return next();
+        }
         const ownerTeamId = await findTeamIdForEvent(db, segs[3]);
         if (
           !ownerTeamId ||
@@ -2361,7 +2380,12 @@ export function createSharedApiTeamIsolationMiddleware(): MiddlewareHandler<{
     // 5. /api/equipments/...
     if (mod === "equipments") {
       if (segs[2] === "events" && segs[3]) {
-        if (isDemoEntityId(segs[3])) return next();
+        if (isDemoEntityId(segs[3])) {
+          if (explicitTeamId && explicitTeamId !== "demo-team") {
+            return c.json({ success: false, error: "権限がありません" }, 403);
+          }
+          return next();
+        }
         const ownerTeamId = await findTeamIdForEvent(db, segs[3]);
         if (
           !ownerTeamId ||
@@ -2386,8 +2410,8 @@ export function createSharedApiTeamIsolationMiddleware(): MiddlewareHandler<{
       }
       if (explicitTeamId === "demo-team") return next();
       if (explicitTeamId && access.canAccessTeam(explicitTeamId)) {
-        if (method !== "GET" && !access.canMutateTeamData(explicitTeamId)) {
-          return c.json({ success: false, error: "権限がありません" }, 403);
+        if (method !== "GET" && !access.canManageTeamId(explicitTeamId)) {
+          return c.json({ success: false, error: "備品マスタの編集権限がありません" }, 403);
         }
         return next();
       }

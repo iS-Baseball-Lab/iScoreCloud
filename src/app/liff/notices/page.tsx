@@ -1218,34 +1218,40 @@ function LiffNoticesContent() {
                     {notice.requireAck && (
                       <div className="rounded-xl border border-border bg-muted/35 p-3 space-y-2.5">
                         <div className="flex flex-col sm:flex-row sm:items-center gap-2">
-                          <button
-                            type="button"
-                            disabled={!canStamp || isStampBusy}
-                            onClick={() => void handleToggleSelfAck(notice)}
-                            className={cn(
-                              "flex-1 h-11 px-4 rounded-xl text-xs font-black flex items-center justify-center gap-2 transition-all active:scale-[0.99] cursor-pointer disabled:opacity-55",
-                              notice.myConfirmed
-                                ? "bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs"
-                                : "bg-primary hover:bg-primary/90 text-primary-foreground shadow-xs"
-                            )}
-                          >
-                            {isStampBusy ? (
-                              <Loader2 className="w-4 h-4 animate-spin" />
-                            ) : notice.myConfirmed ? (
-                              <Check className="w-4 h-4" />
-                            ) : (
-                              <ThumbsUp className="w-4 h-4" />
-                            )}
-                            <span>
-                              {notice.myConfirmed
-                                ? `確認済み${
-                                    notice.myConfirmedAtLabel
-                                      ? `（${notice.myConfirmedAtLabel}）`
-                                      : ""
-                                  }`
-                                : "確認しました（1タップ既読）"}
-                            </span>
-                          </button>
+                          {notice.isMyTarget ? (
+                            <button
+                              type="button"
+                              disabled={!canStamp || isStampBusy}
+                              onClick={() => void handleToggleSelfAck(notice)}
+                              className={cn(
+                                "flex-1 h-11 px-4 rounded-xl text-xs font-black flex items-center justify-center gap-2 transition-all active:scale-[0.99] cursor-pointer disabled:opacity-55",
+                                notice.myConfirmed
+                                  ? "bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs"
+                                  : "bg-primary hover:bg-primary/90 text-primary-foreground shadow-xs"
+                              )}
+                            >
+                              {isStampBusy ? (
+                                <Loader2 className="w-4 h-4 animate-spin" />
+                              ) : notice.myConfirmed ? (
+                                <Check className="w-4 h-4" />
+                              ) : (
+                                <ThumbsUp className="w-4 h-4" />
+                              )}
+                              <span>
+                                {notice.myConfirmed
+                                  ? `確認済み${
+                                      notice.myConfirmedAtLabel
+                                        ? `（${notice.myConfirmedAtLabel}）`
+                                        : ""
+                                    }`
+                                  : "確認しました（1タップ既読）"}
+                              </span>
+                            </button>
+                          ) : (
+                            <div className="flex-1 h-11 px-4 rounded-xl border border-border bg-card text-muted-foreground text-xs font-black flex items-center justify-center gap-1.5">
+                              <span>対象外（閲覧のみ）</span>
+                            </div>
+                          )}
 
                           <button
                             type="button"
@@ -1434,7 +1440,7 @@ function LiffNoticesContent() {
                   </button>
                 </div>
               </div>
-              <div className="flex-1 overflow-y-auto overscroll-contain p-3 bg-muted/40">
+              <div className="flex-1 overflow-y-auto overscroll-contain p-3 pb-[max(env(safe-area-inset-bottom),20px)] sm:pb-3 bg-muted/40">
                 <PdfCanvasViewer
                   url={previewPdf.url}
                   title={previewPdf.name}

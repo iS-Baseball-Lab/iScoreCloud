@@ -162,6 +162,8 @@ export function TeamCoverPhotoModal({
     boxHeight: 133,
   });
 
+  const [isConfirmingDelete, setIsConfirmingDelete] = useState(false);
+
   const clearDraft = useCallback(() => {
     if (objectUrlRef.current) {
       URL.revokeObjectURL(objectUrlRef.current);
@@ -172,6 +174,7 @@ export function TeamCoverPhotoModal({
     setNormX(0);
     setNormY(0);
     setRotationDeg(0);
+    setIsConfirmingDelete(false);
   }, []);
 
   useEffect(() => {
@@ -409,9 +412,6 @@ export function TeamCoverPhotoModal({
 
   const handleDeleteCover = async () => {
     if (!currentCoverUrl || isDeleting) return;
-    if (!window.confirm("現在のチームヘッダー背景画像を削除しますか？")) {
-      return;
-    }
 
     setIsDeleting(true);
     try {
@@ -432,6 +432,7 @@ export function TeamCoverPhotoModal({
 
       invalidateLiffApiCache();
       onCoverUpdated(null);
+      setIsConfirmingDelete(false);
       toast.success("チームヘッダー背景画像を削除しました");
       onClose();
     } catch (err: unknown) {
@@ -449,7 +450,7 @@ export function TeamCoverPhotoModal({
     (teamName || "TM").replace(/\s+/g, "").slice(0, 2).toUpperCase() || "TM";
 
   return createPortal(
-    <div className="fixed inset-0 z-[10050] flex items-center justify-center bg-slate-950/60 p-3 sm:p-4 animate-in fade-in duration-150">
+    <div className="fixed inset-0 z-[10050] flex items-end sm:items-center justify-center bg-slate-950/60 p-0 sm:p-4 animate-in fade-in duration-150">
       <div
         className="absolute inset-0"
         onClick={() => {
@@ -473,7 +474,7 @@ export function TeamCoverPhotoModal({
         className="hidden"
       />
 
-      <div className="relative z-10 w-full max-w-md rounded-2xl border border-border bg-card shadow-xl overflow-hidden max-h-[90dvh] flex flex-col animate-in zoom-in-95 duration-150">
+      <div className="relative z-10 w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl border border-border bg-card shadow-xl overflow-hidden max-h-[89dvh] flex flex-col animate-in zoom-in-95 duration-150">
         {/* A-3 上帯ダークキャップ */}
         <div className="bg-[#0f172a] text-slate-50 border-b-[3px] border-primary px-4 py-3 flex items-center justify-between gap-2 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -589,20 +590,49 @@ export function TeamCoverPhotoModal({
               </div>
 
               {currentCoverUrl && (
-                <div className="pt-2 border-t border-border flex justify-center">
-                  <button
-                    type="button"
-                    disabled={isDeleting}
-                    onClick={() => void handleDeleteCover()}
-                    className="px-3.5 py-2 rounded-xl bg-card hover:bg-rose-500/10 border border-rose-500/35 text-rose-600 dark:text-rose-400 text-xs font-black flex items-center gap-1.5 active:scale-95 transition-all disabled:opacity-50 cursor-pointer"
-                  >
-                    {isDeleting ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <Trash2 className="w-3.5 h-3.5" />
-                    )}
-                    <span>現在の背景画像を削除する</span>
-                  </button>
+                <div className="pt-2 border-t border-border">
+                  {isConfirmingDelete ? (
+                    <div className="rounded-xl border border-rose-500/40 bg-rose-500/8 p-3 space-y-2.5">
+                      <p className="text-[11px] font-black text-rose-700 dark:text-rose-300 text-center">
+                        現在のチームヘッダー背景画像を削除しますか？
+                      </p>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          disabled={isDeleting}
+                          onClick={() => setIsConfirmingDelete(false)}
+                          className="h-9 rounded-xl border border-border bg-card hover:bg-muted text-foreground text-xs font-black cursor-pointer disabled:opacity-50"
+                        >
+                          キャンセル
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isDeleting}
+                          onClick={() => void handleDeleteCover()}
+                          className="h-9 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-black inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                        >
+                          {isDeleting ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Trash2 className="w-3.5 h-3.5" />
+                          )}
+                          <span>削除する</span>
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex justify-center">
+                      <button
+                        type="button"
+                        disabled={isDeleting}
+                        onClick={() => setIsConfirmingDelete(true)}
+                        className="px-3.5 py-2 rounded-xl bg-card hover:bg-rose-500/10 border border-rose-500/35 text-rose-600 dark:text-rose-400 text-xs font-black flex items-center gap-1.5 active:scale-95 transition-all disabled:opacity-50 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>現在の背景画像を削除する</span>
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
             </div>

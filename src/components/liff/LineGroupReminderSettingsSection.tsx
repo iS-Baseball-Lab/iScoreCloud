@@ -475,11 +475,11 @@ export function LineGroupReminderSettingsSection({
               </button>
 
               <p className="text-[10.5px] font-bold text-muted-foreground">
-                ※ LINEグループ連携・自動配信のON/OFF変更はチーム管理者（監督・代表・IT管理者）が行えます
+                ※ LINEグループ連携・自動配信のON/OFF変更は「チーム管理」権限が付与された役職（監督・代表・IT管理者 等）のメンバーが行えます
               </p>
             </div>
           ) : (
-            /* 管理者（監督・代表・IT管理者・デモ）向けフル設定UI */
+            /* 管理者（「チーム管理」権限保持者・デモ）向けフル設定UI */
             <div className="space-y-4">
               {!hasBotToken && !isDemoTeam && (
                 <div className="p-3 rounded-xl border border-amber-500/40 bg-amber-500/10 text-[11px] font-bold text-amber-900 dark:text-amber-200 leading-relaxed">
@@ -581,19 +581,20 @@ export function LineGroupReminderSettingsSection({
                     <button
                       type="button"
                       role="switch"
+                      aria-label="試合速報の自動Push通知のオン・オフ"
                       aria-checked={isAutoReportEnabled}
                       onClick={() => setIsAutoReportEnabled((prev) => !prev)}
                       className={cn(
-                        "relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors cursor-pointer",
+                        "inline-flex h-6 w-11 shrink-0 items-center rounded-full border border-transparent p-0.5 transition-colors cursor-pointer",
                         isAutoReportEnabled
-                          ? "bg-[#06C755] border-[#06C755]"
-                          : "bg-slate-300 dark:bg-slate-700 border-slate-400 dark:border-slate-600"
+                          ? "bg-[#06C755]"
+                          : "bg-slate-300 dark:bg-slate-700"
                       )}
                     >
                       <span
                         className={cn(
-                          "inline-block h-4 w-4 rounded-full bg-white shadow-2xs transition-transform",
-                          isAutoReportEnabled ? "translate-x-5" : "translate-x-1"
+                          "pointer-events-none block h-5 w-5 rounded-full bg-white shadow-2xs transition-transform",
+                          isAutoReportEnabled ? "translate-x-5" : "translate-x-0"
                         )}
                       />
                     </button>
@@ -688,16 +689,16 @@ export function LineGroupReminderSettingsSection({
                       }))
                     }
                     className={cn(
-                      "relative inline-flex h-7 w-12 shrink-0 items-center rounded-full border transition-colors cursor-pointer",
+                      "inline-flex h-6 w-11 shrink-0 items-center rounded-full border border-transparent p-0.5 transition-colors cursor-pointer",
                       reminderSettings.enabled
-                        ? "bg-[#06C755] border-[#06C755]"
-                        : "bg-slate-300 dark:bg-slate-700 border-slate-400 dark:border-slate-600"
+                        ? "bg-[#06C755]"
+                        : "bg-slate-300 dark:bg-slate-700"
                     )}
                   >
                     <span
                       className={cn(
-                        "inline-block h-5 w-5 rounded-full bg-white shadow-2xs transition-transform",
-                        reminderSettings.enabled ? "translate-x-6" : "translate-x-1"
+                        "pointer-events-none block h-5 w-5 rounded-full bg-white shadow-2xs transition-transform",
+                        reminderSettings.enabled ? "translate-x-5" : "translate-x-0"
                       )}
                     />
                   </button>

@@ -1,7 +1,7 @@
 // filepath: src/app/liff/profile/page.tsx
 "use client";
 
-import React, { useState, useEffect, useCallback, useMemo } from "react";
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import Link from "next/link";
 import {
   UserCircle,
@@ -27,9 +27,14 @@ import {
 import { LiffHeader } from "@/components/liff/LiffHeader";
 import { LiffPageHeader } from "@/components/liff/LiffPageHeader";
 import { LiffSelect } from "@/components/liff/LiffSelect";
+import { LiffDataLoadErrorCard } from "@/components/liff/LiffDataLoadErrorCard";
 import dynamic from "next/dynamic";
 import { useLiff } from "@/components/liff/LiffProvider";
-import { invalidateLiffApiCache } from "@/lib/liff/api-cache";
+import {
+  fetchLiffJsonSWR,
+  invalidateLiffApiCache,
+  peekLiffApiCache,
+} from "@/lib/liff/api-cache";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { toast } from "sonner";
 
@@ -148,6 +153,73 @@ function formatUniformBadge(num?: string | null): string {
   return clean.startsWith("#") ? clean : `#${clean}`;
 }
 
+function readStoredTeamIdFallback(): string {
+  if (typeof window === "undefined") return "demo-team";
+  try {
+    return localStorage.getItem("iscore_selectedTeamId") || "demo-team";
+  } catch {
+    return "demo-team";
+  }
+}
+
+function normalizeMemberTypeId(raw?: string | null): MemberTypeId {
+  if (raw === "parent" || raw === "staff" || raw === "player" || raw === "other") {
+    return raw;
+  }
+  return "parent";
+}
+
+function readScopedDefaultCarStatus(teamId: string): DefaultCarStatus {
+  if (typeof window === "undefined") return "need_ride";
+  try {
+    const scoped = localStorage.getItem(`iscore_setting_default_car_${teamId}`);
+    if (scoped === "can_drive" || scoped === "need_ride" || scoped === "not_needed") {
+      return scoped;
+    }
+    const legacy = localStorage.getItem("iscore_setting_default_car");
+    if (legacy === "can_drive" || legacy === "need_ride" || legacy === "not_needed") {
+      return legacy;
+    }
+  } catch {}
+  return "need_ride";
+}
+
+function readScopedUserRoleFallback(teamId: string): MemberTypeId {
+  if (typeof window === "undefined") return "parent";
+  try {
+    const scoped = localStorage.getItem(`iscore_setting_user_role_${teamId}`);
+    if (scoped === "parent" || scoped === "staff" || scoped === "player" || scoped === "other") {
+      return scoped;
+    }
+  } catch {}
+  return "parent";
+}
+
+function buildProfileEndpointUrl(params: {
+  teamId: string;
+  userId?: string | null;
+  userName?: string | null;
+}): string {
+  const tid = params.teamId || "demo-team";
+  let uid = params.userId || "";
+  let uName = params.userName || "";
+  let cachedMemberId = "";
+  if (typeof window !== "undefined") {
+    try {
+      if (!uid) uid = localStorage.getItem("iscore_user_id") || "";
+      if (!uName) uName = localStorage.getItem("iscore_user_name") || "";
+      cachedMemberId = localStorage.getItem(`iscore_member_id_${tid}`) || "";
+    } catch {}
+  }
+
+  const qs = new URLSearchParams();
+  qs.set("teamId", tid);
+  if (cachedMemberId) qs.set("memberId", cachedMemberId);
+  if (uid) qs.set("userId", uid);
+  if (uName) qs.set("userName", uName);
+  return `/api/liff/profile?${qs.toString()}`;
+}
+
 export default function LiffProfilePage() {
   const {
     profile,
@@ -160,33 +232,91 @@ export default function LiffProfilePage() {
     refreshTeams,
   } = useLiff();
 
-  const [isLoading, setIsLoading] = useState<boolean>(true);
-  const [isDemoMode, setIsDemoMode] = useState<boolean>(false);
+  const activeTeamId = currentTeam?.id || readStoredTeamIdFallback();
+
+  const profileEndpointUrl = useMemo(
+    () =>
+      buildProfileEndpointUrl({
+        teamId: activeTeamId,
+        userId: profile?.userId,
+        userName: profile?.displayName,
+      }),
+    [activeTeamId, profile?.userId, profile?.displayName]
+  );
+
+  const initialCached = useMemo(() => {
+    if (typeof window === "undefined") return null;
+    return peekLiffApiCache<ProfileApiResponse>(profileEndpointUrl);
+  }, [profileEndpointUrl]);
+
+  const initialFallbackUserName =
+    profile?.displayName ||
+    (typeof window !== "undefined" ? localStorage.getItem("iscore_user_name") || "" : "");
+
+  const [hasLoaded, setHasLoaded] = useState<boolean>(() =>
+    Boolean(initialCached?.success)
+  );
+  const [isLoading, setIsLoading] = useState<boolean>(
+    () => !initialCached?.success
+  );
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [isRetrying, setIsRetrying] = useState<boolean>(false);
+  const [isDemoMode, setIsDemoMode] = useState<boolean>(() =>
+    Boolean(initialCached?.isDemo)
+  );
 
   // 基本プロフィールステート
-  const [memberId, setMemberId] = useState<string>("");
-  const [displayName, setDisplayName] = useState<string>("");
-  const [nameKana, setNameKana] = useState<string>("");
-  const [phone, setPhone] = useState<string>("");
-  const [memberType, setMemberType] = useState<MemberTypeId>("parent");
-  const [systemRole, setSystemRole] = useState<string>("parent");
-  const [subLabel, setSubLabel] = useState<string>("");
-  const [groups, setGroups] = useState<ProfileGroupInfo[]>([]);
+  const [memberId, setMemberId] = useState<string>(
+    () => initialCached?.member?.id || ""
+  );
+  const [displayName, setDisplayName] = useState<string>(
+    () => initialCached?.member?.name || initialFallbackUserName || ""
+  );
+  const [nameKana, setNameKana] = useState<string>(
+    () => initialCached?.member?.nameKana || ""
+  );
+  const [phone, setPhone] = useState<string>(
+    () => initialCached?.member?.phone || ""
+  );
+  const [memberType, setMemberType] = useState<MemberTypeId>(() =>
+    initialCached?.member
+      ? normalizeMemberTypeId(initialCached.member.memberType)
+      : readScopedUserRoleFallback(activeTeamId)
+  );
+  const [systemRole, setSystemRole] = useState<string>(
+    () => initialCached?.member?.role || "parent"
+  );
+  const [subLabel, setSubLabel] = useState<string>(
+    () => initialCached?.member?.subLabel || ""
+  );
+  const [groups, setGroups] = useState<ProfileGroupInfo[]>(
+    () => initialCached?.groups || []
+  );
   const [isSavingProfile, setIsSavingProfile] = useState<boolean>(false);
 
   // 親子紐付け & 選手本人紐付けステート
-  const [rosterPlayers, setRosterPlayers] = useState<RosterPlayerItem[]>([]);
-  const [mySelfPlayer, setMySelfPlayer] = useState<LinkedSelfPlayerItem | null>(null);
+  const [rosterPlayers, setRosterPlayers] = useState<RosterPlayerItem[]>(
+    () => initialCached?.players || []
+  );
+  const [mySelfPlayer, setMySelfPlayer] = useState<LinkedSelfPlayerItem | null>(
+    () => initialCached?.mySelfPlayer || null
+  );
   const [isSelfPlayerPickerOpen, setIsSelfPlayerPickerOpen] = useState<boolean>(false);
   const [isUpdatingSelfPlayer, setIsUpdatingSelfPlayer] = useState<boolean>(false);
-  const [myChildren, setMyChildren] = useState<LinkedChildItem[]>([]);
+  const [myChildren, setMyChildren] = useState<LinkedChildItem[]>(
+    () => initialCached?.myChildren || []
+  );
   const [isChildPickerOpen, setIsChildPickerOpen] = useState<boolean>(false);
   const [playerSearchQuery, setPlayerSearchQuery] = useState<string>("");
   const [isUpdatingChildId, setIsUpdatingChildId] = useState<string | null>(null);
 
   // 配車初期値 & マイカーステート
-  const [defaultCarStatus, setDefaultCarStatus] = useState<DefaultCarStatus>("need_ride");
-  const [myCars, setMyCars] = useState<RegisteredCarItem[]>([]);
+  const [defaultCarStatus, setDefaultCarStatus] = useState<DefaultCarStatus>(() =>
+    readScopedDefaultCarStatus(activeTeamId)
+  );
+  const [myCars, setMyCars] = useState<RegisteredCarItem[]>(
+    () => initialCached?.myCars || []
+  );
   const [isCarFormOpen, setIsCarFormOpen] = useState<boolean>(false);
   const [editingCarId, setEditingCarId] = useState<string | null>(null);
   const [carName, setCarName] = useState<string>("");
@@ -200,81 +330,46 @@ export default function LiffProfilePage() {
   // チーム参加モーダル
   const [isJoinModalOpen, setIsJoinModalOpen] = useState<boolean>(false);
 
-  const activeTeamId = currentTeam?.id || "demo-team";
+  const hasLoadedRef = useRef<boolean>(hasLoaded);
+  hasLoadedRef.current = hasLoaded;
+  const loadedTeamIdRef = useRef<string>(
+    initialCached?.success ? activeTeamId : ""
+  );
+
   const canEditProfile =
     isLoggedIn || isDemoMode || providerIsDemo || activeTeamId === "demo-team";
 
-  // デフォルト配車希望の読み込み
+  // チーム切替時にデフォルト配車希望を再読込
   useEffect(() => {
-    if (typeof window === "undefined") return;
-    const savedCar = localStorage.getItem("iscore_setting_default_car");
-    if (savedCar === "can_drive" || savedCar === "need_ride" || savedCar === "not_needed") {
-      setDefaultCarStatus(savedCar);
-    }
-  }, []);
+    setDefaultCarStatus(readScopedDefaultCarStatus(activeTeamId));
+  }, [activeTeamId]);
 
-  // プロフィール・親子・車両データの一括取得
-  const loadProfileData = useCallback(async () => {
-    setIsLoading(true);
-    try {
-      const tid =
-        currentTeam?.id ||
-        (typeof window !== "undefined" ? localStorage.getItem("iscore_selectedTeamId") : "") ||
-        "demo-team";
-      const uid =
-        profile?.userId ||
-        (typeof window !== "undefined" ? localStorage.getItem("iscore_user_id") : "") ||
-        "";
-      const uName =
-        profile?.displayName ||
-        (typeof window !== "undefined" ? localStorage.getItem("iscore_user_name") : "") ||
-        "";
-      const cachedMemberId =
-        typeof window !== "undefined" ? localStorage.getItem(`iscore_member_id_${tid}`) || "" : "";
-
-      const params = new URLSearchParams();
-      params.set("teamId", tid);
-      if (cachedMemberId) params.set("memberId", cachedMemberId);
-      if (uid) params.set("userId", uid);
-      if (uName) params.set("userName", uName);
-
-      const res = await fetch(`/api/liff/profile?${params.toString()}`);
-      if (!res.ok) {
-        throw new Error("プロフィールの読み込みに失敗しました");
-      }
-
-      const data = (await res.json()) as ProfileApiResponse;
-      if (!data.success) {
-        throw new Error(data.error || "プロフィールの取得に失敗しました");
-      }
-
+  const applyProfilePayload = useCallback(
+    (data: ProfileApiResponse, tid: string, fallbackUserName: string) => {
       setIsDemoMode(Boolean(data.isDemo));
       setRosterPlayers(data.players || []);
       setGroups(data.groups || []);
 
       if (data.member) {
         setMemberId(data.member.id);
-        setDisplayName(data.member.name || uName || "");
+        setDisplayName(data.member.name || fallbackUserName || "");
         setNameKana(data.member.nameKana || "");
         setPhone(data.member.phone || "");
-        const mType = data.member.memberType as MemberTypeId;
-        setMemberType(
-          mType === "parent" || mType === "staff" || mType === "player" || mType === "other"
-            ? mType
-            : "parent"
-        );
+        setMemberType(normalizeMemberTypeId(data.member.memberType));
         setSystemRole(data.member.role || "parent");
         setSubLabel(data.member.subLabel || "");
 
         if (typeof window !== "undefined" && !data.isDemo && data.member.id) {
-          localStorage.setItem(`iscore_member_id_${tid}`, data.member.id);
+          try {
+            localStorage.setItem(`iscore_member_id_${tid}`, data.member.id);
+          } catch {}
         }
       } else {
         setMemberId("");
-        setDisplayName(uName || "");
+        setDisplayName(fallbackUserName || "");
         setNameKana("");
         setPhone("");
-        setMemberType("parent");
+        setMemberType(readScopedUserRoleFallback(tid));
         setSystemRole("parent");
         setSubLabel("");
       }
@@ -282,16 +377,96 @@ export default function LiffProfilePage() {
       setMySelfPlayer(data.mySelfPlayer || null);
       setMyChildren(data.myChildren || []);
       setMyCars(data.myCars || []);
-    } catch (err: unknown) {
-      console.error("Failed to fetch profile:", err);
-      toast.error("プロフィール情報の取得に失敗しました");
-    } finally {
-      setIsLoading(false);
-    }
-  }, [currentTeam?.id, profile?.userId, profile?.displayName]);
+      loadedTeamIdRef.current = tid;
+    },
+    []
+  );
+
+  // プロフィール・親子・車両データの一括取得（3層 SWR）
+  const loadProfileData = useCallback(
+    async (options?: { forceRefresh?: boolean; manualRetry?: boolean }) => {
+      const tid = activeTeamId;
+      const uName =
+        profile?.displayName ||
+        (typeof window !== "undefined" ? localStorage.getItem("iscore_user_name") || "" : "");
+      const url = buildProfileEndpointUrl({
+        teamId: tid,
+        userId: profile?.userId,
+        userName: profile?.displayName,
+      });
+
+      const isSameTeamLoaded = loadedTeamIdRef.current === tid && hasLoadedRef.current;
+      const syncHit = !options?.forceRefresh
+        ? peekLiffApiCache<ProfileApiResponse>(url)
+        : null;
+
+      if (syncHit?.success) {
+        applyProfilePayload(syncHit, tid, uName);
+        setHasLoaded(true);
+        setIsLoading(false);
+        setLoadError(null);
+      } else if (!isSameTeamLoaded) {
+        setIsDemoMode(false);
+        setMemberId("");
+        setDisplayName(uName || "");
+        setNameKana("");
+        setPhone("");
+        setMemberType(readScopedUserRoleFallback(tid));
+        setSystemRole("parent");
+        setSubLabel("");
+        setGroups([]);
+        setRosterPlayers([]);
+        setMySelfPlayer(null);
+        setMyChildren([]);
+        setMyCars([]);
+        setHasLoaded(false);
+        setIsLoading(true);
+        setLoadError(null);
+      }
+
+      if (options?.manualRetry) {
+        setIsRetrying(true);
+      }
+
+      try {
+        const data = await fetchLiffJsonSWR<ProfileApiResponse>(url, {
+          forceRefresh: options?.forceRefresh,
+          onRevalidate: (fresh) => {
+            if (fresh?.success) {
+              applyProfilePayload(fresh, tid, uName);
+              setHasLoaded(true);
+              setLoadError(null);
+            }
+          },
+        });
+        if (!data.success) {
+          throw new Error(data.error || "プロフィールの取得に失敗しました");
+        }
+
+        applyProfilePayload(data, tid, uName);
+        setHasLoaded(true);
+        setLoadError(null);
+      } catch (err: unknown) {
+        console.error("Failed to fetch profile:", err);
+        const message =
+          err instanceof Error && err.message
+            ? err.message
+            : "プロフィール情報の取得に失敗しました";
+        if (!isSameTeamLoaded && !syncHit?.success) {
+          setLoadError(message);
+        } else if (options?.manualRetry) {
+          toast.error("プロフィール情報の取得に失敗しました");
+        }
+      } finally {
+        setIsLoading(false);
+        setIsRetrying(false);
+      }
+    },
+    [activeTeamId, profile?.userId, profile?.displayName, applyProfilePayload]
+  );
 
   useEffect(() => {
-    loadProfileData();
+    void loadProfileData();
   }, [loadProfileData]);
 
   // ─── 基本プロフィール保存 ─────────────────────────────
@@ -352,10 +527,10 @@ export default function LiffProfilePage() {
       }
 
       if (typeof window !== "undefined") {
-        localStorage.setItem("iscore_setting_user_role", memberType);
+        localStorage.setItem(`iscore_setting_user_role_${activeTeamId}`, memberType);
       }
 
-      invalidateLiffApiCache("/api/liff/");
+      invalidateLiffApiCache();
       toast.success(json.message || "プロフィールを保存しました");
     } catch (err: unknown) {
       toast.error(err instanceof Error ? err.message : "プロフィールの保存に失敗しました");
@@ -429,7 +604,7 @@ export default function LiffProfilePage() {
         }))
       );
       setIsSelfPlayerPickerOpen(false);
-      invalidateLiffApiCache("/api/liff/");
+      invalidateLiffApiCache();
       toast.success(`${player.name} 選手をご自身の選手カードとして紐付けました！`);
     } catch (err: unknown) {
       toast.error(err instanceof Error ? err.message : "選手データの紐付けに失敗しました");
@@ -469,7 +644,7 @@ export default function LiffProfilePage() {
           isSelfLinked: false,
         }))
       );
-      invalidateLiffApiCache("/api/liff/");
+      invalidateLiffApiCache();
       toast.success(`${removedName} 選手との紐付けを解除しました`);
     } catch (err: unknown) {
       toast.error(err instanceof Error ? err.message : "紐付け解除に失敗しました");
@@ -537,7 +712,7 @@ export default function LiffProfilePage() {
           uniformNumber: player.uniformNumber,
         },
       ]);
-      invalidateLiffApiCache("/api/liff/");
+      invalidateLiffApiCache();
       toast.success(`${player.name} 選手をお子様として紐付けました`);
     } catch (err: unknown) {
       toast.error(err instanceof Error ? err.message : "お子様の紐付けに失敗しました");
@@ -560,7 +735,7 @@ export default function LiffProfilePage() {
       }
 
       setMyChildren((prev) => prev.filter((c) => c.relationId !== item.relationId));
-      invalidateLiffApiCache("/api/liff/");
+      invalidateLiffApiCache();
       toast.success(`${item.childName} 選手の紐付けを解除しました`);
     } catch (err: unknown) {
       toast.error(err instanceof Error ? err.message : "紐付け解除に失敗しました");
@@ -573,7 +748,7 @@ export default function LiffProfilePage() {
   const handleSelectDefaultCarStatus = (status: DefaultCarStatus) => {
     setDefaultCarStatus(status);
     if (typeof window !== "undefined") {
-      localStorage.setItem("iscore_setting_default_car", status);
+      localStorage.setItem(`iscore_setting_default_car_${activeTeamId}`, status);
     }
     toast.success("デフォルト配車希望を更新しました");
   };
@@ -667,6 +842,7 @@ export default function LiffProfilePage() {
 
       setIsCarFormOpen(false);
       setEditingCarId(null);
+      invalidateLiffApiCache();
       toast.success(editingCarId ? "マイカー情報を更新しました" : "マイカーを登録しました");
     } catch (err: unknown) {
       toast.error(err instanceof Error ? err.message : "マイカーの保存に失敗しました");
@@ -688,6 +864,7 @@ export default function LiffProfilePage() {
       }
 
       setMyCars((prev) => prev.filter((c) => c.id !== car.id));
+      invalidateLiffApiCache();
       toast.success(`「${car.name}」の登録を削除しました`);
     } catch (err: unknown) {
       toast.error(err instanceof Error ? err.message : "マイカーの削除に失敗しました");
@@ -730,11 +907,16 @@ export default function LiffProfilePage() {
           showBack
         />
 
-        {isLoading ? (
+        {!hasLoaded && isLoading ? (
           <div className="rounded-2xl border border-border bg-card shadow-xs p-10 flex flex-col items-center justify-center gap-2.5">
             <Loader2 className="w-6 h-6 animate-spin text-primary" />
             <p className="text-xs font-bold text-muted-foreground">プロフィール情報を読み込み中...</p>
           </div>
+        ) : !hasLoaded && loadError ? (
+          <LiffDataLoadErrorCard
+            onRetry={() => void loadProfileData({ forceRefresh: true, manualRetry: true })}
+            isRetrying={isRetrying}
+          />
         ) : (
           <>
             {/* ━━━ セクション 1: 🪪 アカウント & チーム内基本情報 ━━━ */}
@@ -829,7 +1011,7 @@ export default function LiffProfilePage() {
                     disabled={!canEditProfile}
                     value={displayName}
                     onChange={(e) => setDisplayName(e.target.value)}
-                    placeholder="例: 山田 太郎 / 山田（翔太父）"
+                    placeholder="例: 山田 太郎 / 山田（太郎父）"
                     className="w-full px-3.5 py-2.5 rounded-2xl bg-background border border-border text-sm font-bold text-foreground focus:outline-hidden focus:ring-2 focus:ring-primary/40 disabled:opacity-65 disabled:cursor-not-allowed"
                   />
                   <p className="text-[10px] font-bold text-muted-foreground">

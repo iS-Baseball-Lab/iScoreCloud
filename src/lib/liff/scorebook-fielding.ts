@@ -408,12 +408,61 @@ export function parseFieldingMeta(
     }
   }
 
+  // 2.8. 飛球・ライナー併殺中継（6L-3, 8F-2, L6-3, F8-2, FF2-3 等）
+  const aerialRelayMatch =
+    !threeRelayMatch &&
+    !throwingErrorRelayMatch &&
+    !catchingErrorRelayMatch &&
+    !fcRelayMatch
+      ? combined.match(
+          /(?<![0-9A-Za-z-])(?:(FF|F|L)([1-9])|([1-9])(F|L))-([1-9])(?![0-9A-Za-z-])/i
+        )
+      : null;
+  if (aerialRelayMatch) {
+    const prefixFl = (aerialRelayMatch[1] || "").toUpperCase();
+    const suffixFl = (aerialRelayMatch[4] || "").toUpperCase();
+    const p1 = aerialRelayMatch[2] || aerialRelayMatch[3];
+    const p2 = aerialRelayMatch[5];
+    if (isValidPosDigit(p1) && !primaryPos) {
+      primaryPos = p1;
+    }
+    if (
+      p2 === "1" ||
+      p2 === "2" ||
+      p2 === "3" ||
+      p2 === "4" ||
+      p2 === "5" ||
+      p2 === "6"
+    ) {
+      assistTargetPos = p2;
+    }
+    if (prefixFl === "L" || suffixFl === "L") {
+      flyStyle = "liner";
+    } else if (prefixFl === "FF" || suffixFl === "F") {
+      flyStyle = "foul_fly";
+    }
+    if (
+      (resultCode === "double_play" || resultCode === "triple_play") &&
+      !dpRelay &&
+      p1
+    ) {
+      const midTag =
+        prefixFl === "L" || suffixFl === "L"
+          ? "L"
+          : prefixFl === "FF" || suffixFl === "F"
+          ? "F"
+          : "";
+      dpRelay = `${p1}${midTag}-${p2}`;
+    }
+  }
+
   // 3. 2連送球（6-3, 3-1, 6-4B, 6-5C, 5-2H, 〜6-3, [1-3], ◇5-3, B1-3, BH5-3, K 2-3 等 ※7-8/8-9の安打は除外）
   const twoRelayMatch =
     !threeRelayMatch &&
     !throwingErrorRelayMatch &&
     !catchingErrorRelayMatch &&
     !fcRelayMatch &&
+    !aerialRelayMatch &&
     !(isHitCode && (hitZone === "gap_lc" || hitZone === "gap_rc"))
       ? combined.match(
           /(?:(?<![0-9A-Za-z-])|(?<=\bBH|\bB))([1-9])-([1-9])(?:A|B|C|H|TO)?(?![0-9A-Za-z-])/i
@@ -443,7 +492,7 @@ export function parseFieldingMeta(
     }
   }
 
-  // 4. E6 / 4E / FC6 / K-E2 / 6F / 6L / 6IF / 3A / 6B / 5C / 2H / 3TO / ⌒4 / ︵4 / 傘4 / △2 / (2) / [1] / ◇3 / 4￣ / 単独 1〜9
+  // 4. E6 / 4E / FC6 / K-E2 / 6F / 6L / F8 / L6 / 6IF / 3A / 6B / 5C / 2H / 3TO / ⌒4 / ︵4 / 傘4 / △2 / (2) / [1] / ◇3 / 4￣ / 単独 1〜9
   if (!primaryPos) {
     const strippedDecorDir = dir
       .replace(/[\u0304\u0305]/g, "")
@@ -464,7 +513,7 @@ export function parseFieldingMeta(
       baseStepOrTouchMatch ||
       suffixErrorMatch ||
       strippedDecorDir.match(
-        /^(?:BH|B|E|FC|INT|K\s*(?:-\s*E|E|-)?\s*)?([1-9])(?:BH|B|F|L|IF|SF|E|FC|G)?$/i
+        /^(?:BH|B|E|FC|INT|FF|F|L|K\s*(?:-\s*E|E|-)?\s*)?([1-9])(?:BH|B|F|L|IF|SF|E|FC|G)?$/i
       ) ||
       strippedDecorDir.match(/^([1-9])\s*(?:BH|E|FC|失)$/i) ||
       label.match(
@@ -557,7 +606,8 @@ export function parseFieldingMeta(
     label.includes("邪") ||
     label.includes("ファウル") ||
     /^F$/i.test(dir) ||
-    /^(?:B|[⌒︵︶∩^])?[1-9]F$/i.test(dir) ||
+    /^FF[1-9](?:-|$)/i.test(dir) ||
+    /^(?:B|[⌒︵︶∩^])?[1-9]F(?:-|$)/i.test(dir) ||
     /^[⌒︵︶∩^]?[1-9]SF$/i.test(dir) ||
     /^[△▲][1-9]$/.test(dir) ||
     /^[(（][1-9][)）]$/.test(dir) ||
@@ -568,7 +618,8 @@ export function parseFieldingMeta(
     label.includes("直") ||
     label.includes("ライナー") ||
     /^L$/i.test(dir) ||
-    /^(?:B|[⌒︵])?[1-9]L$/i.test(dir) ||
+    /^L[1-9](?:-|$)/i.test(dir) ||
+    /^(?:B|[⌒︵])?[1-9]L(?:-|$)/i.test(dir) ||
     /[\u0304\u0305￣]/.test(dir) ||
     /^[1-9][ー\-]$/.test(dir) ||
     /^[ー￣][1-9]$/.test(dir)

@@ -94,5 +94,10 @@ export const teamFeeRecords = sqliteTable(
       table.targetId
     ),
     index("idx_team_fee_records_team_event").on(table.teamId, table.feeEventId),
+    index("idx_team_fee_records_team_target").on(
+      table.teamId,
+      table.targetType,
+      table.targetId
+    ),
   ]
 );

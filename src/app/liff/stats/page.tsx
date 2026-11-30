@@ -1,7 +1,7 @@
 // filepath: src/app/liff/stats/page.tsx
 "use client";
 
-import React, { useState, useEffect, useCallback, useMemo } from "react";
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { LiffHeader } from "@/components/liff/LiffHeader";
@@ -13,10 +13,11 @@ import {
   usePracticeMatchLabel,
   useScoreTeamDisplayName,
 } from "@/components/liff/LiffProvider";
-import { peekLiffApiCache } from "@/lib/liff/api-cache";
+import { fetchLiffJsonSWR, peekLiffApiCache } from "@/lib/liff/api-cache";
 import { LiffDataLoadErrorCard } from "@/components/liff/LiffDataLoadErrorCard";
 import { EmptyState } from "@/components/layout/EmptyState";
 import { TEAM_COVER_PHOTO_MELT_STYLE } from "@/lib/liff/team-cover-melt";
+import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import {
   Trophy,
@@ -336,6 +337,69 @@ export default function LiffStatsPage() {
   const [isLoading, setIsLoading] = useState<boolean>(() => !initialCachedStats);
   const [loadError, setLoadError] = useState<boolean>(false);
 
+  const hasStatsDataRef = useRef<boolean>(Boolean(initialCachedStats));
+  const prevTeamIdRef = useRef<string | undefined>(currentTeam?.id);
+
+  const applyStatsPayload = useCallback((data: LiffStatsApiResponse) => {
+    hasStatsDataRef.current = true;
+    setLoadError(false);
+    setIsDemoMode(Boolean(data.isDemo));
+    if (data.team) {
+      setTeamMeta(data.team);
+      if (data.team.year) {
+        setSeasonYear(data.team.year);
+      }
+    }
+    if (data.sectionsByFilter) {
+      setSectionsByFilter(data.sectionsByFilter);
+    } else if (data.stats) {
+      const fallbackSection: StatsSectionData = {
+        summary: { ...EMPTY_SUMMARY, ...data.stats },
+        battingStats: [],
+        pitchingStats: [],
+      };
+      setSectionsByFilter({
+        all: fallbackSection,
+        official: fallbackSection,
+        exchange: fallbackSection,
+        practice: fallbackSection,
+      });
+    }
+    if (Array.isArray(data.matches)) {
+      setMatchesList(data.matches);
+    } else {
+      setMatchesList([]);
+    }
+  }, []);
+
+  useEffect(() => {
+    const nextTeamId = currentTeam?.id;
+    if (!nextTeamId) return;
+    if (prevTeamIdRef.current && prevTeamIdRef.current !== nextTeamId) {
+      setIsTeamCoverModalOpen(false);
+      const nextCached = peekLiffApiCache<LiffStatsApiResponse>(
+        `/api/liff/stats?teamId=${encodeURIComponent(nextTeamId)}`
+      );
+      if (nextCached && nextCached.success !== false) {
+        applyStatsPayload(nextCached);
+        setIsLoading(false);
+      } else {
+        hasStatsDataRef.current = false;
+        setTeamMeta(null);
+        setSectionsByFilter({
+          all: EMPTY_SECTION,
+          official: EMPTY_SECTION,
+          exchange: EMPTY_SECTION,
+          practice: EMPTY_SECTION,
+        });
+        setMatchesList([]);
+        setLoadError(false);
+        setIsLoading(true);
+      }
+    }
+    prevTeamIdRef.current = nextTeamId;
+  }, [applyStatsPayload, currentTeam?.id]);
+
   const loadStats = useCallback(
     async (bypassCache = false) => {
       if (isLoadingTeam && !currentTeam?.id) return;
@@ -350,67 +414,41 @@ export default function LiffStatsPage() {
           ? peekLiffApiCache<LiffStatsApiResponse>(url)
           : null;
         if (syncCached && syncCached.success !== false) {
-          setIsDemoMode(Boolean(syncCached.isDemo));
-          if (syncCached.team) {
-            setTeamMeta(syncCached.team);
-            if (syncCached.team.year) setSeasonYear(syncCached.team.year);
-          }
-          if (syncCached.sectionsByFilter) setSectionsByFilter(syncCached.sectionsByFilter);
-          if (Array.isArray(syncCached.matches)) setMatchesList(syncCached.matches);
-          setLoadError(false);
+          applyStatsPayload(syncCached);
           setIsLoading(false);
-        } else {
+        } else if (!hasStatsDataRef.current) {
           setIsLoading(true);
         }
-        const res = await fetch(
-          url,
-          bypassCache ? { headers: { "x-iscore-bypass-cache": "1" } } : undefined
-        );
-        if (!res.ok) {
-          setLoadError(true);
-          return;
-        }
-        const data = (await res.json()) as LiffStatsApiResponse;
-        if (data.success === false) {
-          setLoadError(true);
-          return;
-        }
-        setLoadError(false);
-        setIsDemoMode(Boolean(data.isDemo));
-        if (data.team) {
-          setTeamMeta(data.team);
-          if (data.team.year) {
-            setSeasonYear(data.team.year);
+
+        const data = await fetchLiffJsonSWR<LiffStatsApiResponse>(url, {
+          forceRefresh: bypassCache,
+          onRevalidate: (fresh) => {
+            if (fresh && fresh.success !== false) {
+              applyStatsPayload(fresh);
+            }
+          },
+        });
+        if (!data || data.success === false) {
+          if (!hasStatsDataRef.current) {
+            setLoadError(true);
+          } else if (bypassCache) {
+            toast.error("チーム成績の再取得に失敗しました");
           }
+          return;
         }
-        if (data.sectionsByFilter) {
-          setSectionsByFilter(data.sectionsByFilter);
-        } else if (data.stats) {
-          const fallbackSection: StatsSectionData = {
-            summary: { ...EMPTY_SUMMARY, ...data.stats },
-            battingStats: [],
-            pitchingStats: [],
-          };
-          setSectionsByFilter({
-            all: fallbackSection,
-            official: fallbackSection,
-            exchange: fallbackSection,
-            practice: fallbackSection,
-          });
-        }
-        if (Array.isArray(data.matches)) {
-          setMatchesList(data.matches);
-        } else {
-          setMatchesList([]);
-        }
+        applyStatsPayload(data);
       } catch (err) {
-        setLoadError(true);
         console.error("Failed to fetch stats:", err);
+        if (!hasStatsDataRef.current) {
+          setLoadError(true);
+        } else if (bypassCache) {
+          toast.error("チーム成績の再取得に失敗しました");
+        }
       } finally {
         setIsLoading(false);
       }
     },
-    [currentTeam?.id, isLoadingTeam]
+    [applyStatsPayload, currentTeam?.id, isLoadingTeam]
   );
 
   useEffect(() => {
@@ -893,6 +931,14 @@ export default function LiffStatsPage() {
               チーム成績を集計中...
             </p>
           </div>
+        ) : loadError &&
+          matchesList.length === 0 &&
+          sectionsByFilter.all.summary.totalMatches === 0 ? (
+          <LiffDataLoadErrorCard
+            title="成績・試合データを読み込めませんでした"
+            onRetry={() => void loadStats(true)}
+            isRetrying={isLoading}
+          />
         ) : (
           <>
             {/* 🏆 チーム勝敗 & 得点・失点サマリーカード（A-3 上帯ダークキャップ × 純白高視認性ボディ） */}

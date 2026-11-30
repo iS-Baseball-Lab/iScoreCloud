@@ -1,10 +1,53 @@
 // filepath: src/api/orgs.ts
 import { Hono } from 'hono'
 import { drizzle } from 'drizzle-orm/d1'
-import { organizations, organizationMembers, teams } from '@/db/schema'
-import { resolveCallerTeamAccess } from '@/lib/team-access'
+import {
+  baseballBoardRooms,
+  carpoolLiveLocations,
+  events,
+  galleryAlbums,
+  galleryPhotos,
+  lineupTemplates,
+  matches,
+  matchLiveReports,
+  matchScorebookSnapshots,
+  matchUmpirePlans,
+  memberCars,
+  organizationMembers,
+  organizations,
+  parentChildRelations,
+  playerConditionPeriods,
+  players,
+  relatedTeams,
+  teamDocuments,
+  teamEquipments,
+  teamFaqs,
+  teamFeeEvents,
+  teamFeeRecords,
+  teamGroups,
+  teamLinks,
+  teamMembers,
+  teamNoticeReads,
+  teamNotices,
+  teamRoleSettings,
+  teamRules,
+  teams,
+  teamSpecialEventResponses,
+  teamSpecialEvents,
+  teamUmpireProfiles,
+  tournaments,
+  umpireDispatchRecords,
+  venues,
+} from '@/db/schema'
+import { parsePlayerProfileDetails } from '@/lib/liff/player-profile-schema'
+import { deleteR2UrlsSafely } from '@/lib/r2-cleanup'
+import { purgeR2EdgeCacheKeys } from '@/lib/r2-edge-cache'
+import {
+  invalidateCallerTeamAccessBurstCache,
+  resolveCallerTeamAccess,
+} from '@/lib/team-access'
 import type { WorkerEnv } from '@/types/api'
-import { desc, eq, and, inArray } from 'drizzle-orm'
+import { desc, eq, and, inArray, sql } from 'drizzle-orm'
 
 const app = new Hono<{ Bindings: WorkerEnv }>()
 
@@ -100,6 +143,7 @@ app.post('/', async (c) => {
       createdAt: new Date(),
     })
 
+    invalidateCallerTeamAccessBurstCache()
     return c.json({ success: true, orgId })
   } catch (e) {
     console.error("組織作成エラー:", e)
@@ -186,6 +230,14 @@ app.delete('/:orgId', async (c) => {
     ? access.candidateUserIds
     : [access.sessionUser.id]
 
+  const safeRun = async (fn: () => Promise<unknown>): Promise<void> => {
+    try {
+      await fn()
+    } catch {
+      // Optional table may not exist in older local DBs
+    }
+  }
+
   try {
     const member = await db.select().from(organizationMembers)
       .where(and(eq(organizationMembers.organizationId, orgId), inArray(organizationMembers.userId, candidateIds))).get()
@@ -195,23 +247,255 @@ app.delete('/:orgId', async (c) => {
       return c.json({ error: '権限がありません' }, 403)
     }
 
-    const orgTeams = await db.select({ id: teams.id }).from(teams).where(eq(teams.organizationId, orgId))
+    const [orgRow, orgTeams, orgDocs, orgRules, orgLinks] = await Promise.all([
+      db
+        .select({
+          logoImageUrl: organizations.logoImageUrl,
+          coverImageUrl: organizations.coverImageUrl,
+        })
+        .from(organizations)
+        .where(eq(organizations.id, orgId))
+        .get()
+        .catch(() => undefined),
+      db
+        .select({
+          id: teams.id,
+          scorebookLegendUrl: teams.scorebookLegendUrl,
+        })
+        .from(teams)
+        .where(eq(teams.organizationId, orgId))
+        .all(),
+      db
+        .select({ fileUrl: teamDocuments.fileUrl })
+        .from(teamDocuments)
+        .where(eq(teamDocuments.organizationId, orgId))
+        .all()
+        .catch(() => []),
+      db
+        .select({ imageUrl: teamRules.imageUrl, pdfUrl: teamRules.pdfUrl })
+        .from(teamRules)
+        .where(eq(teamRules.organizationId, orgId))
+        .all()
+        .catch(() => []),
+      db
+        .select({ imageUrl: teamLinks.imageUrl })
+        .from(teamLinks)
+        .where(eq(teamLinks.organizationId, orgId))
+        .all()
+        .catch(() => []),
+    ])
+
+    const r2Urls: Array<string | null | undefined> = [
+      orgRow?.logoImageUrl,
+      orgRow?.coverImageUrl,
+    ]
+    for (const d of orgDocs) r2Urls.push(d.fileUrl)
+    for (const r of orgRules) r2Urls.push(r.imageUrl, r.pdfUrl)
+    for (const l of orgLinks) r2Urls.push(l.imageUrl)
+
+    const rawGalleryKeys = new Set<string>()
+    const bucket = c.env.BUCKET
 
     for (const t of orgTeams) {
       const teamId = t.id
-      await c.env.DB.prepare(`DELETE FROM match_lineups WHERE match_id IN (SELECT id FROM matches WHERE team_id = ?)`).bind(teamId).run()
-      await c.env.DB.prepare(`DELETE FROM pitches WHERE at_bat_id IN (SELECT id FROM at_bats WHERE match_id IN (SELECT id FROM matches WHERE team_id = ?))`).bind(teamId).run()
-      await c.env.DB.prepare(`DELETE FROM at_bats WHERE match_id IN (SELECT id FROM matches WHERE team_id = ?)`).bind(teamId).run()
-      await c.env.DB.prepare(`DELETE FROM matches WHERE team_id = ?`).bind(teamId).run()
-      await c.env.DB.prepare(`DELETE FROM players WHERE team_id = ?`).bind(teamId).run()
-      await c.env.DB.prepare(`DELETE FROM lineup_templates WHERE team_id = ?`).bind(teamId).run()
-      await c.env.DB.prepare(`DELETE FROM team_members WHERE team_id = ?`).bind(teamId).run()
+      r2Urls.push(t.scorebookLegendUrl)
+
+      const [
+        teamPlayerRows,
+        noticeRows,
+        docRows,
+        ruleRows,
+        linkRows,
+        photoRows,
+        matchRows,
+      ] = await Promise.all([
+        db
+          .select({
+            profileImageUrl: players.profileImageUrl,
+            profileDetails: players.profileDetails,
+          })
+          .from(players)
+          .where(eq(players.teamId, teamId))
+          .all()
+          .catch(() => []),
+        db
+          .select({ imageUrl: teamNotices.imageUrl, pdfUrl: teamNotices.pdfUrl })
+          .from(teamNotices)
+          .where(eq(teamNotices.teamId, teamId))
+          .all()
+          .catch(() => []),
+        db
+          .select({ fileUrl: teamDocuments.fileUrl })
+          .from(teamDocuments)
+          .where(eq(teamDocuments.teamId, teamId))
+          .all()
+          .catch(() => []),
+        db
+          .select({ imageUrl: teamRules.imageUrl, pdfUrl: teamRules.pdfUrl })
+          .from(teamRules)
+          .where(eq(teamRules.teamId, teamId))
+          .all()
+          .catch(() => []),
+        db
+          .select({ imageUrl: teamLinks.imageUrl })
+          .from(teamLinks)
+          .where(eq(teamLinks.teamId, teamId))
+          .all()
+          .catch(() => []),
+        db
+          .select({
+            thumbKey: galleryPhotos.thumbKey,
+            webKey: galleryPhotos.webKey,
+            originalKey: galleryPhotos.originalKey,
+          })
+          .from(galleryPhotos)
+          .where(eq(galleryPhotos.teamId, teamId))
+          .all()
+          .catch(() => []),
+        db
+          .select({ id: matches.id })
+          .from(matches)
+          .where(eq(matches.teamId, teamId))
+          .all()
+          .catch(() => []),
+      ])
+
+      for (const p of teamPlayerRows) {
+        r2Urls.push(p.profileImageUrl)
+        const details = parsePlayerProfileDetails(p.profileDetails)
+        if (details.actionImageUrl) r2Urls.push(details.actionImageUrl)
+      }
+      for (const n of noticeRows) r2Urls.push(n.imageUrl, n.pdfUrl)
+      for (const d of docRows) r2Urls.push(d.fileUrl)
+      for (const r of ruleRows) r2Urls.push(r.imageUrl, r.pdfUrl)
+      for (const l of linkRows) r2Urls.push(l.imageUrl)
+      for (const ph of photoRows) {
+        for (const k of [ph.thumbKey, ph.webKey, ph.originalKey]) {
+          if (k && !k.includes('..')) rawGalleryKeys.add(k)
+        }
+      }
+
+      const matchIds = matchRows.map((m) => m.id)
+      const CHUNK_SIZE = 80
+      for (let i = 0; i < matchIds.length; i += CHUNK_SIZE) {
+        const chunk = matchIds.slice(i, i + CHUNK_SIZE)
+        const snaps = await db
+          .select({
+            topImageUrl: matchScorebookSnapshots.topImageUrl,
+            bottomImageUrl: matchScorebookSnapshots.bottomImageUrl,
+          })
+          .from(matchScorebookSnapshots)
+          .where(inArray(matchScorebookSnapshots.matchId, chunk))
+          .all()
+          .catch(() => [])
+        for (const s of snaps) {
+          r2Urls.push(s.topImageUrl, s.bottomImageUrl)
+        }
+      }
+
+      await safeRun(() => db.delete(teamNoticeReads).where(eq(teamNoticeReads.teamId, teamId)))
+      await safeRun(() => db.delete(teamNotices).where(eq(teamNotices.teamId, teamId)))
+      await safeRun(() => db.delete(teamFeeRecords).where(eq(teamFeeRecords.teamId, teamId)))
+      await safeRun(() => db.delete(teamFeeEvents).where(eq(teamFeeEvents.teamId, teamId)))
+      await safeRun(() => db.delete(teamUmpireProfiles).where(eq(teamUmpireProfiles.teamId, teamId)))
+      await safeRun(() => db.delete(matchUmpirePlans).where(eq(matchUmpirePlans.teamId, teamId)))
+      await safeRun(() => db.delete(umpireDispatchRecords).where(eq(umpireDispatchRecords.teamId, teamId)))
+      await safeRun(() => db.delete(teamSpecialEventResponses).where(eq(teamSpecialEventResponses.teamId, teamId)))
+      await safeRun(() => db.delete(teamSpecialEvents).where(eq(teamSpecialEvents.teamId, teamId)))
+      await safeRun(() => db.delete(baseballBoardRooms).where(eq(baseballBoardRooms.teamId, teamId)))
+      await safeRun(() =>
+        db.run(sql`DELETE FROM event_equipments WHERE event_id IN (SELECT id FROM events WHERE team_id = ${teamId}) OR equipment_id IN (SELECT id FROM team_equipments WHERE team_id = ${teamId})`)
+      )
+      await safeRun(() => db.delete(teamEquipments).where(eq(teamEquipments.teamId, teamId)))
+      await safeRun(() => db.delete(carpoolLiveLocations).where(eq(carpoolLiveLocations.teamId, teamId)))
+      await safeRun(() =>
+        db.run(sql`DELETE FROM event_carpool_riders WHERE carpool_id IN (SELECT id FROM event_carpools WHERE event_id IN (SELECT id FROM events WHERE team_id = ${teamId}))`)
+      )
+      await safeRun(() =>
+        db.run(sql`DELETE FROM event_carpool_settings WHERE event_id IN (SELECT id FROM events WHERE team_id = ${teamId})`)
+      )
+      await safeRun(() =>
+        db.run(sql`DELETE FROM event_carpools WHERE event_id IN (SELECT id FROM events WHERE team_id = ${teamId})`)
+      )
+      await safeRun(() =>
+        db.run(sql`DELETE FROM attendances WHERE event_id IN (SELECT id FROM events WHERE team_id = ${teamId})`)
+      )
+      await safeRun(() => db.delete(events).where(eq(events.teamId, teamId)))
+      await safeRun(() => db.delete(galleryPhotos).where(eq(galleryPhotos.teamId, teamId)))
+      await safeRun(() => db.delete(galleryAlbums).where(eq(galleryAlbums.teamId, teamId)))
+      await safeRun(() => db.delete(playerConditionPeriods).where(eq(playerConditionPeriods.teamId, teamId)))
+      await safeRun(() => db.delete(parentChildRelations).where(eq(parentChildRelations.teamId, teamId)))
+      await safeRun(() => db.delete(memberCars).where(eq(memberCars.teamId, teamId)))
+      await safeRun(() =>
+        db.run(sql`DELETE FROM team_group_members WHERE group_id IN (SELECT id FROM team_groups WHERE team_id = ${teamId})`)
+      )
+      await safeRun(() => db.delete(teamGroups).where(eq(teamGroups.teamId, teamId)))
+      await safeRun(() => db.delete(teamDocuments).where(eq(teamDocuments.teamId, teamId)))
+      await safeRun(() => db.delete(teamRules).where(eq(teamRules.teamId, teamId)))
+      await safeRun(() => db.delete(teamLinks).where(eq(teamLinks.teamId, teamId)))
+      await safeRun(() => db.delete(relatedTeams).where(eq(relatedTeams.teamId, teamId)))
+      await safeRun(() => db.delete(teamFaqs).where(eq(teamFaqs.teamId, teamId)))
+      await safeRun(() => db.delete(matchLiveReports).where(eq(matchLiveReports.teamId, teamId)))
+      await safeRun(() =>
+        db.run(sql`DELETE FROM match_live_reports WHERE match_id IN (SELECT id FROM matches WHERE team_id = ${teamId})`)
+      )
+      await safeRun(() =>
+        db.run(sql`DELETE FROM match_scorebook_snapshots WHERE match_id IN (SELECT id FROM matches WHERE team_id = ${teamId})`)
+      )
+      await safeRun(() =>
+        db.run(sql`DELETE FROM match_undo_histories WHERE match_id IN (SELECT id FROM matches WHERE team_id = ${teamId})`)
+      )
+      await safeRun(() =>
+        db.run(sql`DELETE FROM play_logs WHERE match_id IN (SELECT id FROM matches WHERE team_id = ${teamId})`)
+      )
+      await safeRun(() =>
+        db.run(sql`DELETE FROM base_advances WHERE match_id IN (SELECT id FROM matches WHERE team_id = ${teamId})`)
+      )
+      await safeRun(() =>
+        db.run(sql`DELETE FROM pitches WHERE at_bat_id IN (SELECT id FROM at_bats WHERE match_id IN (SELECT id FROM matches WHERE team_id = ${teamId}))`)
+      )
+      await safeRun(() =>
+        db.run(sql`DELETE FROM at_bats WHERE match_id IN (SELECT id FROM matches WHERE team_id = ${teamId})`)
+      )
+      await safeRun(() =>
+        db.run(sql`DELETE FROM match_lineups WHERE match_id IN (SELECT id FROM matches WHERE team_id = ${teamId})`)
+      )
+      await safeRun(() => db.delete(matches).where(eq(matches.teamId, teamId)))
+      await safeRun(() => db.delete(venues).where(eq(venues.teamId, teamId)))
+      await safeRun(() => db.delete(tournaments).where(eq(tournaments.teamId, teamId)))
+      await safeRun(() => db.delete(lineupTemplates).where(eq(lineupTemplates.teamId, teamId)))
+      await safeRun(() => db.delete(players).where(eq(players.teamId, teamId)))
+      await safeRun(() => db.delete(teamRoleSettings).where(eq(teamRoleSettings.teamId, teamId)))
+      await safeRun(() => db.delete(teamMembers).where(eq(teamMembers.teamId, teamId)))
     }
+
+    await deleteR2UrlsSafely(bucket, r2Urls)
+    if (bucket && rawGalleryKeys.size > 0) {
+      const keyList = Array.from(rawGalleryKeys)
+      for (let i = 0; i < keyList.length; i += 500) {
+        const slice = keyList.slice(i, i + 500)
+        await bucket.delete(slice).catch(async () => {
+          for (const singleKey of slice) {
+            await bucket.delete(singleKey).catch(() => null)
+          }
+        })
+      }
+      await purgeR2EdgeCacheKeys(keyList)
+    }
+
+    await safeRun(() => db.delete(teamDocuments).where(eq(teamDocuments.organizationId, orgId)))
+    await safeRun(() => db.delete(teamRules).where(eq(teamRules.organizationId, orgId)))
+    await safeRun(() => db.delete(teamLinks).where(eq(teamLinks.organizationId, orgId)))
+    await safeRun(() => db.delete(teamFaqs).where(eq(teamFaqs.organizationId, orgId)))
+    await safeRun(() => db.delete(relatedTeams).where(eq(relatedTeams.organizationId, orgId)))
+    await safeRun(() => db.delete(venues).where(eq(venues.organizationId, orgId)))
+    await safeRun(() => db.delete(tournaments).where(eq(tournaments.organizationId, orgId)))
 
     await c.env.DB.prepare(`DELETE FROM teams WHERE organization_id = ?`).bind(orgId).run()
     await c.env.DB.prepare(`DELETE FROM organization_members WHERE organization_id = ?`).bind(orgId).run()
     await c.env.DB.prepare(`DELETE FROM organizations WHERE id = ?`).bind(orgId).run()
 
+    invalidateCallerTeamAccessBurstCache()
     return c.json({ success: true })
   } catch (e) {
     console.error("クラブ削除エラー:", e)

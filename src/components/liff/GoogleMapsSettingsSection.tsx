@@ -341,7 +341,7 @@ export function GoogleMapsSettingsSection({
           <div className="p-3 rounded-xl bg-muted/50 border border-border text-[11px] font-bold text-muted-foreground leading-relaxed">
             {keySource === "org"
               ? "クラブ共通の Google Maps API キーが設定されています。配車表の隊列ライブマップで渋滞表示・航空写真が利用可能です。"
-              : "現在は標準の隊列レーダー表示モードです（IT管理者・監督・指導者がAPIキーを設定すると渋滞・航空写真マップが有効になります）。"}
+              : "現在は標準の隊列レーダー表示モードです（「チーム管理」権限等が付与された役職（監督・代表・IT管理者 等）がAPIキーを設定すると渋滞・航空写真マップが有効になります）。"}
           </div>
         )}
 

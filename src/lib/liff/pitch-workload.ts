@@ -232,6 +232,15 @@ export function evaluatePitchAlert(
   };
 }
 
+export interface RecentPitchWorkloadSummary {
+  todayPitches?: number;
+  yesterdayPitches: number;
+  twoDaysAgoPitches?: number;
+  last7DaysPitches: number;
+  lastPitchedDate: string | null;
+  lastPitchedPitches: number;
+}
+
 export interface PreMatchPitchWorkloadWarning {
   severity: "none" | "caution" | "high";
   shortBadge: string;
@@ -239,15 +248,27 @@ export interface PreMatchPitchWorkloadWarning {
 }
 
 export function evaluatePreMatchWorkloadWarning(params: {
+  todayPitches?: number;
   yesterdayPitches?: number;
+  twoDaysAgoPitches?: number;
   last7DaysPitches?: number;
   dailyLimit?: number | null;
 }): PreMatchPitchWorkloadWarning {
+  const tPitches = Math.max(0, Math.trunc(params.todayPitches || 0));
   const yPitches = Math.max(0, Math.trunc(params.yesterdayPitches || 0));
+  const twoDayPitches = Math.max(0, Math.trunc(params.twoDaysAgoPitches || 0));
   const w7Pitches = Math.max(0, Math.trunc(params.last7DaysPitches || 0));
   const limit = params.dailyLimit && params.dailyLimit > 0 ? params.dailyLimit : 70;
   const weeklyHeavy = limit <= 70 ? 140 : 200;
   const weeklyCaution = limit <= 70 ? 100 : 150;
+
+  if (tPitches >= limit) {
+    return {
+      severity: "high",
+      shortBadge: `本日上限到達:${tPitches}/${limit}球`,
+      message: `本日すでに上限到達 (${tPitches}/${limit}球) しています。肩肘保護のため本日のこれ以上の登板回避を強く推奨します。`,
+    };
+  }
 
   if (yPitches >= limit || w7Pitches >= weeklyHeavy) {
     return {
@@ -260,6 +281,23 @@ export function evaluatePreMatchWorkloadWarning(params: {
         yPitches >= limit
           ? `前日に${yPitches}球（上限水準）を投球しています。肩肘保護のため本日の登板回避を強く推奨します。`
           : `直近7日間で計${w7Pitches}球を投球しています。疲労蓄積に十分ご注意ください。`,
+    };
+  }
+
+  if (tPitches > 0) {
+    const rem = Math.max(0, limit - tPitches);
+    return {
+      severity: "caution",
+      shortBadge: `本日${tPitches}球(残り${rem}球)`,
+      message: `本日の別試合で${tPitches}球を投球済みです（上限${limit}球まで残り${rem}球）。1日通算の球数上限にご注意ください。`,
+    };
+  }
+
+  if (yPitches > 0 && twoDayPitches > 0) {
+    return {
+      severity: "caution",
+      shortBadge: "2日連続登板中（連投注意）",
+      message: `一昨日${twoDayPitches}球・前日${yPitches}球と2日連続登板中（連投注意）です。3日連続登板となるため肩肘の疲労にご注意ください。`,
     };
   }
 

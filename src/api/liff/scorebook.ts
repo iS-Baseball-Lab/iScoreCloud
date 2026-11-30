@@ -12,6 +12,7 @@ import {
   resolveEffectivePlayerConditionOnDate,
 } from "@/lib/liff/player-condition";
 import { loadTeamPlayerConditionPeriodsMap } from "@/lib/player-roster-cleanup";
+import { deleteR2UrlsSafely } from "@/lib/r2-cleanup";
 import {
   DEFAULT_PRACTICE_MATCH_LABEL,
   DEFAULT_TEAM_SCOREBOOK_SYMBOL_RULES,
@@ -1143,22 +1144,26 @@ liffScorebookRouter.get("/context", async (c) => {
     const savedLineupMatchIds = new Set<string>();
     const snapshotMatchIds = new Set<string>();
     if (matchIds.length > 0) {
-      const [lineupDistinctRows, snapRows] = await Promise.all([
-        db
-          .selectDistinct({ matchId: matchLineups.matchId })
-          .from(matchLineups)
-          .where(inArray(matchLineups.matchId, matchIds))
-          .all()
-          .catch(() => []),
-        db
-          .select({ matchId: matchScorebookSnapshots.matchId })
-          .from(matchScorebookSnapshots)
-          .where(inArray(matchScorebookSnapshots.matchId, matchIds))
-          .all()
-          .catch(() => []),
-      ]);
-      for (const l of lineupDistinctRows) savedLineupMatchIds.add(l.matchId);
-      for (const s of snapRows) snapshotMatchIds.add(s.matchId);
+      const MATCH_ID_CHUNK_SIZE = 80;
+      for (let i = 0; i < matchIds.length; i += MATCH_ID_CHUNK_SIZE) {
+        const slice = matchIds.slice(i, i + MATCH_ID_CHUNK_SIZE);
+        const [lineupDistinctRows, snapRows] = await Promise.all([
+          db
+            .selectDistinct({ matchId: matchLineups.matchId })
+            .from(matchLineups)
+            .where(inArray(matchLineups.matchId, slice))
+            .all()
+            .catch(() => []),
+          db
+            .select({ matchId: matchScorebookSnapshots.matchId })
+            .from(matchScorebookSnapshots)
+            .where(inArray(matchScorebookSnapshots.matchId, slice))
+            .all()
+            .catch(() => []),
+        ]);
+        for (const l of lineupDistinctRows) savedLineupMatchIds.add(l.matchId);
+        for (const s of snapRows) snapshotMatchIds.add(s.matchId);
+      }
     }
 
     const liveReportMetaByMatchId = new Map<
@@ -1599,12 +1604,7 @@ liffScorebookRouter.post("/legend", async (c) => {
 
     const cleanupPreviousR2Object = async () => {
       if (c.env.BUCKET && oldUrl.startsWith(oldMarker)) {
-        const oldR2Key = oldUrl.slice("/api/images/".length);
-        try {
-          await c.env.BUCKET.delete(oldR2Key);
-        } catch {
-          // ignore R2 cleanup error
-        }
+        await deleteR2UrlsSafely(c.env.BUCKET, [oldUrl]);
       }
     };
 
@@ -1661,7 +1661,8 @@ liffScorebookRouter.post("/legend", async (c) => {
 
     let nextLegendUrl: string;
     if (c.env.BUCKET) {
-      const r2Key = `teams/legend-${targetTeam.id}-${Date.now()}.${ext}`;
+      const randSuffix = crypto.randomUUID().replace(/-/g, "");
+      const r2Key = `teams/legend-${targetTeam.id}-${Date.now()}-${randSuffix}.${ext}`;
       const arrayBuf = bytes.buffer.slice(
         bytes.byteOffset,
         bytes.byteOffset + bytes.byteLength
@@ -6571,7 +6572,8 @@ liffScorebookRouter.post("/save", async (c) => {
                 : safeMime === "image/webp"
                   ? "webp"
                   : "jpg";
-            const r2Key = `scorebooks/${side}-${match.id}-${Date.now()}.${ext}`;
+            const randSuffix = crypto.randomUUID().replace(/-/g, "");
+            const r2Key = `scorebooks/${side}-${match.id}-${Date.now()}-${randSuffix}.${ext}`;
             const arrayBuf = bytes.buffer.slice(
               bytes.byteOffset,
               bytes.byteOffset + bytes.byteLength
@@ -6582,8 +6584,7 @@ liffScorebookRouter.post("/save", async (c) => {
 
             const oldPrefix = `/api/images/scorebooks/${side}-${match.id}-`;
             if (prevUrl && prevUrl.startsWith(oldPrefix)) {
-              const oldKey = prevUrl.slice("/api/images/".length);
-              await c.env.BUCKET.delete(oldKey).catch(() => { });
+              await deleteR2UrlsSafely(c.env.BUCKET, [prevUrl]);
             }
             return `/api/images/${r2Key}`;
           }
@@ -7164,7 +7165,10 @@ liffScorebookRouter.get("/saved", async (c) => {
             parsedOrder >= 1 && parsedOrder <= 25
               ? parsedOrder
               : fallbackNextOrder;
-          const orderCycleLen = Math.max(9, battersByOrder.size, battingOrder);
+          const orderCycleLen = resolveEffectiveBattingCycleLength(
+            { batters: Array.from(battersByOrder.values()) },
+            [{ battingOrder }]
+          );
           fallbackNextOrder = (battingOrder % orderCycleLen) + 1;
 
           const batterName =
@@ -7667,15 +7671,14 @@ liffScorebookRouter.delete("/saved", async (c) => {
         .get();
 
       if (existingSnap && c.env.BUCKET) {
-        const prefix = "/api/images/";
-        for (const url of [
+        const urlsToDelete = [
           existingSnap.topImageUrl,
           existingSnap.bottomImageUrl,
-        ]) {
-          if (url && url.startsWith("/api/images/scorebooks/")) {
-            const r2Key = url.slice(prefix.length);
-            await c.env.BUCKET.delete(r2Key).catch(() => { });
-          }
+        ].filter((u): u is string =>
+          Boolean(u && u.startsWith("/api/images/scorebooks/"))
+        );
+        if (urlsToDelete.length > 0) {
+          await deleteR2UrlsSafely(c.env.BUCKET, urlsToDelete);
         }
       }
 

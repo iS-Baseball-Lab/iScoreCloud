@@ -1606,7 +1606,7 @@ export function Step2StructureCheck({
                 ? [
                     {
                       value: "auto",
-                      label: "前の回から自動連動（標準）",
+                      label: "前の回から自動引き継ぎ",
                       sublabel:
                         "前イニング最終打者の次の打順を先頭に自動設定します",
                     },

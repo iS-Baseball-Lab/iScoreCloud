@@ -1,13 +1,14 @@
 // filepath: src/app/liff/matches/edit/page.tsx
 "use client";
 
-import React, { useState, useEffect, useCallback, useMemo, Suspense } from "react";
+import React, { useState, useEffect, useCallback, useMemo, useRef, Suspense } from "react";
 import { createPortal } from "react-dom";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { LiffHeader } from "@/components/liff/LiffHeader";
 import { LiffPageHeader } from "@/components/liff/LiffPageHeader";
 import { LiffSelect } from "@/components/liff/LiffSelect";
+import { LiffDataLoadErrorCard } from "@/components/liff/LiffDataLoadErrorCard";
 import {
   useLiff,
   useLiffPermissions,
@@ -46,7 +47,8 @@ import {
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { extractYouTubeVideoId } from "@/lib/youtube";
-import { invalidateLiffApiCache } from "@/lib/liff/api-cache";
+import { invalidateLiffApiCache, peekLiffApiCache } from "@/lib/liff/api-cache";
+import { canGoBackInLiff } from "@/lib/liff/navigation";
 import {
   getDemoMatchById,
   getHydratedDemoMatchCards,
@@ -180,6 +182,157 @@ function sumInningInputs(cells: string[]): number {
   }, 0);
 }
 
+interface HydratedEditFormState {
+  loadedMatch: Match & { teamId?: string };
+  hasScorebook: boolean;
+  opponent: string;
+  matchDate: string;
+  matchTime: string;
+  matchType: EditableMatchType;
+  selectedTournamentId: string;
+  tournamentName: string;
+  isTournamentNameManuallyEdited: boolean;
+  battingOrder: EditableBattingOrder;
+  benchSide: EditableBenchSide;
+  innings: number;
+  status: MatchStatus;
+  youtubeUrl: string;
+  venues: LiffGroundVenueItem[];
+  selectedVenueId: string | null;
+  customVenueText: string;
+  surfaceNote: string;
+  tournaments: LiffTournamentItem[];
+  myInnings: string[];
+  opponentInnings: string[];
+}
+
+function deriveEditFormStateFromMatch(
+  m: Match & { teamId?: string },
+  loadedVenues: LiffGroundVenueItem[],
+  loadedTournaments: LiffTournamentItem[],
+  practiceMatchLabel: string
+): HydratedEditFormState {
+  const { date, time } = splitMatchDateAndTime(m.date);
+  const normalizedType: EditableMatchType =
+    m.matchType === "official"
+      ? "official"
+      : m.matchType === "exchange"
+        ? "exchange"
+        : "practice";
+
+  const rawTournament = (m.tournamentName || m.tournament || "").trim();
+  const cleanedTournament = isGenericMatchTournamentName(
+    rawTournament,
+    practiceMatchLabel
+  )
+    ? ""
+    : rawTournament;
+
+  const matchedById = m.tournamentId
+    ? loadedTournaments.find((t) => t.id === m.tournamentId)
+    : undefined;
+  const matchedByName =
+    !matchedById && cleanedTournament
+      ? loadedTournaments.find((t) => t.name.trim() === cleanedTournament)
+      : undefined;
+  const resolvedTournamentId = matchedById
+    ? matchedById.id
+    : matchedByName
+      ? matchedByName.id
+      : m.tournamentId
+        ? m.tournamentId
+        : cleanedTournament
+          ? "__custom__"
+          : "";
+  const resolvedTournamentName = matchedById
+    ? cleanedTournament || matchedById.name
+    : cleanedTournament;
+
+  const myArr = parseStoredInningArray(m.myInningScores);
+  const oppArr = parseStoredInningArray(m.opponentInningScores);
+  const baseInnings = m.innings || 7;
+  const boardLen = Math.max(baseInnings, myArr.length, oppArr.length);
+
+  const resolvedVid =
+    m.venueId && loadedVenues.some((v) => v.id === m.venueId)
+      ? m.venueId
+      : m.venueId || null;
+  const rawSurface = (m.surfaceDetails || "").trim();
+  const rawVName = (m.venueName || "").trim();
+  const rawVShort = (m.venueShortName || "").trim();
+
+  let selectedVenueId: string | null = null;
+  let customVenueText = "";
+  let surfaceNote = "";
+  if (resolvedVid) {
+    selectedVenueId = resolvedVid;
+    customVenueText = rawVName;
+    const isDuplicateName =
+      rawSurface === rawVName || (rawVShort !== "" && rawSurface === rawVShort);
+    surfaceNote = isDuplicateName ? "" : rawSurface;
+  } else {
+    selectedVenueId = null;
+    customVenueText = rawSurface || rawVName || (m.venue || "").trim();
+    surfaceNote = "";
+  }
+
+  return {
+    loadedMatch: m,
+    hasScorebook: Boolean(m.hasScorebook),
+    opponent: m.opponent || "",
+    matchDate: date,
+    matchTime: time,
+    matchType: normalizedType,
+    selectedTournamentId: resolvedTournamentId,
+    tournamentName: resolvedTournamentName,
+    isTournamentNameManuallyEdited: Boolean(
+      matchedById &&
+        resolvedTournamentName &&
+        resolvedTournamentName !== matchedById.name.trim()
+    ),
+    battingOrder: m.battingOrder === "second" ? "second" : "first",
+    benchSide:
+      m.benchSide === "1B" || m.benchSide === "3B" ? m.benchSide : "unknown",
+    innings: baseInnings,
+    status: m.status || "scheduled",
+    youtubeUrl: m.youtubeUrl || "",
+    venues: loadedVenues,
+    selectedVenueId,
+    customVenueText,
+    surfaceNote,
+    tournaments: loadedTournaments,
+    myInnings: toInningInputCells(myArr, boardLen),
+    opponentInnings: toInningInputCells(oppArr, boardLen),
+  };
+}
+
+function buildDemoEditTournaments(): LiffTournamentItem[] {
+  const demoCards = getHydratedDemoMatchCards();
+  const demoTournamentMap = new Map<string, LiffTournamentItem>();
+  for (const card of demoCards) {
+    const cName = (card.tournamentName || "").trim();
+    if (!cName || (card.matchType !== "official" && card.matchType !== "exchange")) {
+      continue;
+    }
+    const cId = card.tournamentId || `demo-t-${cName}`;
+    if (!demoTournamentMap.has(cId)) {
+      const yearMatch = (card.date || "").match(/^(\d{4})/);
+      demoTournamentMap.set(cId, {
+        id: cId,
+        name: cName,
+        season: yearMatch ? yearMatch[1] : String(new Date().getFullYear()),
+        category: card.matchType === "exchange" ? "league" : "gakudou",
+        timeLimit: card.tournamentTimeLimit || null,
+        coldGameRule: card.tournamentColdGameRule || null,
+        tiebreakerRule: card.tournamentTiebreakerRule || null,
+        pitchLimitRule: card.tournamentPitchLimitRule || null,
+        bracketUrl: card.tournamentBracketUrl || null,
+      });
+    }
+  }
+  return Array.from(demoTournamentMap.values());
+}
+
 function LiffMatchEditContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -202,47 +355,141 @@ function LiffMatchEditContent() {
   const { scoreTeamName } = useScoreTeamDisplayName("自チーム");
   const practiceMatchLabel = usePracticeMatchLabel();
 
-  const [isLoading, setIsLoading] = useState<boolean>(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const initialHydrated = useMemo<HydratedEditFormState | null>(() => {
+    if (typeof window === "undefined" || !matchId) return null;
+    if (isDemoMatchId(matchId)) {
+      const demoMatch = getDemoMatchById(matchId);
+      if (!demoMatch) return null;
+      return deriveEditFormStateFromMatch(
+        demoMatch,
+        [],
+        buildDemoEditTournaments(),
+        practiceMatchLabel
+      );
+    }
+    const cachedMatch = peekLiffApiCache<MatchDetailApiResponse>(
+      `/api/matches/${encodeURIComponent(matchId)}`
+    );
+    if (!cachedMatch?.match) return null;
+    const effTid =
+      cachedMatch.match.teamId ||
+      currentTeam?.id ||
+      localStorage.getItem("iscore_selectedTeamId") ||
+      "";
+    const cachedGrounds = effTid
+      ? peekLiffApiCache<LiffGroundsApiResponse>(
+          `/api/liff/grounds?teamId=${encodeURIComponent(effTid)}`
+        )
+      : null;
+    const cachedTourneys = effTid
+      ? peekLiffApiCache<LiffTournamentsApiResponse>(
+          `/api/liff/tournaments?teamId=${encodeURIComponent(effTid)}`
+        )
+      : null;
+    const initialVenues = Array.isArray(cachedGrounds?.venues)
+      ? cachedGrounds!.venues!.filter((v) => !v.id.startsWith("venue-"))
+      : [];
+    const initialTourneys = Array.isArray(cachedTourneys?.tournaments)
+      ? cachedTourneys!.tournaments!
+      : [];
+    return deriveEditFormStateFromMatch(
+      cachedMatch.match,
+      initialVenues,
+      initialTourneys,
+      practiceMatchLabel
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const [isLoading, setIsLoading] = useState<boolean>(
+    () => Boolean(matchId && !initialHydrated)
+  );
+  const [loadError, setLoadError] = useState<string | null>(() =>
+    !matchId ? "編集対象の試合IDが指定されていません" : null
+  );
+  const [isNotFound, setIsNotFound] = useState<boolean>(() => !matchId);
+  const [reloadKey, setReloadKey] = useState<number>(0);
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [isDeleting, setIsDeleting] = useState<boolean>(false);
   const [showDeleteModal, setShowDeleteModal] = useState<boolean>(false);
 
   // 元データメタ情報
-  const [loadedMatch, setLoadedMatch] = useState<(Match & { teamId?: string }) | null>(
-    null
+  const [loadedMatch, setLoadedMatch] = useState<
+    (Match & { teamId?: string }) | null
+  >(() => initialHydrated?.loadedMatch ?? null);
+  const loadedMatchIdRef = useRef<string | null>(
+    initialHydrated?.loadedMatch && matchId ? matchId : null
   );
-  const [hasScorebook, setHasScorebook] = useState<boolean>(false);
+  const prevTeamIdRef = useRef<string | undefined>(currentTeam?.id);
+  const [hasScorebook, setHasScorebook] = useState<boolean>(
+    () => initialHydrated?.hasScorebook ?? false
+  );
 
   // 基本情報フォームステート
-  const [opponent, setOpponent] = useState<string>("");
-  const [matchDate, setMatchDate] = useState<string>("");
-  const [matchTime, setMatchTime] = useState<string>("");
-  const [matchType, setMatchType] = useState<EditableMatchType>("practice");
-  const [tournamentName, setTournamentName] = useState<string>("");
-  const [battingOrder, setBattingOrder] = useState<EditableBattingOrder>("first");
-  const [benchSide, setBenchSide] = useState<EditableBenchSide>("unknown");
-  const [innings, setInnings] = useState<number>(7);
-  const [status, setStatus] = useState<MatchStatus>("scheduled");
-  const [youtubeUrl, setYoutubeUrl] = useState<string>("");
+  const [opponent, setOpponent] = useState<string>(
+    () => initialHydrated?.opponent ?? ""
+  );
+  const [matchDate, setMatchDate] = useState<string>(
+    () => initialHydrated?.matchDate ?? ""
+  );
+  const [matchTime, setMatchTime] = useState<string>(
+    () => initialHydrated?.matchTime ?? ""
+  );
+  const [matchType, setMatchType] = useState<EditableMatchType>(
+    () => initialHydrated?.matchType ?? "practice"
+  );
+  const [tournamentName, setTournamentName] = useState<string>(
+    () => initialHydrated?.tournamentName ?? ""
+  );
+  const [battingOrder, setBattingOrder] = useState<EditableBattingOrder>(
+    () => initialHydrated?.battingOrder ?? "first"
+  );
+  const [benchSide, setBenchSide] = useState<EditableBenchSide>(
+    () => initialHydrated?.benchSide ?? "unknown"
+  );
+  const [innings, setInnings] = useState<number>(
+    () => initialHydrated?.innings ?? 7
+  );
+  const [status, setStatus] = useState<MatchStatus>(
+    () => initialHydrated?.status ?? "scheduled"
+  );
+  const [youtubeUrl, setYoutubeUrl] = useState<string>(
+    () => initialHydrated?.youtubeUrl ?? ""
+  );
 
   // 球場・グラウンド選択ステート
-  const [venues, setVenues] = useState<LiffGroundVenueItem[]>([]);
-  const [selectedVenueId, setSelectedVenueId] = useState<string | null>(null);
-  const [customVenueText, setCustomVenueText] = useState<string>("");
-  const [surfaceNote, setSurfaceNote] = useState<string>("");
+  const [venues, setVenues] = useState<LiffGroundVenueItem[]>(
+    () => initialHydrated?.venues ?? []
+  );
+  const [selectedVenueId, setSelectedVenueId] = useState<string | null>(
+    () => initialHydrated?.selectedVenueId ?? null
+  );
+  const [customVenueText, setCustomVenueText] = useState<string>(
+    () => initialHydrated?.customVenueText ?? ""
+  );
+  const [surfaceNote, setSurfaceNote] = useState<string>(
+    () => initialHydrated?.surfaceNote ?? ""
+  );
   const [showVenueSuggestions, setShowVenueSuggestions] = useState<boolean>(false);
 
   // 大会候補・選択ステート
-  const [tournaments, setTournaments] = useState<LiffTournamentItem[]>([]);
-  const [selectedTournamentId, setSelectedTournamentId] = useState<string>("");
+  const [tournaments, setTournaments] = useState<LiffTournamentItem[]>(
+    () => initialHydrated?.tournaments ?? []
+  );
+  const [selectedTournamentId, setSelectedTournamentId] = useState<string>(
+    () => initialHydrated?.selectedTournamentId ?? ""
+  );
   const [isTournamentNameManuallyEdited, setIsTournamentNameManuallyEdited] =
-    useState<boolean>(false);
+    useState<boolean>(
+      () => initialHydrated?.isTournamentNameManuallyEdited ?? false
+    );
 
   // イニングスコア編集ステート（未変更時はDB既存スコアをそのまま温存）
-  const [myInnings, setMyInnings] = useState<string[]>(() => Array(7).fill(""));
-  const [opponentInnings, setOpponentInnings] = useState<string[]>(() =>
-    Array(7).fill("")
+  const [myInnings, setMyInnings] = useState<string[]>(
+    () => initialHydrated?.myInnings ?? Array(7).fill("")
+  );
+  const [opponentInnings, setOpponentInnings] = useState<string[]>(
+    () => initialHydrated?.opponentInnings ?? Array(7).fill("")
   );
   const [isScoreDirty, setIsScoreDirty] = useState<boolean>(false);
   const [mounted, setMounted] = useState<boolean>(false);
@@ -253,10 +500,11 @@ function LiffMatchEditContent() {
 
   useEffect(() => {
     setShowDeleteModal(false);
+    setShowVenueSuggestions(false);
   }, [matchId, currentTeam?.id]);
 
   const navigateBackToMatchDetail = useCallback(() => {
-    if (typeof window !== "undefined" && window.history.length > 1) {
+    if (canGoBackInLiff()) {
       router.back();
     } else if (matchId) {
       router.replace(`/liff/matches?id=${encodeURIComponent(matchId)}`);
@@ -265,20 +513,63 @@ function LiffMatchEditContent() {
     }
   }, [matchId, router]);
 
-  // 初期データ取得
+  const applyHydratedState = useCallback((state: HydratedEditFormState) => {
+    setLoadedMatch(state.loadedMatch);
+    setHasScorebook(state.hasScorebook);
+    setOpponent(state.opponent);
+    setMatchDate(state.matchDate);
+    setMatchTime(state.matchTime);
+    setMatchType(state.matchType);
+    setSelectedTournamentId(state.selectedTournamentId);
+    setTournamentName(state.tournamentName);
+    setIsTournamentNameManuallyEdited(state.isTournamentNameManuallyEdited);
+    setBattingOrder(state.battingOrder);
+    setBenchSide(state.benchSide);
+    setInnings(state.innings);
+    setStatus(state.status);
+    setYoutubeUrl(state.youtubeUrl);
+    setVenues(state.venues);
+    setSelectedVenueId(state.selectedVenueId);
+    setCustomVenueText(state.customVenueText);
+    setSurfaceNote(state.surfaceNote);
+    setTournaments(state.tournaments);
+    setMyInnings(state.myInnings);
+    setOpponentInnings(state.opponentInnings);
+    setIsScoreDirty(false);
+  }, []);
+
+  // 初期データ取得（キャッシュがあれば0ms表示を保ったまま裏で最新化）
   useEffect(() => {
+    if (
+      prevTeamIdRef.current &&
+      currentTeam?.id &&
+      prevTeamIdRef.current !== currentTeam.id
+    ) {
+      loadedMatchIdRef.current = null;
+      setLoadedMatch(null);
+      setVenues([]);
+      setTournaments([]);
+      setLoadError(null);
+      setIsNotFound(false);
+    }
+    prevTeamIdRef.current = currentTeam?.id;
+
     if (!matchId) {
+      loadedMatchIdRef.current = null;
+      setLoadedMatch(null);
+      setIsNotFound(true);
       setLoadError("編集対象の試合IDが指定されていません");
       setIsLoading(false);
       return;
     }
 
     let cancelled = false;
+    let hasDataForMatch = loadedMatchIdRef.current === matchId;
 
     async function loadInitialData() {
       try {
-        setIsLoading(true);
         setLoadError(null);
+        setIsNotFound(false);
 
         const fallbackTeamId =
           currentTeam?.id ||
@@ -291,98 +582,59 @@ function LiffMatchEditContent() {
         if (isDemoMatchId(matchId)) {
           const demoMatch = getDemoMatchById(matchId);
           if (!demoMatch) {
+            setIsNotFound(true);
             throw new Error("指定された試合が見つかりませんでした");
           }
           if (cancelled) return;
 
-          const demoCards = getHydratedDemoMatchCards();
-          const demoTournamentMap = new Map<string, LiffTournamentItem>();
-          for (const card of demoCards) {
-            const cName = (card.tournamentName || "").trim();
-            if (!cName || (card.matchType !== "official" && card.matchType !== "exchange")) {
-              continue;
-            }
-            const cId = card.tournamentId || `demo-t-${cName}`;
-            if (!demoTournamentMap.has(cId)) {
-              const yearMatch = (card.date || "").match(/^(\d{4})/);
-              demoTournamentMap.set(cId, {
-                id: cId,
-                name: cName,
-                season: yearMatch ? yearMatch[1] : String(new Date().getFullYear()),
-                category: card.matchType === "exchange" ? "league" : "gakudou",
-                timeLimit: card.tournamentTimeLimit || null,
-                coldGameRule: card.tournamentColdGameRule || null,
-                tiebreakerRule: card.tournamentTiebreakerRule || null,
-                pitchLimitRule: card.tournamentPitchLimitRule || null,
-                bracketUrl: card.tournamentBracketUrl || null,
-              });
-            }
-          }
-          const demoTournaments = Array.from(demoTournamentMap.values());
-          setTournaments(demoTournaments);
-
-          const { date, time } = splitMatchDateAndTime(demoMatch.date);
-          const normalizedType: EditableMatchType =
-            demoMatch.matchType === "official"
-              ? "official"
-              : demoMatch.matchType === "exchange"
-                ? "exchange"
-                : "practice";
-          const myArr = parseStoredInningArray(demoMatch.myInningScores);
-          const oppArr = parseStoredInningArray(demoMatch.opponentInningScores);
-          const effectiveInnings = Math.max(
-            demoMatch.innings || 7,
-            myArr.length,
-            oppArr.length
+          const demoState = deriveEditFormStateFromMatch(
+            demoMatch,
+            [],
+            buildDemoEditTournaments(),
+            practiceMatchLabel
           );
-
-          const demoTName = (demoMatch.tournamentName || "").trim();
-          const matchedDemoById = demoMatch.tournamentId
-            ? demoTournaments.find((t) => t.id === demoMatch.tournamentId)
-            : undefined;
-          const matchedDemoByName =
-            !matchedDemoById && demoTName
-              ? demoTournaments.find((t) => t.name.trim() === demoTName)
-              : undefined;
-          const initialDemoTid = matchedDemoById
-            ? matchedDemoById.id
-            : matchedDemoByName
-              ? matchedDemoByName.id
-              : demoTName
-                ? "__custom__"
-                : "";
-
-          setLoadedMatch(demoMatch);
-          setHasScorebook(Boolean(demoMatch.hasScorebook));
-          setOpponent(demoMatch.opponent || "");
-          setMatchDate(date);
-          setMatchTime(time);
-          setMatchType(normalizedType);
-          setSelectedTournamentId(initialDemoTid);
-          setTournamentName(matchedDemoById ? demoTName || matchedDemoById.name : demoTName);
-          setIsTournamentNameManuallyEdited(
-            Boolean(
-              matchedDemoById &&
-                demoTName &&
-                demoTName !== matchedDemoById.name.trim()
-            )
-          );
-          setBattingOrder(demoMatch.battingOrder === "second" ? "second" : "first");
-          setBenchSide(
-            demoMatch.benchSide === "1B" || demoMatch.benchSide === "3B"
-              ? demoMatch.benchSide
-              : "unknown"
-          );
-          setInnings(effectiveInnings);
-          setStatus(demoMatch.status || "scheduled");
-          setYoutubeUrl(demoMatch.youtubeUrl || "");
-          setSelectedVenueId(demoMatch.venueId || null);
-          setCustomVenueText(demoMatch.venueName || demoMatch.surfaceDetails || "");
-          setSurfaceNote(demoMatch.surfaceDetails || "");
-          setMyInnings(toInningInputCells(myArr, effectiveInnings));
-          setOpponentInnings(toInningInputCells(oppArr, effectiveInnings));
-          setIsScoreDirty(false);
+          loadedMatchIdRef.current = matchId;
+          applyHydratedState(demoState);
           return;
+        }
+
+        // matchId 切替時にキャッシュがあればスピナーなしで即時反映
+        if (!hasDataForMatch && reloadKey === 0) {
+          const syncCachedMatch = peekLiffApiCache<MatchDetailApiResponse>(
+            `/api/matches/${encodeURIComponent(matchId)}`
+          );
+          if (syncCachedMatch?.match) {
+            const syncTid =
+              syncCachedMatch.match.teamId || fallbackTeamId || "";
+            const syncGrounds = syncTid
+              ? peekLiffApiCache<LiffGroundsApiResponse>(
+                  `/api/liff/grounds?teamId=${encodeURIComponent(syncTid)}`
+                )
+              : null;
+            const syncTourneys = syncTid
+              ? peekLiffApiCache<LiffTournamentsApiResponse>(
+                  `/api/liff/tournaments?teamId=${encodeURIComponent(syncTid)}`
+                )
+              : null;
+            const syncState = deriveEditFormStateFromMatch(
+              syncCachedMatch.match,
+              Array.isArray(syncGrounds?.venues)
+                ? syncGrounds!.venues!.filter((v) => !v.id.startsWith("venue-"))
+                : [],
+              Array.isArray(syncTourneys?.tournaments)
+                ? syncTourneys!.tournaments!
+                : [],
+              practiceMatchLabel
+            );
+            loadedMatchIdRef.current = matchId;
+            hasDataForMatch = true;
+            applyHydratedState(syncState);
+            setIsLoading(false);
+          }
+        }
+
+        if (!hasDataForMatch) {
+          setIsLoading(true);
         }
 
         // 実データ並列取得（試合詳細 + LIFF球場一覧 + LIFF大会一覧）
@@ -399,11 +651,24 @@ function LiffMatchEditContent() {
         ]);
 
         if (!matchRes.ok) {
+          if (matchRes.status === 404) {
+            loadedMatchIdRef.current = null;
+            setLoadedMatch(null);
+            setIsNotFound(true);
+            throw new Error("指定された試合が見つかりませんでした");
+          }
+          if (hasDataForMatch) {
+            return;
+          }
           throw new Error("試合データの取得に失敗しました");
         }
 
         const matchJson = (await matchRes.json()) as MatchDetailApiResponse;
         if (!matchJson.match) {
+          if (hasDataForMatch && matchJson.success === false) {
+            return;
+          }
+          setIsNotFound(true);
           throw new Error(matchJson.error || "試合が見つかりませんでした");
         }
 
@@ -415,7 +680,6 @@ function LiffMatchEditContent() {
           const gJson = (await groundsRes.json()) as LiffGroundsApiResponse;
           if (Array.isArray(gJson.venues)) {
             loadedVenues = gJson.venues.filter((v) => !v.id.startsWith("venue-"));
-            setVenues(loadedVenues);
           }
         }
 
@@ -424,99 +688,20 @@ function LiffMatchEditContent() {
           const tJson = (await tournamentsRes.json()) as LiffTournamentsApiResponse;
           if (Array.isArray(tJson.tournaments)) {
             loadedTournaments = tJson.tournaments;
-            setTournaments(loadedTournaments);
           }
         }
 
-        const { date, time } = splitMatchDateAndTime(m.date);
-        const normalizedType: EditableMatchType =
-          m.matchType === "official"
-            ? "official"
-            : m.matchType === "exchange"
-              ? "exchange"
-              : "practice";
-
-        const rawTournament = (m.tournamentName || m.tournament || "").trim();
-        const cleanedTournament = isGenericMatchTournamentName(
-          rawTournament,
+        const freshState = deriveEditFormStateFromMatch(
+          m,
+          loadedVenues,
+          loadedTournaments,
           practiceMatchLabel
-        )
-          ? ""
-          : rawTournament;
-
-        const matchedById = m.tournamentId
-          ? loadedTournaments.find((t) => t.id === m.tournamentId)
-          : undefined;
-        const matchedByName =
-          !matchedById && cleanedTournament
-            ? loadedTournaments.find((t) => t.name.trim() === cleanedTournament)
-            : undefined;
-        const resolvedTournamentId = matchedById
-          ? matchedById.id
-          : matchedByName
-            ? matchedByName.id
-            : m.tournamentId
-              ? m.tournamentId
-              : cleanedTournament
-                ? "__custom__"
-                : "";
-        const resolvedTournamentName = matchedById
-          ? cleanedTournament || matchedById.name
-          : cleanedTournament;
-
-        const myArr = parseStoredInningArray(m.myInningScores);
-        const oppArr = parseStoredInningArray(m.opponentInningScores);
-        const baseInnings = m.innings || 7;
-        const boardLen = Math.max(baseInnings, myArr.length, oppArr.length);
-
-        const resolvedVid =
-          m.venueId && loadedVenues.some((v) => v.id === m.venueId)
-            ? m.venueId
-            : m.venueId || null;
-        const rawSurface = (m.surfaceDetails || "").trim();
-        const rawVName = (m.venueName || "").trim();
-        const rawVShort = (m.venueShortName || "").trim();
-
-        setLoadedMatch(m);
-        setHasScorebook(Boolean(m.hasScorebook));
-        setOpponent(m.opponent || "");
-        setMatchDate(date);
-        setMatchTime(time);
-        setMatchType(normalizedType);
-        setSelectedTournamentId(resolvedTournamentId);
-        setTournamentName(resolvedTournamentName);
-        setIsTournamentNameManuallyEdited(
-          Boolean(
-            matchedById &&
-              resolvedTournamentName &&
-              resolvedTournamentName !== matchedById.name.trim()
-          )
         );
-        setBattingOrder(m.battingOrder === "second" ? "second" : "first");
-        setBenchSide(
-          m.benchSide === "1B" || m.benchSide === "3B" ? m.benchSide : "unknown"
-        );
-        setInnings(baseInnings);
-        setStatus(m.status || "scheduled");
-        setYoutubeUrl(m.youtubeUrl || "");
-
-        if (resolvedVid) {
-          setSelectedVenueId(resolvedVid);
-          setCustomVenueText(rawVName);
-          const isDuplicateName =
-            rawSurface === rawVName || (rawVShort !== "" && rawSurface === rawVShort);
-          setSurfaceNote(isDuplicateName ? "" : rawSurface);
-        } else {
-          setSelectedVenueId(null);
-          setCustomVenueText(rawSurface || rawVName || (m.venue || "").trim());
-          setSurfaceNote("");
-        }
-
-        setMyInnings(toInningInputCells(myArr, boardLen));
-        setOpponentInnings(toInningInputCells(oppArr, boardLen));
-        setIsScoreDirty(false);
+        loadedMatchIdRef.current = matchId;
+        hasDataForMatch = true;
+        applyHydratedState(freshState);
       } catch (err: unknown) {
-        if (!cancelled) {
+        if (!cancelled && !hasDataForMatch) {
           setLoadError(
             err instanceof Error ? err.message : "試合データの読み込みに失敗しました"
           );
@@ -532,7 +717,7 @@ function LiffMatchEditContent() {
     return () => {
       cancelled = true;
     };
-  }, [matchId, currentTeam?.id, practiceMatchLabel]);
+  }, [applyHydratedState, matchId, currentTeam?.id, practiceMatchLabel, reloadKey]);
 
   // 規定イニング変更時にスコア入力配列の長さを調整（既存の延長回入力がある場合は切り捨てない）
   const scoreboardInningCount = useMemo(
@@ -857,7 +1042,7 @@ function LiffMatchEditContent() {
     }
   };
 
-  if (isLoading) {
+  if (isLoading && !loadedMatch) {
     return (
       <div className="flex flex-col flex-1">
         <LiffHeader />
@@ -879,12 +1064,24 @@ function LiffMatchEditContent() {
             subtitle="対戦相手・日時・会場・大会区分の編集"
             showBack
           />
-          <EmptyState
-            icon={Shield}
-            title="試合が見つかりませんでした"
-            description={
-              loadError || "指定された試合が存在しないか、削除された可能性があります"
-            }
+          {isNotFound || !matchId ? (
+            <EmptyState
+              icon={Shield}
+              title="試合が見つかりませんでした"
+              description={
+                loadError || "指定された試合が存在しないか、削除された可能性があります"
+              }
+            />
+          ) : (
+            <LiffDataLoadErrorCard
+              title="試合データを読み込めませんでした"
+              onRetry={() => setReloadKey((k) => k + 1)}
+              isRetrying={isLoading}
+            />
+          )}
+          <div
+            className="h-8 w-full shrink-0 pointer-events-none select-none"
+            aria-hidden="true"
           />
         </div>
       </div>
@@ -1746,7 +1943,7 @@ function LiffMatchEditContent() {
         showDeleteModal &&
         createPortal(
           <div
-            className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-slate-950/70 animate-in fade-in duration-150"
+            className="fixed inset-0 z-[9999] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/70 animate-in fade-in duration-150"
             onClick={(e) => {
               if (e.target === e.currentTarget && !isDeleting) {
                 setShowDeleteModal(false);
@@ -1754,43 +1951,43 @@ function LiffMatchEditContent() {
             }}
           >
             <div
-              className="w-full max-w-sm rounded-2xl border border-border bg-card shadow-xl overflow-hidden"
+              className="w-full max-w-sm max-h-[88dvh] rounded-t-2xl sm:rounded-2xl border border-border bg-card shadow-2xl overflow-hidden flex flex-col"
               onClick={(e) => e.stopPropagation()}
             >
-              <div className="bg-[#0f172a] text-slate-50 border-b-[3px] border-rose-500 px-4 py-3 flex items-center gap-2">
+              <div className="bg-[#0f172a] text-slate-50 border-b-[3px] border-rose-500 px-4 py-3 flex items-center gap-2 shrink-0">
                 <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
                 <h3 className="text-sm font-black text-white">
                   この試合データを削除しますか？
                 </h3>
               </div>
-              <div className="p-4 space-y-4">
+              <div className="p-4 overflow-y-auto flex-1 min-h-0">
                 <p className="text-xs font-bold text-muted-foreground leading-relaxed">
                   <strong className="text-foreground">vs {opponent || loadedMatch.opponent}</strong>{" "}
                   の試合日程・スタメン・スコア・打席記録がすべて削除されます。この操作は取り消せません。
                 </p>
-                <div className="grid grid-cols-2 gap-2">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    disabled={isDeleting}
-                    onClick={() => setShowDeleteModal(false)}
-                    className="h-10 rounded-xl font-black text-xs"
-                  >
-                    キャンセル
-                  </Button>
-                  <Button
-                    type="button"
-                    disabled={isDeleting}
-                    onClick={() => void handleDeleteMatch()}
-                    className="h-10 rounded-xl font-black text-xs bg-rose-600 hover:bg-rose-700 text-white border-0"
-                  >
-                    {isDeleting ? (
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                    ) : (
-                      "削除する"
-                    )}
-                  </Button>
-                </div>
+              </div>
+              <div className="px-4 pt-3 pb-[max(env(safe-area-inset-bottom),20px)] sm:pb-4 border-t border-border bg-muted/40 grid grid-cols-2 gap-2 shrink-0">
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={isDeleting}
+                  onClick={() => setShowDeleteModal(false)}
+                  className="h-10 rounded-xl font-black text-xs"
+                >
+                  キャンセル
+                </Button>
+                <Button
+                  type="button"
+                  disabled={isDeleting}
+                  onClick={() => void handleDeleteMatch()}
+                  className="h-10 rounded-xl font-black text-xs bg-rose-600 hover:bg-rose-700 text-white border-0"
+                >
+                  {isDeleting ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    "削除する"
+                  )}
+                </Button>
               </div>
             </div>
           </div>,

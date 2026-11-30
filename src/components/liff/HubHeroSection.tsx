@@ -1,7 +1,7 @@
 // filepath: src/components/liff/HubHeroSection.tsx
 "use client";
 
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import Link from "next/link";
 import { 
   Calendar, 
@@ -28,12 +28,14 @@ import {
   ClipboardList
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { EmptyState } from "@/components/layout/EmptyState";
 import type { MatchCardData } from "@/components/liff/MatchScoreCard";
 import { MatchScoreCard, MatchScoreCardSkeleton } from "@/components/liff/MatchScoreCard";
 import { EventGroupAttendanceSummary } from "@/components/liff/EventGroupAttendanceSummary";
 import { ImportantNoticeBanner } from "@/components/liff/ImportantNoticeBanner";
 import { useLiffPermissions } from "@/components/liff/LiffProvider";
-import { invalidateLiffApiCache } from "@/lib/liff/api-cache";
+import { invalidateLiffApiCache, peekLiffApiCache } from "@/lib/liff/api-cache";
+import { getJapaneseHolidayNameFromDateStr } from "@/lib/liff/japanese-holidays";
 import {
   DEMO_GROUP_ATTEND_COUNT_LIST,
   type EventGroupAttendanceMap,
@@ -142,6 +144,7 @@ interface MyFamilyApiResponse {
 }
 
 interface HubHeroSectionProps {
+  teamId?: string;
   teamName?: string;
   isDemo?: boolean;
   userId?: string;
@@ -164,7 +167,116 @@ interface HubHeroSectionProps {
   onRefreshHub?: () => void;
 }
 
+type AttendanceChoice = "present" | "absent" | "pending" | "late";
+type CarChoice = "can_drive" | "need_ride" | "not_needed";
+
+function buildMyFamilyEndpoint(tid: string, uid: string, uName: string): string {
+  return `/api/liff/my-family?teamId=${encodeURIComponent(tid)}&userId=${encodeURIComponent(uid)}&userName=${encodeURIComponent(uName)}`;
+}
+
+interface HydratedFamilyState {
+  userRole: "parent" | "coach" | "player" | "staff";
+  familyMemberRole: "parent" | "staff";
+  children: FamilyChildItem[];
+  memberId: string | null;
+  memberName: string | null;
+  attendanceMap: Record<string, AttendanceChoice>;
+  childAttendanceMap: Record<string, Record<string, AttendanceChoice>>;
+  carStatusMap: Record<string, CarChoice>;
+}
+
+function hydrateFamilyStateFromJson(
+  json: MyFamilyApiResponse | null,
+  isDemoTeam: boolean,
+  storageScope: string
+): HydratedFamilyState {
+  if (!json || !json.success) {
+    return {
+      userRole: "parent",
+      familyMemberRole: "parent",
+      children: [],
+      memberId: null,
+      memberName: null,
+      attendanceMap: {},
+      childAttendanceMap: {},
+      carStatusMap: {},
+    };
+  }
+
+  const resolvedRole: "parent" | "staff" =
+    json.memberType === "staff" ||
+    json.memberRole === "admin" ||
+    json.memberRole === "coach"
+      ? "staff"
+      : "parent";
+
+  const demoOverrides = isDemoTeam ? loadDemoPlayerConditionOverrides() : {};
+  let resolvedChildren: FamilyChildItem[] = [];
+  let resolvedUserRole: "parent" | "coach" | "player" | "staff" =
+    resolvedRole === "staff" ? "staff" : "parent";
+
+  if (Array.isArray(json.children) && json.children.length > 0) {
+    const seen = new Set<string>();
+    for (const c of json.children) {
+      if (!seen.has(c.id)) {
+        seen.add(c.id);
+        const override = demoOverrides[c.id];
+        resolvedChildren.push({
+          ...c,
+          conditionStatus: override
+            ? override.conditionStatus
+            : normalizePlayerConditionStatus(c.conditionStatus),
+          conditionPeriods: override
+            ? override.conditionPeriods
+            : c.conditionPeriods || [],
+        });
+      }
+    }
+    resolvedUserRole = "parent";
+  } else if (isDemoTeam) {
+    const demoOverride = demoOverrides["demo-player-1"];
+    resolvedChildren = [
+      {
+        id: "demo-player-1",
+        name: "山田 翔太",
+        uniformNumber: "#10",
+        conditionStatus: demoOverride ? demoOverride.conditionStatus : "active",
+        conditionPeriods: demoOverride ? demoOverride.conditionPeriods : [],
+      },
+    ];
+    resolvedUserRole = "parent";
+  }
+
+  const hydratedCarMap: Record<string, CarChoice> = {};
+  if (json.parentCarMap) {
+    for (const [evId, hasCar] of Object.entries(json.parentCarMap)) {
+      if (hasCar) {
+        hydratedCarMap[evId] = "can_drive";
+      } else {
+        const localSaved =
+          typeof window !== "undefined"
+            ? localStorage.getItem(`iscore_car_status_${storageScope}_${evId}`)
+            : null;
+        hydratedCarMap[evId] =
+          localSaved === "need_ride" ? "need_ride" : "not_needed";
+      }
+    }
+  }
+
+  return {
+    userRole: resolvedUserRole,
+    familyMemberRole: resolvedRole,
+    children: resolvedChildren,
+    memberId: json.memberId ?? null,
+    memberName: json.memberName ?? null,
+    attendanceMap: json.parentAttendances ? { ...json.parentAttendances } : {},
+    childAttendanceMap: json.attendances ? { ...json.attendances } : {},
+    carStatusMap: hydratedCarMap,
+  };
+}
+
 export function HubHeroSection({
+  teamId,
   teamName = "チーム",
   isDemo = false,
   userId,
@@ -180,17 +292,76 @@ export function HubHeroSection({
   const effectiveCanRespond = canMutate || isDemo;
   const [activeTab, setActiveTab] = useState<"score" | "next">("score");
 
+  const effectiveTeamId =
+    teamId ||
+    (typeof window !== "undefined"
+      ? localStorage.getItem("iscore_selectedTeamId") || ""
+      : "") ||
+    (isDemo ? "demo-team" : "team_1");
+  const effectiveUserId =
+    userId ||
+    (typeof window !== "undefined"
+      ? localStorage.getItem("iscore_user_id") ||
+        localStorage.getItem("iscore_userId") ||
+        ""
+      : "");
+  const effectiveUserName =
+    userName ||
+    (typeof window !== "undefined"
+      ? localStorage.getItem("iscore_user_name") || ""
+      : "");
+  const storageScope = `${effectiveTeamId}_${effectiveUserId || "anon"}`;
+
+  const initialFamilyState = useMemo(() => {
+    if (typeof window === "undefined") {
+      return hydrateFamilyStateFromJson(null, false, storageScope);
+    }
+    const cached = peekLiffApiCache<MyFamilyApiResponse>(
+      buildMyFamilyEndpoint(effectiveTeamId, effectiveUserId, effectiveUserName)
+    );
+    return hydrateFamilyStateFromJson(
+      cached,
+      isDemo || effectiveTeamId === "demo-team",
+      storageScope
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   // ユーザーの立場とお子様リスト
-  const [userRole, setUserRole] = useState<"parent" | "coach" | "player" | "staff">("parent");
-  const [familyMemberRole, setFamilyMemberRole] = useState<"parent" | "staff">("parent");
-  const [children, setChildren] = useState<FamilyChildItem[]>([]);
-  const [memberId, setMemberId] = useState<string | null>(null);
-  const [, setMemberName] = useState<string | null>(null);
+  const [userRole, setUserRole] = useState<"parent" | "coach" | "player" | "staff">(
+    initialFamilyState.userRole
+  );
+  const [familyMemberRole, setFamilyMemberRole] = useState<"parent" | "staff">(
+    initialFamilyState.familyMemberRole
+  );
+  const [children, setChildren] = useState<FamilyChildItem[]>(
+    initialFamilyState.children
+  );
+  const [memberId, setMemberId] = useState<string | null>(
+    initialFamilyState.memberId
+  );
+  const [, setMemberName] = useState<string | null>(
+    initialFamilyState.memberName
+  );
 
   // 出欠ステート（保護者本人 & お子様）
-  const [attendanceMap, setAttendanceMap] = useState<Record<string, "present" | "absent" | "pending" | "late">>({});
-  const [childAttendanceMap, setChildAttendanceMap] = useState<Record<string, Record<string, "present" | "absent" | "pending" | "late">>>({});
-  const [carStatusMap, setCarStatusMap] = useState<Record<string, "can_drive" | "need_ride" | "not_needed">>({});
+  const [attendanceMap, setAttendanceMap] = useState<Record<string, AttendanceChoice>>(() => {
+    const initialFromEvents: Record<string, AttendanceChoice> = {};
+    if (Array.isArray(eventsList)) {
+      for (const ev of eventsList) {
+        if (ev.id && ev.myStatus && ev.myStatus !== "pending") {
+          initialFromEvents[ev.id] = ev.myStatus;
+        }
+      }
+    }
+    return { ...initialFromEvents, ...initialFamilyState.attendanceMap };
+  });
+  const [childAttendanceMap, setChildAttendanceMap] = useState<
+    Record<string, Record<string, AttendanceChoice>>
+  >(initialFamilyState.childAttendanceMap);
+  const [carStatusMap, setCarStatusMap] = useState<Record<string, CarChoice>>(
+    initialFamilyState.carStatusMap
+  );
 
   // 📝 連絡事項のアコーディオン展開ステート (eventId -> boolean)
   const [expandedMemos, setExpandedMemos] = useState<Record<string, boolean>>({});
@@ -211,155 +382,205 @@ export function HubHeroSection({
     }));
   };
 
-  // 👨‍👦 DBの親子関係・お子様データおよび出欠の自動取得
-  const fetchFamilyData = async () => {
-    try {
-      const tid = localStorage.getItem("iscore_selectedTeamId") || "demo-team";
-      const uid = userId || (typeof window !== "undefined" ? (localStorage.getItem("iscore_user_id") || localStorage.getItem("iscore_userId") || "") : "");
-      const uName = userName || (typeof window !== "undefined" ? (localStorage.getItem("iscore_user_name") || "") : "");
+  const myAttStorageKey = useCallback(
+    (evId: string) => `iscore_my_att_${storageScope}_${evId}`,
+    [storageScope]
+  );
+  const childAttStorageKey = useCallback(
+    (evId: string, cId: string) => `iscore_child_att_${storageScope}_${evId}_${cId}`,
+    [storageScope]
+  );
+  const carStatusStorageKey = useCallback(
+    (evId: string) => `iscore_car_status_${storageScope}_${evId}`,
+    [storageScope]
+  );
 
-      const res = await fetch(`/api/liff/my-family?teamId=${tid}&userId=${uid}&userName=${encodeURIComponent(uName)}`);
+  const prevScopeRef = useRef<string>(storageScope);
+
+  // チーム切替・アカウント切替時に前チームの出欠マップを即時リセット＆キャッシュから同期復元
+  useEffect(() => {
+    if (prevScopeRef.current === storageScope) return;
+    prevScopeRef.current = storageScope;
+
+    const cached =
+      typeof window !== "undefined"
+        ? peekLiffApiCache<MyFamilyApiResponse>(
+            buildMyFamilyEndpoint(
+              effectiveTeamId,
+              effectiveUserId,
+              effectiveUserName
+            )
+          )
+        : null;
+    const nextHydrated = hydrateFamilyStateFromJson(
+      cached,
+      isDemo || effectiveTeamId === "demo-team",
+      storageScope
+    );
+
+    setUserRole(nextHydrated.userRole);
+    setFamilyMemberRole(nextHydrated.familyMemberRole);
+    setChildren(nextHydrated.children);
+    setMemberId(nextHydrated.memberId);
+    setMemberName(nextHydrated.memberName);
+    setAttendanceMap(nextHydrated.attendanceMap);
+    setChildAttendanceMap(nextHydrated.childAttendanceMap);
+    setCarStatusMap(nextHydrated.carStatusMap);
+    setExpandedMemos({});
+    setExpandedAttendance({});
+    setManualParentOverrideEvents({});
+  }, [effectiveTeamId, effectiveUserId, effectiveUserName, isDemo, storageScope]);
+
+  // 👨‍👦 DBの親子関係・お子様データおよび出欠の自動取得
+  const fetchFamilyData = useCallback(async () => {
+    try {
+      const tid = effectiveTeamId;
+      const uid = effectiveUserId;
+      const uName = effectiveUserName;
+      const endpoint = buildMyFamilyEndpoint(tid, uid, uName);
+
+      const res = await fetch(endpoint);
       if (res.ok) {
         const json = (await res.json()) as MyFamilyApiResponse;
         if (json.success) {
-          if (json.memberId) setMemberId(json.memberId);
-          if (json.memberName) setMemberName(json.memberName);
-
-          const resolvedRole: "parent" | "staff" =
-            json.memberType === "staff" ||
-            json.memberRole === "admin" ||
-            json.memberRole === "coach"
-              ? "staff"
-              : "parent";
-          setFamilyMemberRole(resolvedRole);
-
           const isDemoTeam = isDemo || tid === "demo-team";
-          const demoOverrides = isDemoTeam ? loadDemoPlayerConditionOverrides() : {};
+          const hydrated = hydrateFamilyStateFromJson(
+            json,
+            isDemoTeam,
+            `${tid}_${uid || "anon"}`
+          );
+          setMemberId(hydrated.memberId);
+          setMemberName(hydrated.memberName);
+          setFamilyMemberRole(hydrated.familyMemberRole);
+          setChildren(hydrated.children);
+          setUserRole(hydrated.userRole);
 
-          if (Array.isArray(json.children) && json.children.length > 0) {
-            // 重複排除 ＆ コンディション状態反映
-            const uniqueChildren: FamilyChildItem[] = [];
-            const seen = new Set<string>();
-            for (const c of json.children) {
-              if (!seen.has(c.id)) {
-                seen.add(c.id);
-                const override = demoOverrides[c.id];
-                uniqueChildren.push({
-                  ...c,
-                  conditionStatus: override
-                    ? override.conditionStatus
-                    : normalizePlayerConditionStatus(c.conditionStatus),
-                  conditionPeriods: override
-                    ? override.conditionPeriods
-                    : c.conditionPeriods || [],
-                });
+          if (json.attendances && Object.keys(json.attendances).length > 0) {
+            const freshChildAttendances = json.attendances;
+            setChildAttendanceMap((prev) => {
+              const next: Record<string, Record<string, AttendanceChoice>> = {
+                ...prev,
+              };
+              for (const [evId, childMap] of Object.entries(
+                freshChildAttendances
+              )) {
+                next[evId] = { ...(prev[evId] || {}), ...childMap };
+                if (typeof window !== "undefined") {
+                  for (const [cId, st] of Object.entries(childMap)) {
+                    try {
+                      if (st === "pending") {
+                        localStorage.removeItem(childAttStorageKey(evId, cId));
+                      } else {
+                        localStorage.setItem(childAttStorageKey(evId, cId), st);
+                      }
+                    } catch {}
+                  }
+                }
+              }
+              return next;
+            });
+          }
+
+          // 自分の出欠（親・スタッフの出欠）を最新DBレスポンス優先で反映
+          if (
+            json.parentAttendances &&
+            Object.keys(json.parentAttendances).length > 0
+          ) {
+            const freshServerAttendances = json.parentAttendances;
+            setAttendanceMap((prev) => ({
+              ...prev,
+              ...freshServerAttendances,
+            }));
+            if (typeof window !== "undefined") {
+              for (const [evId, st] of Object.entries(freshServerAttendances)) {
+                try {
+                  if (st === "pending") {
+                    localStorage.removeItem(myAttStorageKey(evId));
+                  } else {
+                    localStorage.setItem(myAttStorageKey(evId), st);
+                  }
+                } catch {}
               }
             }
-            setChildren(uniqueChildren);
-            setUserRole("parent");
-          } else if (isDemoTeam) {
-            const demoOverride = demoOverrides["demo-player-1"];
-            setChildren([
-              {
-                id: "demo-player-1",
-                name: "山田 翔太",
-                uniformNumber: "#10",
-                conditionStatus: demoOverride ? demoOverride.conditionStatus : "active",
-                conditionPeriods: demoOverride ? demoOverride.conditionPeriods : [],
-              },
-            ]);
-            setUserRole("parent");
-          } else {
-            setChildren([]);
-            setUserRole(resolvedRole === "staff" ? "staff" : "parent");
           }
 
-          if (json.attendances) {
-            setChildAttendanceMap(prev => ({ ...json.attendances, ...prev }));
-          }
-
-          // 自分の出欠（親・スタッフの出欠）をDBから復元
-          if (json.parentAttendances && Object.keys(json.parentAttendances).length > 0) {
-            setAttendanceMap(prev => ({ ...json.parentAttendances, ...prev }));
-          }
-
-          // 配車（車出し可否）をDBから復元
-          if (json.parentCarMap && Object.keys(json.parentCarMap).length > 0) {
-            const hydratedCarMap: Record<string, "can_drive" | "need_ride" | "not_needed"> = {};
-            for (const [evId, hasCar] of Object.entries(json.parentCarMap)) {
-              if (hasCar) {
-                hydratedCarMap[evId] = "can_drive";
-              } else {
-                const localSaved =
-                  typeof window !== "undefined"
-                    ? localStorage.getItem(`iscore_car_status_${evId}`)
-                    : null;
-                hydratedCarMap[evId] =
-                  localSaved === "need_ride" ? "need_ride" : "not_needed";
-              }
-            }
-            setCarStatusMap(prev => ({ ...hydratedCarMap, ...prev }));
+          // 配車（車出し可否）を最新DBレスポンス優先で反映
+          if (
+            Object.keys(hydrated.carStatusMap).length > 0
+          ) {
+            setCarStatusMap((prev) => ({
+              ...prev,
+              ...hydrated.carStatusMap,
+            }));
           }
         }
       }
     } catch (err) {
       console.error("Failed to load family data:", err);
     }
-  };
+  }, [
+    childAttStorageKey,
+    effectiveTeamId,
+    effectiveUserId,
+    effectiveUserName,
+    isDemo,
+    myAttStorageKey,
+  ]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
-    fetchFamilyData();
-  }, [isDemo, teamName, userId, userName]);
+    void fetchFamilyData();
+  }, [fetchFamilyData, teamName]);
 
-  // eventsListから初期出欠ステータスを読み込む (有効な回答のみを安全にマージ)
+  // eventsListから最新サーバー出欠ステータスを反映
   useEffect(() => {
     if (Array.isArray(eventsList) && eventsList.length > 0) {
-      const initialMap: Record<string, "present" | "absent" | "pending" | "late"> = {};
+      const freshEventAttendances: Record<string, AttendanceChoice> = {};
       for (const ev of eventsList) {
         if (ev.id && ev.myStatus && ev.myStatus !== "pending") {
-          initialMap[ev.id] = ev.myStatus;
+          freshEventAttendances[ev.id] = ev.myStatus;
         }
       }
-      if (Object.keys(initialMap).length > 0) {
-        setAttendanceMap(prev => ({ ...initialMap, ...prev }));
+      if (Object.keys(freshEventAttendances).length > 0) {
+        setAttendanceMap((prev) => ({ ...prev, ...freshEventAttendances }));
       }
     }
   }, [eventsList]);
 
-  const getEventAttendance = (id: string): "present" | "absent" | "pending" | "late" => {
-    if (attendanceMap[id] && attendanceMap[id] !== "pending") {
+  const getEventAttendance = (id: string): AttendanceChoice => {
+    if (Object.prototype.hasOwnProperty.call(attendanceMap, id)) {
       return attendanceMap[id];
     }
     if (typeof window !== "undefined") {
-      const cached = localStorage.getItem(`iscore_my_att_${id}`);
+      const cached = localStorage.getItem(myAttStorageKey(id));
       if (cached === "present" || cached === "absent" || cached === "late") {
         return cached;
       }
     }
-    return attendanceMap[id] || "pending";
+    return "pending";
   };
 
   const getChildAttendance = (
     eventId: string,
     childId: string
-  ): "present" | "absent" | "pending" | "late" => {
-    if (childAttendanceMap[eventId]?.[childId] && childAttendanceMap[eventId][childId] !== "pending") {
-      return childAttendanceMap[eventId][childId];
+  ): AttendanceChoice => {
+    const evMap = childAttendanceMap[eventId];
+    if (evMap && Object.prototype.hasOwnProperty.call(evMap, childId)) {
+      return evMap[childId];
     }
     if (typeof window !== "undefined") {
-      const cached = localStorage.getItem(`iscore_child_att_${eventId}_${childId}`);
+      const cached = localStorage.getItem(childAttStorageKey(eventId, childId));
       if (cached === "present" || cached === "absent" || cached === "late") {
         return cached;
       }
     }
-    return childAttendanceMap[eventId]?.[childId] || "pending";
+    return "pending";
   };
 
-  const getEventCarStatus = (id: string): "can_drive" | "need_ride" | "not_needed" | null => {
+  const getEventCarStatus = (id: string): CarChoice | null => {
     if (carStatusMap[id]) return carStatusMap[id];
     if (typeof window !== "undefined") {
-      const cached = localStorage.getItem(`iscore_car_status_${id}`);
+      const cached = localStorage.getItem(carStatusStorageKey(id));
       if (cached === "can_drive" || cached === "need_ride" || cached === "not_needed") {
         return cached;
       }
@@ -370,13 +591,19 @@ export function HubHeroSection({
   // 保護者・スタッフ本人の出欠変更（DB保存 & 即時反映）
   const setEventAttendance = async (
     id: string,
-    status: "present" | "absent" | "pending" | "late",
+    status: AttendanceChoice,
     overrideCarStatus?: boolean
   ) => {
     if (!effectiveCanRespond) return;
     setAttendanceMap(prev => ({ ...prev, [id]: status }));
     if (typeof window !== "undefined") {
-      localStorage.setItem(`iscore_my_att_${id}`, status);
+      try {
+        if (status === "pending") {
+          localStorage.removeItem(myAttStorageKey(id));
+        } else {
+          localStorage.setItem(myAttStorageKey(id), status);
+        }
+      } catch {}
     }
     const currentCarStatus = getEventCarStatus(id);
     const resolvedHasCar =
@@ -390,11 +617,7 @@ export function HubHeroSection({
         ? "staff"
         : "parent";
     try {
-      const uid =
-        userId ||
-        (typeof window !== "undefined"
-          ? localStorage.getItem("iscore_user_id") || localStorage.getItem("iscore_userId") || ""
-          : "");
+      const uid = effectiveUserId;
       const res = await fetch("/api/liff/attendance", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -417,7 +640,11 @@ export function HubHeroSection({
   };
 
   // お子様（選手）の出欠変更（DB保存）
-  const setChildAttendance = async (eventId: string, childId: string, status: "present" | "absent" | "pending" | "late") => {
+  const setChildAttendance = async (
+    eventId: string,
+    childId: string,
+    status: AttendanceChoice
+  ) => {
     if (!effectiveCanRespond) return;
     setChildAttendanceMap(prev => ({
       ...prev,
@@ -427,7 +654,13 @@ export function HubHeroSection({
       }
     }));
     if (typeof window !== "undefined") {
-      localStorage.setItem(`iscore_child_att_${eventId}_${childId}`, status);
+      try {
+        if (status === "pending") {
+          localStorage.removeItem(childAttStorageKey(eventId, childId));
+        } else {
+          localStorage.setItem(childAttStorageKey(eventId, childId), status);
+        }
+      } catch {}
     }
     try {
       const res = await fetch("/api/liff/attendance", {
@@ -448,12 +681,14 @@ export function HubHeroSection({
     }
   };
 
-  const setEventCarStatus = (id: string, carStatus: "can_drive" | "need_ride" | "not_needed") => {
+  const setEventCarStatus = (id: string, carStatus: CarChoice) => {
     if (!effectiveCanRespond) return;
     const nextCar = carStatus === "can_drive";
     setCarStatusMap(prev => ({ ...prev, [id]: carStatus }));
     if (typeof window !== "undefined") {
-      localStorage.setItem(`iscore_car_status_${id}`, carStatus);
+      try {
+        localStorage.setItem(carStatusStorageKey(id), carStatus);
+      } catch {}
     }
     const currentAtt = getEventAttendance(id);
     if (nextCar && (!currentAtt || currentAtt === "pending")) {
@@ -803,15 +1038,25 @@ export function HubHeroSection({
             <MatchScoreCard
               match={recentMatch as MatchCardData}
               teamName={teamName}
-              initialExpanded={true}
+              initialExpanded={recentMatch.status !== "rainout"}
               priorityPhoto={true}
             />
           ) : (
-            <div className="p-8 rounded-2xl border border-border/60 bg-card shadow-xs text-center space-y-2">
-              <Trophy className="w-8 h-8 text-muted-foreground/40 mx-auto" />
-              <p className="text-xs font-black text-foreground">直近の試合記録はありません</p>
-              <p className="text-[11px] text-muted-foreground">新しい試合が行われるとここに速報が表示されます</p>
-            </div>
+            <EmptyState
+              icon={Trophy}
+              title="直近の試合記録はありません"
+              description="新しい試合が行われるとここに速報が表示されます"
+              className="py-8 px-6"
+              action={
+                <Link
+                  href="/liff/matches"
+                  className="inline-flex items-center gap-1 px-4 py-2 rounded-full bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-black shadow-xs active:scale-95 transition-all"
+                >
+                  <span>試合・スコアを見る</span>
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </Link>
+              }
+            />
           )}
         </div>
       )}
@@ -915,8 +1160,11 @@ export function HubHeroSection({
                 const dateMatch = ev.date?.match(/^(.*?)(?:\((.)\))?$/);
                 const dateText = dateMatch ? dateMatch[1] : ev.date;
                 const dayOfWeek = dateMatch ? dateMatch[2] : "";
-                const isSat = dayOfWeek === "土";
+                const holidayName = getJapaneseHolidayNameFromDateStr(ev.dateStr);
+                const isHoliday = Boolean(holidayName);
                 const isSun = dayOfWeek === "日";
+                const isRedDay = isSun || isHoliday;
+                const isBlueDay = !isRedDay && dayOfWeek === "土";
                 const displayDutyGroup =
                   (ev.activityGroups && ev.activityGroups[0]?.dutyGroup) || ev.dutyGroup;
 
@@ -954,7 +1202,7 @@ export function HubHeroSection({
                     className="w-[88vw] max-w-[360px] shrink-0 snap-center rounded-2xl border border-border bg-card shadow-xs overflow-hidden flex flex-col justify-between transition-all"
                   >
                     {/* A-3 上帯ダークキャップ（日付・曜日・区分・対象・タイトル・当番班） */}
-                    <div className="px-4 py-2.5 bg-[#0f172a] text-slate-50 border-b-[3px] border-primary space-y-1">
+                    <div className="px-4 py-2.5 bg-[#0f172a] text-slate-50 border-b-[3px] border-teal-500 space-y-1">
                       <div className="flex items-center justify-between">
                         <div className="flex items-center gap-1.5 flex-wrap">
                           {/* 日付 ＋ 曜日バッジ */}
@@ -964,16 +1212,17 @@ export function HubHeroSection({
                             </span>
                             {dayOfWeek && (
                               <span
+                                title={holidayName || undefined}
                                 className={cn(
                                   "px-1.5 py-0.5 rounded text-xs font-black",
-                                  isSat
-                                    ? "bg-sky-500 text-slate-950"
-                                    : isSun
+                                  isRedDay
                                     ? "bg-rose-500 text-white"
+                                    : isBlueDay
+                                    ? "bg-sky-500 text-slate-950"
                                     : "bg-slate-700 text-slate-100"
                                 )}
                               >
-                                {dayOfWeek}
+                                {isHoliday && !isSun ? `${dayOfWeek}・祝` : dayOfWeek}
                               </span>
                             )}
                           </div>

@@ -150,7 +150,7 @@ export default function LiffHubPage() {
     return "メンバー";
   });
 
-  const initialCached = resolveInitialHubCache();
+  const initialCached = useMemo(() => resolveInitialHubCache(), []);
   const [nextEvent, setNextEvent] = useState<unknown>(initialCached?.nextEvent ?? null);
   const [events, setEvents] = useState<HubEventInputItem[]>(
     Array.isArray(initialCached?.events) ? initialCached!.events! : []
@@ -424,7 +424,9 @@ export default function LiffHubPage() {
       const nextCached = peekLiffApiCache<HubDataResponse>(
         buildLiffHubUrl({ teamId: currentId, userId: uid, userName: uName })
       );
-      if (!nextCached) {
+      if (nextCached && nextCached.success !== false) {
+        applyHubData(nextCached);
+      } else {
         setEvents([]);
         setSpecialEvents([]);
         setPinnedNotices([]);
@@ -447,7 +449,7 @@ export default function LiffHubPage() {
     prevTeamIdRef.current = currentId;
     const needsForce = getLastLiffCacheInvalidatedAt() > lastAppliedAtRef.current;
     void loadHubData(currentId, needsForce);
-  }, [currentTeam?.id, loadHubData, profile?.displayName, profile?.userId]);
+  }, [applyHubData, currentTeam?.id, loadHubData, profile?.displayName, profile?.userId]);
 
   // 試合詳細・予定編集・出欠登録など下層画面で保存して「戻る」で復帰した際や通信回復時にも即時最新データを反映
   useEffect(() => {
@@ -780,8 +782,8 @@ export default function LiffHubPage() {
           )}
 
           {/* 👋 ユーザー挨拶 */}
-          <div className="flex items-center justify-between px-1">
-            <h2 className="text-xl font-black text-foreground tracking-tight">
+          <div className="flex items-center justify-between gap-2 px-1">
+            <h2 className="min-w-0 truncate text-xl font-black text-foreground tracking-tight">
               こんにちは、{userName} さん 👋
             </h2>
 
@@ -1206,6 +1208,7 @@ export default function LiffHubPage() {
               />
             ) : (
               <HubHeroSection
+                teamId={currentTeam?.id}
                 teamName={scoreTeamName}
                 isDemo={isDemo}
                 userId={profile?.userId || undefined}

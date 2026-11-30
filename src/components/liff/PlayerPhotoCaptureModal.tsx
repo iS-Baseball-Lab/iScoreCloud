@@ -20,6 +20,7 @@ import {
   ArrowRight,
   UserSquare2,
   Sparkles,
+  AlertTriangle,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
@@ -190,6 +191,7 @@ export function PlayerPhotoCaptureModal({
 
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [isDeleting, setIsDeleting] = useState<boolean>(false);
+  const [isConfirmDeleteOpen, setIsConfirmDeleteOpen] = useState<boolean>(false);
 
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const albumInputRef = useRef<HTMLInputElement | null>(null);
@@ -657,12 +659,13 @@ export function PlayerPhotoCaptureModal({
       ? activePlayer?.actionImageUrl || null
       : activePlayer?.profileImageUrl || null;
 
+  useEffect(() => {
+    setIsConfirmDeleteOpen(false);
+  }, [isOpen, teamId, activePlayerId, photoKind]);
+
   const handleDeletePhoto = async () => {
     if (!activePlayer || !currentPhotoUrl || isDeleting) return;
     const kindLabel = photoKind === "action" ? "背景プレー写真" : "正面写真";
-    if (!window.confirm(`${activePlayer.name} 選手の${kindLabel}を削除しますか？`)) {
-      return;
-    }
 
     setIsDeleting(true);
     try {
@@ -687,6 +690,7 @@ export function PlayerPhotoCaptureModal({
 
       invalidateLiffApiCache("/api/liff/players");
       invalidateLiffApiCache("/api/teams/");
+      setIsConfirmDeleteOpen(false);
       onPhotoUpdated(activePlayer.id, null, photoKind);
       toast.success(`${activePlayer.name} の${kindLabel}を削除しました`);
     } catch (err: unknown) {
@@ -705,7 +709,7 @@ export function PlayerPhotoCaptureModal({
   const isActionMode = photoKind === "action";
 
   return createPortal(
-    <div className="fixed inset-0 z-[10050] flex items-center justify-center bg-slate-950/60 p-3 sm:p-4 animate-in fade-in duration-150">
+    <div className="fixed inset-0 z-[10050] flex items-end sm:items-center justify-center bg-slate-950/60 p-0 sm:p-4 animate-in fade-in duration-150">
       {/* 明示的タップで閉じる */}
       <div
         className="absolute inset-0"
@@ -731,7 +735,7 @@ export function PlayerPhotoCaptureModal({
         className="hidden"
       />
 
-      <div className="relative z-10 w-full max-w-md rounded-2xl border border-border bg-card shadow-xl overflow-hidden max-h-[90dvh] flex flex-col animate-in zoom-in-95 duration-150">
+      <div className="relative z-10 w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl border border-border bg-card shadow-xl overflow-hidden max-h-[88dvh] flex flex-col animate-in slide-in-from-bottom-4 sm:zoom-in-95 duration-150">
         {/* ━━━ A-3 上帯ダークソリッドキャップ ━━━ */}
         <div className="bg-[#0f172a] text-slate-50 border-b-[3px] border-primary px-4 py-3 space-y-2.5 shrink-0">
           <div className="flex items-center justify-between gap-2">
@@ -744,7 +748,7 @@ export function PlayerPhotoCaptureModal({
                   選手名鑑 写真撮影・設定
                 </h3>
                 <p className="text-[10px] font-bold text-slate-300 leading-tight">
-                  PLAYER PHOTO STUDIO
+                  選手写真トリミング
                 </p>
               </div>
             </div>
@@ -909,7 +913,7 @@ export function PlayerPhotoCaptureModal({
                     </span>
                     <div className="flex items-center gap-1.5 min-w-0">
                       <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-200 border border-slate-700 text-[9.5px] font-black leading-none truncate">
-                        {activePlayer.primaryPosition || "PLAYER"}
+                        {activePlayer.primaryPosition || "選手"}
                       </span>
                       <span className="text-[9.5px] font-bold text-slate-300 shrink-0">
                         カード表示イメージ
@@ -1067,22 +1071,60 @@ export function PlayerPhotoCaptureModal({
               </div>
 
               {currentPhotoUrl && (
-                <div className="pt-2 border-t border-border flex justify-center">
-                  <button
-                    type="button"
-                    disabled={isDeleting}
-                    onClick={() => void handleDeletePhoto()}
-                    className="px-3.5 py-2 rounded-xl bg-card hover:bg-rose-500/10 border border-rose-500/35 text-rose-600 dark:text-rose-400 text-xs font-black flex items-center gap-1.5 active:scale-95 transition-all disabled:opacity-50 cursor-pointer"
-                  >
-                    {isDeleting ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <Trash2 className="w-3.5 h-3.5" />
-                    )}
-                    <span>
-                      現在の{isActionMode ? "プレー写真" : "正面写真"}を削除する
-                    </span>
-                  </button>
+                <div className="pt-2 border-t border-border">
+                  {isConfirmDeleteOpen ? (
+                    <div className="rounded-xl border border-rose-500/35 bg-card overflow-hidden shadow-2xs">
+                      <div className="px-3 py-2 bg-[#0f172a] text-slate-50 border-b-[2px] border-rose-500 flex items-center gap-1.5">
+                        <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                        <span className="text-xs font-black text-white">
+                          写真の削除確認
+                        </span>
+                      </div>
+                      <div className="p-3 space-y-2.5">
+                        <p className="text-xs font-bold text-foreground leading-relaxed">
+                          {activePlayer.name} 選手の
+                          {isActionMode ? "背景プレー写真" : "正面写真"}を削除しますか？
+                        </p>
+                        <div className="flex items-center justify-end gap-2">
+                          <button
+                            type="button"
+                            disabled={isDeleting}
+                            onClick={() => setIsConfirmDeleteOpen(false)}
+                            className="px-3.5 py-2 rounded-xl bg-card hover:bg-muted border border-border text-xs font-bold text-foreground active:scale-95 transition-all cursor-pointer disabled:opacity-50"
+                          >
+                            キャンセル
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isDeleting}
+                            onClick={() => void handleDeletePhoto()}
+                            className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-black flex items-center gap-1.5 active:scale-95 transition-all cursor-pointer disabled:opacity-50"
+                          >
+                            {isDeleting ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Trash2 className="w-3.5 h-3.5" />
+                            )}
+                            <span>削除する</span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex justify-center">
+                      <button
+                        type="button"
+                        disabled={isDeleting}
+                        onClick={() => setIsConfirmDeleteOpen(true)}
+                        className="px-3.5 py-2 rounded-xl bg-card hover:bg-rose-500/10 border border-rose-500/35 text-rose-600 dark:text-rose-400 text-xs font-black flex items-center gap-1.5 active:scale-95 transition-all disabled:opacity-50 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>
+                          現在の{isActionMode ? "プレー写真" : "正面写真"}を削除する
+                        </span>
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
             </div>

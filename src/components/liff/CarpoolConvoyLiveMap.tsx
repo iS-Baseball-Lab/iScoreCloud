@@ -476,12 +476,12 @@ export function CarpoolConvoyLiveMap({
   const lastSentAtRef = useRef<number>(0);
   const isPollingInFlightRef = useRef(false);
 
-  // イベント切替時に自動割当フラグをリセット
+  // イベント・チーム切替時に自動割当フラグをリセット
   useEffect(() => {
     hasInitializedMyCarRef.current = false;
     hasAutoFittedRef.current = false;
     userHasInteractedMapRef.current = false;
-  }, [eventId, direction]);
+  }, [teamId, eventId, direction]);
 
   // ==========================================
   // 1. サーバーからの隊列スナップショット取得（稼働号車あり: 5秒 / 待機中: 15秒 省電力ポーリング）
@@ -647,8 +647,14 @@ export function CarpoolConvoyLiveMap({
         accuracyM: number | null;
       } | null;
       clearLocation?: boolean;
+      targetTeamId?: string;
+      targetEventId?: string;
+      targetDirection?: "outbound" | "return";
     }) => {
-      if (!opts.carpoolId || !eventId) return;
+      const effectiveTargetEventId = opts.targetEventId ?? eventId;
+      const effectiveTargetTeamId = opts.targetTeamId ?? (teamId || "demo-team");
+      const effectiveTargetDirection = opts.targetDirection ?? direction;
+      if (!opts.carpoolId || !effectiveTargetEventId) return;
       const senderLabel =
         snapshot?.myDisplayName || effectiveUserName || "乗車メンバー";
 
@@ -657,10 +663,10 @@ export function CarpoolConvoyLiveMap({
           method: "PUT",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            teamId: teamId || "demo-team",
-            eventId,
+            teamId: effectiveTargetTeamId,
+            eventId: effectiveTargetEventId,
             carpoolId: opts.carpoolId,
-            direction,
+            direction: effectiveTargetDirection,
             isSharing: opts.isSharing,
             status: opts.status,
             latitude: opts.coords?.lat ?? null,
@@ -691,7 +697,12 @@ export function CarpoolConvoyLiveMap({
           state?: ConvoyVehicleLiveState;
           serverTime?: number;
         };
-        if (json.success && json.state) {
+        if (
+          json.success &&
+          json.state &&
+          effectiveTargetTeamId === (teamId || "demo-team") &&
+          effectiveTargetEventId === eventId
+        ) {
           setSnapshot((prev) => {
             if (!prev) return prev;
             return {
@@ -712,7 +723,16 @@ export function CarpoolConvoyLiveMap({
   );
 
   const stopBroadcasting = useCallback(
-    async (opts?: { wipePin?: boolean; finalStatus?: ConvoyVehicleStatus }) => {
+    async (opts?: {
+      wipePin?: boolean;
+      finalStatus?: ConvoyVehicleStatus;
+      targetScope?: {
+        teamId: string;
+        eventId: string;
+        carpoolId: string;
+        direction: "outbound" | "return";
+      };
+    }) => {
       if (watchIdRef.current !== null && typeof navigator !== "undefined") {
         navigator.geolocation?.clearWatch(watchIdRef.current);
         watchIdRef.current = null;
@@ -720,19 +740,64 @@ export function CarpoolConvoyLiveMap({
       await releaseWakeLock();
       setIsBroadcasting(false);
 
-      if (myCarpoolId && canShareConvoyLocation) {
+      const targetCarpoolId = opts?.targetScope?.carpoolId ?? myCarpoolId;
+      if (targetCarpoolId && canShareConvoyLocation) {
         const nextStatus = opts?.finalStatus ?? myDraftStatus;
         await pushLiveUpdate({
-          carpoolId: myCarpoolId,
+          carpoolId: targetCarpoolId,
           isSharing: false,
           status: nextStatus,
           coords: opts?.wipePin ? null : lastCoordsRef.current,
           clearLocation: Boolean(opts?.wipePin),
+          targetTeamId: opts?.targetScope?.teamId,
+          targetEventId: opts?.targetScope?.eventId,
+          targetDirection: opts?.targetScope?.direction,
         });
       }
     },
     [myCarpoolId, canShareConvoyLocation, myDraftStatus, pushLiveUpdate, releaseWakeLock]
   );
+
+  const isBroadcastingRef = useRef(isBroadcasting);
+  isBroadcastingRef.current = isBroadcasting;
+  const activeScopeSnapshotRef = useRef({
+    teamId: teamId || "demo-team",
+    eventId,
+    carpoolId: myCarpoolId,
+    direction,
+  });
+  activeScopeSnapshotRef.current = {
+    teamId: teamId || "demo-team",
+    eventId,
+    carpoolId: myCarpoolId,
+    direction,
+  };
+  const prevConvoyScopeRef = useRef(`${teamId || "demo-team"}:${eventId}`);
+  const prevScopeDetailsRef = useRef(activeScopeSnapshotRef.current);
+
+  // チームまたはイベント切替時にGPS watchPosition・WakeLock・APIキー設定モーダルを確実に停止・クローズ
+  useEffect(() => {
+    const nextScopeKey = `${teamId || "demo-team"}:${eventId}`;
+    if (prevConvoyScopeRef.current === nextScopeKey) {
+      prevScopeDetailsRef.current = activeScopeSnapshotRef.current;
+      return;
+    }
+    const prevDetails = prevScopeDetailsRef.current;
+    prevConvoyScopeRef.current = nextScopeKey;
+    prevScopeDetailsRef.current = activeScopeSnapshotRef.current;
+
+    setIsKeyModalOpen(false);
+    setGpsErrorMsg(null);
+    setSnapshot(null);
+    setMyCarpoolId("");
+
+    if (watchIdRef.current !== null || isBroadcastingRef.current || wakeLockRef.current) {
+      void stopBroadcasting({
+        wipePin: true,
+        targetScope: prevDetails,
+      });
+    }
+  }, [teamId, eventId, stopBroadcasting]);
 
   const startBroadcasting = useCallback(
     async (initialStatus?: ConvoyVehicleStatus) => {

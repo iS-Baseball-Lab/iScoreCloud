@@ -1,5 +1,6 @@
 // filepath: src/api/documents.ts
 import { Hono } from "hono";
+import { serveR2WithEdgeCache } from "@/lib/r2-edge-cache";
 import { resolveCallerTeamAccess } from "@/lib/team-access";
 import type { WorkerEnv } from "@/types/api";
 
@@ -114,13 +115,22 @@ app.post("/upload", async (c) => {
     }
 
     if (teamId === "general") {
-      if (!access.isSystemAdmin && access.playerManageableTeamIds.size === 0) {
+      if (
+        !access.isSystemAdmin &&
+        access.scheduleEditableTeamIds.size === 0 &&
+        access.playerManageableTeamIds.size === 0 &&
+        access.managedTeamIds.size === 0
+      ) {
         return c.json(
           { success: false, error: "資料アップロード権限がありません" },
           403
         );
       }
-    } else if (!access.canManagePlayersForTeam(teamId)) {
+    } else if (
+      !access.canEditScheduleForTeam(teamId) &&
+      !access.canManagePlayersForTeam(teamId) &&
+      !access.canManageTeamId(teamId)
+    ) {
       return c.json(
         { success: false, error: "このチームへの資料アップロード権限がありません" },
         403
@@ -233,30 +243,42 @@ app.get("/files/:teamId/:filename", async (c) => {
   }
 
   const path = `documents/${teamId}/${filename}`;
-  const object = await c.env.BUCKET.get(path);
-  if (!object) {
-    return c.text("File not found", 404);
+  let execCtx: ExecutionContext | null = null;
+  try {
+    execCtx = c.executionCtx;
+  } catch {
+    execCtx = null;
   }
-
-  const headers = new Headers();
-  object.writeHttpMetadata(headers);
-  headers.set("ETag", object.httpEtag);
-  headers.set("Content-Type", spec.mimeType);
-  headers.set("X-Content-Type-Options", "nosniff");
-  headers.set("Content-Security-Policy", "sandbox");
 
   const dispMode = spec.inlineAllowed ? "inline" : "attachment";
   const safeName = filename.replace(/[\r\n"]/g, "_");
-  if (!headers.has("content-disposition") || !spec.inlineAllowed) {
-    headers.set("Content-Disposition", `${dispMode}; filename="${safeName}"`);
-  }
 
-  headers.set("Cache-Control", "private, max-age=86400");
-
-  return new Response(object.body, {
-    status: 200,
-    headers,
+  const res = await serveR2WithEdgeCache({
+    bucket: c.env.BUCKET,
+    r2Key: path,
+    requestHeaders: c.req.raw.headers,
+    executionCtx: execCtx,
+    edgeTtlSeconds: 86400,
+    buildResponseHeaders: ({ httpEtag, storedContentDisposition }) => {
+      const headers = new Headers();
+      if (httpEtag) headers.set("ETag", httpEtag);
+      headers.set("Content-Type", spec.mimeType);
+      headers.set("X-Content-Type-Options", "nosniff");
+      headers.set("Content-Security-Policy", "sandbox");
+      if (storedContentDisposition && spec.inlineAllowed) {
+        headers.set("Content-Disposition", storedContentDisposition);
+      } else {
+        headers.set("Content-Disposition", `${dispMode}; filename="${safeName}"`);
+      }
+      headers.set("Cache-Control", "private, max-age=86400");
+      return headers;
+    },
   });
+
+  if (!res) {
+    return c.text("File not found", 404);
+  }
+  return res;
 });
 
 export default app;

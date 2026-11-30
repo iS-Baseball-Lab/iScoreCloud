@@ -1,7 +1,7 @@
 // filepath: src/app/liff/admin/cars/page.tsx
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import Link from "next/link";
 import { toast } from "sonner";
@@ -54,9 +54,18 @@ const COLOR_PRESETS = [
 const BUS_CAPACITY_PRESETS = [14, 18, 22, 24, 28, 45, 55] as const;
 const CARGO_CAPACITY_PRESETS = [0, 1, 2, 4, 5, 8] as const;
 
+function readStoredTeamIdFallback(): string {
+  if (typeof window === "undefined") return "demo-team";
+  try {
+    return localStorage.getItem("iscore_selectedTeamId") || "demo-team";
+  } catch {
+    return "demo-team";
+  }
+}
+
 export default function LiffAdminCarsPage() {
   const { currentTeam, profile, isDemo } = useLiff();
-  const teamId = currentTeam?.id || "demo-team";
+  const teamId = currentTeam?.id || readStoredTeamIdFallback();
   const endpointUrl = `/api/liff/admin/mgmt/cars?teamId=${encodeURIComponent(
     teamId
   )}`;
@@ -69,6 +78,11 @@ export default function LiffAdminCarsPage() {
   const [data, setData] = useState<AdminCarsResponse | null>(initialCached);
   const [isLoading, setIsLoading] = useState<boolean>(!initialCached);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  const dataRef = useRef<AdminCarsResponse | null>(data);
+  dataRef.current = data;
+  const loadedEndpointRef = useRef<string>(initialCached ? endpointUrl : "");
 
   // フィルタ ＆ 検索
   const [filterType, setFilterType] = useState<
@@ -96,16 +110,27 @@ export default function LiffAdminCarsPage() {
 
   const loadCars = useCallback(
     async (bypassCache = false) => {
+      const isSameEndpoint =
+        loadedEndpointRef.current === endpointUrl && Boolean(dataRef.current);
+      const syncHit = !bypassCache
+        ? peekLiffApiCache<AdminCarsResponse>(endpointUrl)
+        : null;
+
       if (bypassCache) {
         setIsRefreshing(true);
+      } else if (syncHit) {
+        setData(syncHit);
+        dataRef.current = syncHit;
+        loadedEndpointRef.current = endpointUrl;
+        setLoadError(null);
+        setIsLoading(false);
       } else {
-        const syncHit = peekLiffApiCache<AdminCarsResponse>(endpointUrl);
-        if (syncHit) {
-          setData(syncHit);
-          setIsLoading(false);
-        } else {
-          setIsLoading(true);
+        if (!isSameEndpoint) {
+          setData(null);
+          dataRef.current = null;
         }
+        setLoadError(null);
+        setIsLoading(true);
       }
 
       try {
@@ -118,11 +143,24 @@ export default function LiffAdminCarsPage() {
         const json = (await res.json()) as AdminCarsResponse;
         if (res.ok && json.success) {
           setData(json);
-        } else if (json.error) {
-          toast.error(json.error);
+          dataRef.current = json;
+          loadedEndpointRef.current = endpointUrl;
+          setLoadError(null);
+        } else {
+          const msg = json.error || "車両データの取得に失敗しました";
+          if (!dataRef.current && !syncHit) {
+            setLoadError(msg);
+          } else {
+            toast.error(msg);
+          }
         }
       } catch {
-        toast.error("車両データの取得に失敗しました");
+        const msg = "車両データの取得に失敗しました";
+        if (!dataRef.current && !syncHit) {
+          setLoadError(msg);
+        } else {
+          toast.error(msg);
+        }
       } finally {
         setIsLoading(false);
         setIsRefreshing(false);
@@ -331,6 +369,9 @@ export default function LiffAdminCarsPage() {
       hasData={Boolean(data)}
       canManage={canManage}
       isDemo={data?.isDemo}
+      loadError={loadError}
+      onRetry={() => void loadCars(true)}
+      isRetrying={isRefreshing}
       onRefresh={() => void loadCars(true)}
       isRefreshing={isRefreshing}
       headerRight={

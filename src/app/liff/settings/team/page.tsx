@@ -485,12 +485,6 @@ export default function LiffTeamSettingsPage() {
     }
   };
 
-  const saveSetting = (key: string, value: string) => {
-    if (typeof window !== "undefined") {
-      localStorage.setItem(key, value);
-    }
-  };
-
   const persistPracticeMatchLabel = async (
     rawLabel: string,
     silentToast = false
@@ -1268,17 +1262,17 @@ export default function LiffTeamSettingsPage() {
                   disabled={!effectiveCanManageOps || isSavingScheduleSettings}
                   onClick={handleToggleUseDutyGroups}
                   className={cn(
-                    "w-12 h-6 rounded-full transition-colors relative p-0.5 shrink-0 disabled:opacity-60 disabled:cursor-not-allowed",
+                    "inline-flex h-6 w-11 shrink-0 items-center rounded-full border border-transparent p-0.5 transition-colors disabled:opacity-60 disabled:cursor-not-allowed",
                     effectiveCanManageOps && "cursor-pointer",
                     useDutyGroups
                       ? "bg-teal-600"
-                      : "bg-muted border border-border"
+                      : "bg-muted border-border"
                   )}
                 >
                   <div
                     className={cn(
-                      "w-5 h-5 rounded-full bg-white transition-transform",
-                      useDutyGroups ? "translate-x-6 shadow-xs" : "translate-x-0"
+                      "h-5 w-5 rounded-full bg-white transition-transform",
+                      useDutyGroups ? "translate-x-5 shadow-xs" : "translate-x-0"
                     )}
                   />
                 </button>

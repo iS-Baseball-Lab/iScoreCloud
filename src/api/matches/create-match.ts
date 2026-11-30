@@ -2,10 +2,14 @@
 import { Hono } from 'hono';
 import { drizzle } from 'drizzle-orm/d1';
 import { and, eq } from 'drizzle-orm';
-import { matches, tournaments } from '@/db/schema/match';
+import { matches, tournaments, venues } from '@/db/schema/match';
 import { teams } from '@/db/schema/team'; // 🌟 チーム実在チェック用
 import { ensureMatchLineupColumns } from '@/lib/db-helper';
-import { buildTeamTenantWhere } from '@/lib/tenant-scope';
+import { resolveCallerTeamAccess } from '@/lib/team-access';
+import {
+  buildTeamTenantWhere,
+  canCallerAccessTenantEntity,
+} from '@/lib/tenant-scope';
 import type { WorkerEnv } from '@/types/api';
 
 const app = new Hono<{ Bindings: WorkerEnv }>();
@@ -61,6 +65,35 @@ app.post('/create', async (c) => {
 
     const finalTeamId = existingTeam.id;
 
+    // 🌟 1.5. venueId が指定されている場合、呼び出し元および対象チームのテナント所属を厳密に検証
+    let resolvedVenueId: string | null = null;
+    const rawVenueId = n(body.venueId)?.trim() || null;
+    if (rawVenueId) {
+      const [access, venueRow] = await Promise.all([
+        resolveCallerTeamAccess(c),
+        db
+          .select({
+            id: venues.id,
+            organizationId: venues.organizationId,
+            teamId: venues.teamId,
+          })
+          .from(venues)
+          .where(eq(venues.id, rawVenueId))
+          .get(),
+      ]);
+      if (!venueRow || !canCallerAccessTenantEntity(venueRow, access)) {
+        return c.json({ success: false, error: '指定された球場へのアクセス権限がありません' }, 403);
+      }
+      if (
+        !access.isSystemAdmin &&
+        venueRow.teamId !== finalTeamId &&
+        (!existingTeam.organizationId || venueRow.organizationId !== existingTeam.organizationId)
+      ) {
+        return c.json({ success: false, error: '指定された球場はこのチームに属していません' }, 403);
+      }
+      resolvedVenueId = venueRow.id;
+    }
+
     // 🌟 2. 大会IDまたは大会名が送られてきた場合、自クラブ・チームのスコープで解決・新規生成する
     let tournamentId: string | null = null;
     const rawTournamentId = (body.tournamentId || '').trim();
@@ -112,7 +145,7 @@ app.post('/create', async (c) => {
 
       // 🌟 ID系は絶対に "" ではなく null を渡す
       tournamentId: tournamentId,
-      venueId: n(body.venueId),
+      venueId: resolvedVenueId,
 
       date: body.date || new Date().toISOString().split('T')[0],
       matchType: body.matchType || 'practice',

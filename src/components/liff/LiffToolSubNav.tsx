@@ -53,8 +53,8 @@ export const LIFF_TOOLS: LiffToolMeta[] = [
     shortTitle: "応援歌",
     subtitle: "選手名を自動差し込んだ応援歌・コール歌詞を表示",
     href: "/liff/tools/cheer-songs",
-    statusLabel: "準備中",
-    statusTone: "orange",
+    statusLabel: "稼働中",
+    statusTone: "emerald",
     icon: Music,
     iconColorClass: "bg-primary/12 text-primary",
   },
@@ -114,7 +114,9 @@ export function LiffToolOtherLinks() {
         {otherTools.map((tool) => {
           const Icon = tool.icon;
           const statusBadgeClass =
-            tool.id === "scorebook-import" || tool.id === "news-generator"
+            tool.id === "scorebook-import" ||
+            tool.id === "news-generator" ||
+            tool.id === "cheer-songs"
               ? "bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 border-emerald-500/25"
               : "bg-card text-muted-foreground border-border";
           const hoverBorderClass = "hover:border-primary/40";

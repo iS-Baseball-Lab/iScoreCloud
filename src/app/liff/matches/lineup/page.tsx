@@ -9,13 +9,14 @@ import { LiffHeader } from "@/components/liff/LiffHeader";
 import { LiffPageHeader } from "@/components/liff/LiffPageHeader";
 import { LiffSelect } from "@/components/liff/LiffSelect";
 import { UnifiedLineupBenchEditor } from "@/components/liff/UnifiedLineupBenchEditor";
+import { LiffDataLoadErrorCard } from "@/components/liff/LiffDataLoadErrorCard";
 import {
   EXPLICIT_DEMO_STORAGE_KEY,
   useLiff,
   useLiffPermissions,
   usePracticeMatchLabel,
 } from "@/components/liff/LiffProvider";
-import { buildLiffHubUrl, invalidateLiffApiCache } from "@/lib/liff/api-cache";
+import { buildLiffHubUrl, invalidateLiffApiCache, peekLiffApiCache } from "@/lib/liff/api-cache";
 import { loadLiffScoreSettings } from "@/lib/liff/score-settings";
 import { EmptyState } from "@/components/layout/EmptyState";
 import { Button } from "@/components/ui/button";
@@ -257,13 +258,257 @@ function LiffLineupContent() {
     return "";
   }, [urlTeamId, currentTeam?.id]);
 
+  const readCachedMatchesForTeam = useCallback(
+    (tid: string): MatchCardData[] | null => {
+      if (typeof window === "undefined" || !tid) return null;
+      const direct = peekLiffApiCache<LiffMatchesApiResponse>(
+        `/api/liff/matches?teamId=${encodeURIComponent(tid)}`
+      );
+      if (Array.isArray(direct?.matches)) {
+        return isDemoTeamId(tid)
+          ? getHydratedDemoMatchCards(direct.matches)
+          : direct.matches;
+      }
+      const uid =
+        profile?.userId ||
+        localStorage.getItem("iscore_user_id") ||
+        localStorage.getItem("iscore_userId") ||
+        "";
+      const uName =
+        profile?.displayName || localStorage.getItem("iscore_user_name") || "";
+      const hubCached = peekLiffApiCache<{ matches?: MatchCardData[] }>(
+        buildLiffHubUrl({ teamId: tid, userId: uid, userName: uName })
+      );
+      if (Array.isArray(hubCached?.matches)) {
+        return hubCached.matches;
+      }
+      return null;
+    },
+    [profile?.userId, profile?.displayName]
+  );
+
+  const pickDefaultMatchIdFromList = useCallback((list: MatchCardData[]): string => {
+    if (list.length === 0) return "";
+    const upcoming = list
+      .filter((m) => m.status === "scheduled" || m.status === "live")
+      .sort((a, b) => a.date.localeCompare(b.date));
+    return (upcoming[0] || list[0])?.id || "";
+  }, []);
+
+  const initialHydration = useMemo(() => {
+    if (typeof window === "undefined") {
+      return null;
+    }
+    const cachedMatches = preferredTeamId
+      ? readCachedMatchesForTeam(preferredTeamId)
+      : null;
+    const initialTargetMatchId =
+      urlMatchId ||
+      (cachedMatches ? pickDefaultMatchIdFromList(cachedMatches) : "");
+
+    if (!initialTargetMatchId) {
+      return {
+        matchesList: cachedMatches ?? [],
+        hasMatchesList: cachedMatches !== null,
+        selectedMatchId: "",
+        currentMatch: null as (Match & { teamId?: string }) | null,
+        teamPlayers: [] as LineupPlayer[],
+        myLineup: createEmptyMyLineup(9),
+        dhStarterPitcher: null as MyLineupSlot | null,
+        opponentLineup: createEmptyOpponentLineup(9),
+        opponentBench: [] as OpponentBenchPlayer[],
+        attendance: {} as PlayerMatchAttendanceMap,
+        originalAbsents: [] as string[],
+        templates: [] as LineupTemplateItem[],
+        hasLineupData: cachedMatches !== null && cachedMatches.length === 0,
+      };
+    }
+
+    if (isDemoMatchId(initialTargetMatchId)) {
+      const demoMatch =
+        getDemoMatchById(initialTargetMatchId) || DEMO_MATCH_MAP["demo-match-3"];
+      const demoCandidates = filterLineupCandidatePlayers(
+        DEMO_LINEUP_PLAYERS,
+        true,
+        demoMatch?.date ?? null
+      );
+      const demoLineups = loadDemoMatchLineups(initialTargetMatchId);
+      const splitDemo = splitLoadedMyLineupSlots(demoLineups.myLineup);
+      const demoFilterCtx: MatchRosterFilterContext = {
+        matchDate: demoMatch?.date ?? null,
+        matchStatus: demoMatch?.status ?? null,
+        matchCreatedAt: demoMatch?.createdAt ?? null,
+      };
+      const initialAtt: PlayerMatchAttendanceMap = {};
+      demoCandidates.forEach((p) => {
+        initialAtt[p.id] = resolvePlayerMatchAttendanceStatus(
+          p,
+          demoLineups.myAttendance,
+          demoFilterCtx
+        );
+      });
+      let demoTemplates: LineupTemplateItem[] = [];
+      try {
+        const localTpl = localStorage.getItem("iscore_demo_lineup_templates");
+        if (localTpl) {
+          demoTemplates = JSON.parse(localTpl) as LineupTemplateItem[];
+        }
+      } catch {}
+
+      return {
+        matchesList: cachedMatches ?? getHydratedDemoMatchCards(),
+        hasMatchesList: true,
+        selectedMatchId: initialTargetMatchId,
+        currentMatch: demoMatch as (Match & { teamId?: string }) | null,
+        teamPlayers: demoCandidates,
+        myLineup: splitDemo.battingSlots,
+        dhStarterPitcher: splitDemo.dhPitcher,
+        opponentLineup:
+          demoLineups.opponentLineup.length > 0
+            ? demoLineups.opponentLineup
+            : createEmptyOpponentLineup(9),
+        opponentBench: Array.isArray(demoLineups.opponentBench)
+          ? demoLineups.opponentBench
+          : [],
+        attendance: initialAtt,
+        originalAbsents: [] as string[],
+        templates: demoTemplates,
+        hasLineupData: true,
+      };
+    }
+
+    const cachedDetail = peekLiffApiCache<MatchDetailApiResponse>(
+      `/api/matches/${encodeURIComponent(initialTargetMatchId)}`
+    );
+    const cachedLineups = peekLiffApiCache<MatchLineupsApiResponse>(
+      `/api/matches/${encodeURIComponent(initialTargetMatchId)}/lineups`
+    );
+    const effTid =
+      cachedDetail?.match?.teamId || preferredTeamId || "";
+
+    const uid =
+      profile?.userId ||
+      localStorage.getItem("iscore_user_id") ||
+      localStorage.getItem("iscore_userId") ||
+      "";
+    const uName =
+      profile?.displayName || localStorage.getItem("iscore_user_name") || "";
+    const playersQuery = new URLSearchParams();
+    if (uid) playersQuery.set("userId", uid);
+    if (uName) playersQuery.set("userName", uName);
+    const matchDateKey = toMatchCalendarKey(cachedDetail?.match?.date ?? null);
+    if (matchDateKey) playersQuery.set("referenceDate", matchDateKey);
+    playersQuery.set("excludeMatchId", initialTargetMatchId);
+
+    const rawCachedPlayers =
+      effTid && !isDemoTeamId(effTid)
+        ? peekLiffApiCache<LineupPlayer[]>(
+            `/api/teams/${encodeURIComponent(effTid)}/players?${playersQuery.toString()}`
+          ) ||
+          peekLiffApiCache<LineupPlayer[]>(
+            `/api/teams/${encodeURIComponent(effTid)}/players`
+          )
+        : null;
+    const cachedTemplates =
+      effTid && !isDemoTeamId(effTid)
+        ? peekLiffApiCache<LineupTemplateItem[]>(
+            `/api/teams/${encodeURIComponent(effTid)}/lineup-templates`
+          )
+        : null;
+
+    if (!cachedDetail?.match || !rawCachedPlayers) {
+      return {
+        matchesList: cachedMatches ?? [],
+        hasMatchesList: cachedMatches !== null,
+        selectedMatchId: initialTargetMatchId,
+        currentMatch: cachedDetail?.match ?? null,
+        teamPlayers: rawCachedPlayers
+          ? filterLineupCandidatePlayers(
+              rawCachedPlayers,
+              false,
+              cachedDetail?.match?.date ?? null
+            )
+          : [],
+        myLineup: createEmptyMyLineup(9),
+        dhStarterPitcher: null as MyLineupSlot | null,
+        opponentLineup: createEmptyOpponentLineup(9),
+        opponentBench: [] as OpponentBenchPlayer[],
+        attendance: {} as PlayerMatchAttendanceMap,
+        originalAbsents: [] as string[],
+        templates: Array.isArray(cachedTemplates) ? cachedTemplates : [],
+        hasLineupData: false,
+      };
+    }
+
+    const activePlayers = filterLineupCandidatePlayers(
+      rawCachedPlayers,
+      false,
+      cachedDetail.match.date
+    );
+    const splitLoaded = splitLoadedMyLineupSlots(cachedLineups?.lineups?.myLineup);
+    const savedAttendance = cachedLineups?.lineups?.myAttendance || {};
+    const rosterFilterCtx: MatchRosterFilterContext = {
+      matchDate: cachedDetail.match.date ?? null,
+      matchStatus: cachedDetail.match.status ?? null,
+      matchCreatedAt:
+        cachedDetail.match.createdAt ??
+        cachedLineups?.lineups?.matchCreatedAt ??
+        null,
+    };
+    const initialAttendance: PlayerMatchAttendanceMap = {};
+    activePlayers.forEach((p) => {
+      initialAttendance[p.id] = resolvePlayerMatchAttendanceStatus(
+        p,
+        savedAttendance,
+        rosterFilterCtx
+      );
+    });
+
+    return {
+      matchesList: cachedMatches ?? [],
+      hasMatchesList: cachedMatches !== null,
+      selectedMatchId: initialTargetMatchId,
+      currentMatch: cachedDetail.match,
+      teamPlayers: activePlayers,
+      myLineup: splitLoaded.battingSlots,
+      dhStarterPitcher: splitLoaded.dhPitcher,
+      opponentLineup:
+        cachedLineups?.lineups?.opponentLineup &&
+        cachedLineups.lineups.opponentLineup.length > 0
+          ? cachedLineups.lineups.opponentLineup
+          : createEmptyOpponentLineup(9),
+      opponentBench: Array.isArray(cachedLineups?.lineups?.opponentBench)
+        ? cachedLineups!.lineups!.opponentBench!
+        : [],
+      attendance: initialAttendance,
+      originalAbsents: [] as string[],
+      templates: Array.isArray(cachedTemplates) ? cachedTemplates : [],
+      hasLineupData: Boolean(cachedLineups?.lineups),
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const [resolvedTeamId, setResolvedTeamId] = useState<string>(preferredTeamId);
   const prevCurrentTeamIdRef = useRef<string | undefined>(currentTeam?.id);
+  const hasMatchesListRef = useRef<boolean>(
+    Boolean(initialHydration?.hasMatchesList)
+  );
+  const loadedLineupMatchIdRef = useRef<string | null>(
+    initialHydration?.hasLineupData && initialHydration.selectedMatchId
+      ? initialHydration.selectedMatchId
+      : null
+  );
 
   // 試合選択・一覧ステート
-  const [matchesList, setMatchesList] = useState<MatchCardData[]>([]);
-  const [selectedMatchId, setSelectedMatchId] = useState<string>(urlMatchId || "");
-  const [currentMatch, setCurrentMatch] = useState<(Match & { teamId?: string }) | null>(null);
+  const [matchesList, setMatchesList] = useState<MatchCardData[]>(
+    () => initialHydration?.matchesList ?? []
+  );
+  const [selectedMatchId, setSelectedMatchId] = useState<string>(
+    () => initialHydration?.selectedMatchId ?? (urlMatchId || "")
+  );
+  const [currentMatch, setCurrentMatch] = useState<
+    (Match & { teamId?: string }) | null
+  >(() => initialHydration?.currentMatch ?? null);
   const [isMatchPickerOpen, setIsMatchPickerOpen] = useState(false);
 
   // 新規試合作成モーダルステート
@@ -284,19 +529,38 @@ function LiffLineupContent() {
   const [isCreatingMatch, setIsCreatingMatch] = useState(false);
 
   // スタメン・控え・欠席ステート（UnifiedLineupBenchEditor と双方向共有）
-  const [teamPlayers, setTeamPlayers] = useState<LineupPlayer[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
+  const [teamPlayers, setTeamPlayers] = useState<LineupPlayer[]>(
+    () => initialHydration?.teamPlayers ?? []
+  );
+  const [isLoading, setIsLoading] = useState(
+    () => !initialHydration?.hasLineupData
+  );
+  const [loadError, setLoadError] = useState<boolean>(false);
   const [isSaving, setIsSaving] = useState(false);
 
-  const [templates, setTemplates] = useState<LineupTemplateItem[]>([]);
+  const [templates, setTemplates] = useState<LineupTemplateItem[]>(
+    () => initialHydration?.templates ?? []
+  );
 
-  const [attendance, setAttendance] = useState<PlayerMatchAttendanceMap>({});
-  const [originalAbsents, setOriginalAbsents] = useState<string[]>([]);
+  const [attendance, setAttendance] = useState<PlayerMatchAttendanceMap>(
+    () => initialHydration?.attendance ?? {}
+  );
+  const [originalAbsents, setOriginalAbsents] = useState<string[]>(
+    () => initialHydration?.originalAbsents ?? []
+  );
 
-  const [myLineup, setMyLineup] = useState<MyLineupSlot[]>(() => createEmptyMyLineup(9));
-  const [dhStarterPitcher, setDhStarterPitcher] = useState<MyLineupSlot | null>(null);
-  const [opponentLineup, setOpponentLineup] = useState<OpponentLineupSlot[]>(() => createEmptyOpponentLineup(9));
-  const [opponentBench, setOpponentBench] = useState<OpponentBenchPlayer[]>([]);
+  const [myLineup, setMyLineup] = useState<MyLineupSlot[]>(
+    () => initialHydration?.myLineup ?? createEmptyMyLineup(9)
+  );
+  const [dhStarterPitcher, setDhStarterPitcher] = useState<MyLineupSlot | null>(
+    () => initialHydration?.dhStarterPitcher ?? null
+  );
+  const [opponentLineup, setOpponentLineup] = useState<OpponentLineupSlot[]>(
+    () => initialHydration?.opponentLineup ?? createEmptyOpponentLineup(9)
+  );
+  const [opponentBench, setOpponentBench] = useState<OpponentBenchPlayer[]>(
+    () => initialHydration?.opponentBench ?? []
+  );
 
   // 初回アクセス等でまだ teamId が未確定の場合は /api/liff/hub から承認済みチームID（または demo-team）を解決
   useEffect(() => {
@@ -334,21 +598,45 @@ function LiffLineupContent() {
     };
   }, [preferredTeamId, profile?.userId, profile?.displayName]);
 
-  // ヘッダーのチームスイッチャーで別チームに切り替えられた場合は対象試合をリセット
+  // ヘッダーのチームスイッチャーで別チームに切り替えられた場合は対象試合・前チームステートを同期リセット
   useEffect(() => {
     const prevId = prevCurrentTeamIdRef.current;
     const nextId = currentTeam?.id;
     prevCurrentTeamIdRef.current = nextId;
 
     if (prevId && nextId && prevId !== nextId) {
+      loadedLineupMatchIdRef.current = null;
       setResolvedTeamId(nextId);
-      setSelectedMatchId("");
+      setLoadError(false);
       setCurrentMatch(null);
+      setTeamPlayers([]);
+      setTemplates([]);
+      setMyLineup(createEmptyMyLineup(9));
+      setDhStarterPitcher(null);
+      setOpponentLineup(createEmptyOpponentLineup(9));
+      setOpponentBench([]);
+      setAttendance({});
+      setOriginalAbsents([]);
+
+      const nextCachedList = readCachedMatchesForTeam(nextId);
+      if (nextCachedList !== null) {
+        hasMatchesListRef.current = true;
+        setMatchesList(nextCachedList);
+        const nextDefaultMatch = pickDefaultMatchIdFromList(nextCachedList);
+        setSelectedMatchId(nextDefaultMatch);
+        setIsLoading(Boolean(nextDefaultMatch));
+      } else {
+        hasMatchesListRef.current = false;
+        setMatchesList([]);
+        setSelectedMatchId("");
+        setIsLoading(true);
+      }
+
       if (urlMatchId) {
         router.replace("/liff/matches/lineup");
       }
     }
-  }, [currentTeam?.id, urlMatchId, router]);
+  }, [currentTeam?.id, urlMatchId, router, pickDefaultMatchIdFromList, readCachedMatchesForTeam]);
 
   // URLの ?id= が変化したら同期
   useEffect(() => {
@@ -387,6 +675,8 @@ function LiffLineupContent() {
     if (isLoadingTeam && !currentTeam?.id && !urlTeamId) return;
 
     const applyMatchList = (list: MatchCardData[]) => {
+      hasMatchesListRef.current = true;
+      setLoadError(false);
       setMatchesList(list);
       if (!urlMatchId) {
         const currentStillValid = Boolean(
@@ -394,12 +684,9 @@ function LiffLineupContent() {
         );
         if (!currentStillValid) {
           if (list.length > 0) {
-            const upcoming = list
-              .filter((m) => m.status === "scheduled" || m.status === "live")
-              .sort((a, b) => a.date.localeCompare(b.date));
-            const initialTarget = upcoming[0] || list[0];
+            const initialTarget = pickDefaultMatchIdFromList(list);
             if (initialTarget) {
-              setSelectedMatchId(initialTarget.id);
+              setSelectedMatchId(initialTarget);
             }
           } else {
             setSelectedMatchId("");
@@ -411,6 +698,13 @@ function LiffLineupContent() {
     };
 
     try {
+      const syncCached = readCachedMatchesForTeam(resolvedTeamId);
+      if (syncCached !== null) {
+        applyMatchList(syncCached);
+      } else if (!hasMatchesListRef.current && !selectedMatchId) {
+        setIsLoading(true);
+      }
+
       if (isDemoTeamId(resolvedTeamId)) {
         try {
           const res = await fetch("/api/liff/matches?teamId=demo-team", { cache: "no-store" });
@@ -435,6 +729,9 @@ function LiffLineupContent() {
         const list = Array.isArray(data.matches) ? data.matches : [];
         applyMatchList(list);
       } else if (!urlMatchId) {
+        if (!hasMatchesListRef.current) {
+          setLoadError(true);
+        }
         setIsLoading(false);
       }
     } catch (error) {
@@ -442,13 +739,16 @@ function LiffLineupContent() {
       if (isDemo || isDemoTeamId(resolvedTeamId)) {
         applyMatchList(getHydratedDemoMatchCards());
       } else if (!urlMatchId) {
+        if (!hasMatchesListRef.current) {
+          setLoadError(true);
+        }
         setIsLoading(false);
       }
     }
-  }, [resolvedTeamId, isLoadingTeam, currentTeam?.id, urlTeamId, urlMatchId, selectedMatchId, isDemo]);
+  }, [resolvedTeamId, isLoadingTeam, currentTeam?.id, urlTeamId, urlMatchId, selectedMatchId, isDemo, pickDefaultMatchIdFromList, readCachedMatchesForTeam]);
 
   useEffect(() => {
-    loadMatchesList();
+    void loadMatchesList();
   }, [loadMatchesList]);
 
   // 2. 選択された試合の選手・スタメン・テンプレート・当日出欠のロード
@@ -473,10 +773,12 @@ function LiffLineupContent() {
         setTeamPlayers(filterLineupCandidatePlayers(DEMO_LINEUP_PLAYERS, true));
       } else {
         try {
-          const playersRes = await fetch(
-            `/api/teams/${encodeURIComponent(resolvedTeamId)}/players${authSuffix}`,
-            { cache: "no-store" }
-          );
+          const playersUrl = `/api/teams/${encodeURIComponent(resolvedTeamId)}/players${authSuffix}`;
+          const syncPlayers = peekLiffApiCache<LineupPlayer[]>(playersUrl);
+          if (Array.isArray(syncPlayers)) {
+            setTeamPlayers(filterLineupCandidatePlayers(syncPlayers, false));
+          }
+          const playersRes = await fetch(playersUrl, { cache: "no-store" });
           if (playersRes.ok) {
             const rawPlayers = (await playersRes.json()) as LineupPlayer[];
             setTeamPlayers(filterLineupCandidatePlayers(rawPlayers, false));
@@ -486,7 +788,76 @@ function LiffLineupContent() {
       return;
     }
 
-    setIsLoading(true);
+    let hasHydratedForSelectedMatch =
+      loadedLineupMatchIdRef.current === selectedMatchId;
+
+    if (!hasHydratedForSelectedMatch && !isDemoMatchId(selectedMatchId)) {
+      const syncDetail = peekLiffApiCache<MatchDetailApiResponse>(
+        `/api/matches/${encodeURIComponent(selectedMatchId)}`
+      );
+      const syncLineups = peekLiffApiCache<MatchLineupsApiResponse>(
+        `/api/matches/${encodeURIComponent(selectedMatchId)}/lineups`
+      );
+      const effTid = syncDetail?.match?.teamId || resolvedTeamId;
+      const syncPlayers =
+        effTid && !isDemoTeamId(effTid)
+          ? peekLiffApiCache<LineupPlayer[]>(
+              `/api/teams/${encodeURIComponent(effTid)}/players`
+            )
+          : null;
+      if (syncDetail?.match) {
+        setCurrentMatch(syncDetail.match);
+      }
+      if (syncDetail?.match && syncLineups?.lineups && Array.isArray(syncPlayers)) {
+        const candidates = filterLineupCandidatePlayers(
+          syncPlayers,
+          false,
+          syncDetail.match.date
+        );
+        setTeamPlayers(candidates);
+        const splitSync = splitLoadedMyLineupSlots(syncLineups.lineups.myLineup);
+        setMyLineup(splitSync.battingSlots);
+        setDhStarterPitcher(splitSync.dhPitcher);
+        setOpponentLineup(
+          syncLineups.lineups.opponentLineup &&
+            syncLineups.lineups.opponentLineup.length > 0
+            ? syncLineups.lineups.opponentLineup
+            : createEmptyOpponentLineup(9)
+        );
+        setOpponentBench(
+          Array.isArray(syncLineups.lineups.opponentBench)
+            ? syncLineups.lineups.opponentBench
+            : []
+        );
+        const syncFilterCtx: MatchRosterFilterContext = {
+          matchDate: syncDetail.match.date ?? null,
+          matchStatus: syncDetail.match.status ?? null,
+          matchCreatedAt:
+            syncDetail.match.createdAt ??
+            syncLineups.lineups.matchCreatedAt ??
+            null,
+        };
+        const syncAtt: PlayerMatchAttendanceMap = {};
+        candidates.forEach((p) => {
+          syncAtt[p.id] = resolvePlayerMatchAttendanceStatus(
+            p,
+            syncLineups.lineups?.myAttendance || {},
+            syncFilterCtx
+          );
+        });
+        setAttendance(syncAtt);
+        loadedLineupMatchIdRef.current = selectedMatchId;
+        hasHydratedForSelectedMatch = true;
+        setLoadError(false);
+        setIsLoading(false);
+      }
+    }
+
+    if (!hasHydratedForSelectedMatch) {
+      setIsLoading(true);
+    }
+    setLoadError(false);
+
     try {
       // 🅰️ デモ試合IDの場合のみデモデータを参照（実試合UUIDがデモ扱いされる不具合を完全防止）
       if (isDemoMatchId(selectedMatchId)) {
@@ -534,6 +905,8 @@ function LiffLineupContent() {
             }
           } catch { }
         }
+        loadedLineupMatchIdRef.current = selectedMatchId;
+        setLoadError(false);
         return;
       }
 
@@ -542,6 +915,10 @@ function LiffLineupContent() {
         fetch(`/api/matches/${encodeURIComponent(selectedMatchId)}`, { cache: "no-store" }),
         fetch(`/api/matches/${encodeURIComponent(selectedMatchId)}/lineups`, { cache: "no-store" }),
       ]);
+
+      if (!matchDetailRes.ok && !hasHydratedForSelectedMatch) {
+        throw new Error("試合データの取得に失敗しました");
+      }
 
       let matchDate: string | null = null;
       let matchStatus: string | null = null;
@@ -561,6 +938,8 @@ function LiffLineupContent() {
               setResolvedTeamId(matchTeamId);
             }
           }
+        } else if (!hasHydratedForSelectedMatch) {
+          throw new Error(matchDetailJson.error || "試合データの取得に失敗しました");
         }
       }
 
@@ -599,6 +978,8 @@ function LiffLineupContent() {
           const playersData = (await playersRes.json()) as LineupPlayer[];
           activePlayers = filterLineupCandidatePlayers(playersData, false, matchDate);
           setTeamPlayers(activePlayers);
+        } else if (!hasHydratedForSelectedMatch) {
+          throw new Error("選手一覧の取得に失敗しました");
         }
       }
 
@@ -648,7 +1029,7 @@ function LiffLineupContent() {
           }
 
           savedAttendance = lineupsData.lineups.myAttendance || {};
-        } else {
+        } else if (!hasHydratedForSelectedMatch) {
           setMyLineup(createEmptyMyLineup(9));
           setDhStarterPitcher(null);
           setOpponentLineup(createEmptyOpponentLineup(9));
@@ -656,37 +1037,46 @@ function LiffLineupContent() {
         }
       }
 
-      const rosterFilterCtx: MatchRosterFilterContext = {
-        matchDate,
-        matchStatus,
-        matchCreatedAt,
-      };
-      const initialAttendance: PlayerMatchAttendanceMap = {};
-      activePlayers.forEach((p) => {
-        const resolved = resolvePlayerMatchAttendanceStatus(p, savedAttendance, rosterFilterCtx);
-        if (scheduleAbsents.includes(p.id) && resolved !== "excluded") {
-          initialAttendance[p.id] = "absent";
-        } else {
-          initialAttendance[p.id] = resolved;
-        }
-      });
+      if (activePlayers.length > 0) {
+        const rosterFilterCtx: MatchRosterFilterContext = {
+          matchDate,
+          matchStatus,
+          matchCreatedAt,
+        };
+        const initialAttendance: PlayerMatchAttendanceMap = {};
+        activePlayers.forEach((p) => {
+          const resolved = resolvePlayerMatchAttendanceStatus(p, savedAttendance, rosterFilterCtx);
+          if (scheduleAbsents.includes(p.id) && resolved !== "excluded") {
+            initialAttendance[p.id] = "absent";
+          } else {
+            initialAttendance[p.id] = resolved;
+          }
+        });
 
-      setAttendance(initialAttendance);
+        setAttendance(initialAttendance);
+      }
 
       if (templatesRes && templatesRes.ok) {
         const templatesData = (await templatesRes.json()) as LineupTemplateItem[];
         setTemplates(Array.isArray(templatesData) ? templatesData : []);
       }
+
+      loadedLineupMatchIdRef.current = selectedMatchId;
+      setLoadError(false);
     } catch (error) {
       console.error("Failed to load lineup data:", error);
-      toast.error("データの読み込みに失敗しました");
+      if (!hasHydratedForSelectedMatch) {
+        setLoadError(true);
+      } else {
+        toast.error("データの再取得に失敗しました");
+      }
     } finally {
       setIsLoading(false);
     }
   }, [profile?.displayName, profile?.userId, resolvedTeamId, selectedMatchId]);
 
   useEffect(() => {
-    loadSquadAndLineup();
+    void loadSquadAndLineup();
   }, [loadSquadAndLineup]);
 
   // 新規試合作成モーダル展開時に登録済み大会候補をロード
@@ -1118,7 +1508,13 @@ function LiffLineupContent() {
         {/* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
             ⚾ 対象試合カード & 試合切替セレクター
         ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */}
-        {!selectedMatchId && !isLoading ? (
+        {!selectedMatchId && !isLoading && loadError ? (
+          <LiffDataLoadErrorCard
+            title="試合一覧を読み込めませんでした"
+            onRetry={() => void loadMatchesList()}
+            isRetrying={isLoading}
+          />
+        ) : !selectedMatchId && !isLoading ? (
           <div className="space-y-3">
             <EmptyState
               icon={Shield}
@@ -1282,12 +1678,18 @@ function LiffLineupContent() {
           </section>
         )}
 
-        {/* ローディング中 */}
+        {/* ローディング中 または 初期取得エラー */}
         {isLoading && selectedMatchId ? (
           <div className="flex flex-col items-center justify-center py-16 gap-3">
             <Loader2 className="h-8 w-8 animate-spin text-primary" />
             <p className="text-xs font-black text-muted-foreground">メンバー情報を読み込み中...</p>
           </div>
+        ) : selectedMatchId && loadError && !currentMatch && teamPlayers.length === 0 ? (
+          <LiffDataLoadErrorCard
+            title="出場メンバー情報を読み込めませんでした"
+            onRetry={() => void loadSquadAndLineup()}
+            isRetrying={isLoading}
+          />
         ) : selectedMatchId ? (
           <>
             {currentMatch &&
@@ -1380,13 +1782,13 @@ function LiffLineupContent() {
         isCreateMatchModalOpen &&
         createPortal(
           <div
-            className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-slate-950/60 animate-in fade-in duration-150"
+            className="fixed inset-0 z-[9999] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/60 animate-in fade-in duration-150"
             onClick={() => setIsCreateMatchModalOpen(false)}
           >
             <form
               onSubmit={handleCreateMatch}
               onClick={(e) => e.stopPropagation()}
-              className="bg-card w-full max-w-md rounded-2xl border border-border shadow-xs overflow-hidden flex flex-col max-h-[88dvh]"
+              className="bg-card w-full max-w-md rounded-t-2xl sm:rounded-2xl border border-border shadow-2xl overflow-hidden flex flex-col max-h-[88dvh]"
             >
               <div className="bg-[#0f172a] text-slate-50 border-b-[3px] border-primary px-4 py-3 flex items-center justify-between gap-2 shrink-0">
                 <div className="min-w-0">
@@ -1398,14 +1800,14 @@ function LiffLineupContent() {
                 <button
                   type="button"
                   onClick={() => setIsCreateMatchModalOpen(false)}
-                  className="w-8 h-8 rounded-xl flex items-center justify-center text-slate-300 hover:text-white hover:bg-slate-800 transition-colors shrink-0"
+                  className="w-8 h-8 rounded-xl flex items-center justify-center text-slate-300 hover:text-white hover:bg-slate-800 transition-colors shrink-0 cursor-pointer"
                   aria-label="閉じる"
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
 
-              <div className="p-5 space-y-3.5 overflow-y-auto bg-card">
+              <div className="p-4 sm:p-5 space-y-3.5 overflow-y-auto flex-1 min-h-0 overscroll-contain bg-card">
                 <div className="space-y-1">
                   <label className="text-xs font-black text-foreground">対戦相手 *</label>
                   <Input
@@ -1580,25 +1982,25 @@ function LiffLineupContent() {
                     className="h-11 rounded-xl bg-muted/50 border-border font-bold text-sm"
                   />
                 </div>
+              </div>
 
-                <div className="flex gap-2.5 pt-2">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    onClick={() => setIsCreateMatchModalOpen(false)}
-                    className="flex-1 h-12 rounded-2xl border-border font-black"
-                  >
-                    キャンセル
-                  </Button>
-                  <Button
-                    type="submit"
-                    disabled={isCreatingMatch}
-                    className="flex-1 h-12 rounded-2xl font-black gap-1.5"
-                  >
-                    {isCreatingMatch ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
-                    <span>作成して登録へ</span>
-                  </Button>
-                </div>
+              <div className="px-4 sm:px-5 pt-3 pb-[max(env(safe-area-inset-bottom),20px)] sm:pb-4 border-t border-border bg-muted/40 flex gap-2.5 shrink-0">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setIsCreateMatchModalOpen(false)}
+                  className="flex-1 h-11 rounded-2xl border-border font-black text-xs"
+                >
+                  キャンセル
+                </Button>
+                <Button
+                  type="submit"
+                  disabled={isCreatingMatch}
+                  className="flex-1 h-11 rounded-2xl font-black text-xs gap-1.5"
+                >
+                  {isCreatingMatch ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
+                  <span>作成して登録へ</span>
+                </Button>
               </div>
             </form>
           </div>,

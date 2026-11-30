@@ -12,12 +12,47 @@ import {
   eventCarpoolRiders,
   teamGroupMembers,
   eventEquipments,
+  teamEquipments,
+  teamUmpireProfiles,
+  teamNoticeReads,
+  teamFeeRecords,
 } from '@/db/schema'
 import { and, eq, inArray } from 'drizzle-orm'
-import { resolveCallerTeamAccess } from '@/lib/team-access'
+import { cleanupDeletedMemberPlayerLinks } from '@/lib/liff/admin-member-links'
+import {
+  evaluateEffectiveRolePermissions,
+  isValidTeamRoleKey,
+  parseTeamRoleDefinitions,
+} from '@/lib/roles'
+import {
+  invalidateCallerTeamAccessBurstCache,
+  parseSubRolesList,
+  resolveCallerTeamAccess,
+} from '@/lib/team-access'
 import type { WorkerEnv } from '@/types/api'
 
 type TeamContext = Context<{ Bindings: WorkerEnv }>
+
+function parseMemberSubLabelsRecord(
+  raw: string | null | undefined
+): Record<string, string> {
+  if (!raw) return {}
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const out: Record<string, string> = {}
+      for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+        if (typeof v === 'string' && v.trim()) {
+          out[k] = v.trim()
+        }
+      }
+      return out
+    }
+  } catch {
+    // ignore malformed json
+  }
+  return {}
+}
 
 interface RawMemberRow {
   memberId: string
@@ -94,7 +129,8 @@ export const handleJoinTeam = async (c: TeamContext) => {
       joinedAt: new Date(),
     })
 
-      return c.json({ success: true, message: '参加申請を送信しました！' })
+    invalidateCallerTeamAccessBurstCache()
+    return c.json({ success: true, message: '参加申請を送信しました！' })
   } catch (e: unknown) {
     const message = e instanceof Error ? e.message : String(e)
     console.error("[iScore API Error] チーム参加申請でエラー:", message)
@@ -175,7 +211,7 @@ export const handleGetMembers = async (c: TeamContext) => {
       ? (results || [])
       : (results || []).filter((row) => (row.status || 'active') === 'active')
 
-    // ③ ソーシャルログイン情報 (provider) は可視メンバーの userId のみに限定して取得（全件スキャン＆トークン読込を完全排除）
+    // ③ ソーシャルログイン情報 (provider) は可視メンバーの userId のみに限定し 80 件ずつチャンク取得（D1 100変数上限対策）
     const providersMap: Record<string, string[]> = {}
     const visibleUserIds = Array.from(
       new Set(
@@ -185,33 +221,37 @@ export const handleGetMembers = async (c: TeamContext) => {
       )
     )
     if (canManage && visibleUserIds.length > 0) {
-      const placeholders = visibleUserIds.map(() => '?').join(',')
+      const UID_CHUNK_SIZE = 80
       try {
-        let accResults: Array<Record<string, unknown>> = []
-        try {
-          accResults = (
-            await c.env.DB.prepare(
-              `SELECT userId, providerId FROM account WHERE userId IN (${placeholders})`
-            )
-              .bind(...visibleUserIds)
-              .all<Record<string, unknown>>()
-          ).results
-        } catch {
-          accResults = (
-            await c.env.DB.prepare(
-              `SELECT user_id, provider_id FROM accounts WHERE user_id IN (${placeholders})`
-            )
-              .bind(...visibleUserIds)
-              .all<Record<string, unknown>>()
-          ).results
-        }
+        for (let i = 0; i < visibleUserIds.length; i += UID_CHUNK_SIZE) {
+          const uidChunk = visibleUserIds.slice(i, i + UID_CHUNK_SIZE)
+          const placeholders = uidChunk.map(() => '?').join(',')
+          let accResults: Array<Record<string, unknown>> = []
+          try {
+            accResults = (
+              await c.env.DB.prepare(
+                `SELECT userId, providerId FROM account WHERE userId IN (${placeholders})`
+              )
+                .bind(...uidChunk)
+                .all<Record<string, unknown>>()
+            ).results
+          } catch {
+            accResults = (
+              await c.env.DB.prepare(
+                `SELECT user_id, provider_id FROM accounts WHERE user_id IN (${placeholders})`
+              )
+                .bind(...uidChunk)
+                .all<Record<string, unknown>>()
+            ).results
+          }
 
-        for (const row of accResults) {
-          const uid = String(row.userId || row.user_id || '')
-          const p = String(row.providerId || row.provider_id || row.provider || '')
-          if (uid && p) {
-            if (!providersMap[uid]) providersMap[uid] = []
-            providersMap[uid].push(p)
+          for (const row of accResults) {
+            const uid = String(row.userId || row.user_id || '')
+            const p = String(row.providerId || row.provider_id || row.provider || '')
+            if (uid && p) {
+              if (!providersMap[uid]) providersMap[uid] = []
+              providersMap[uid].push(p)
+            }
           }
         }
       } catch {
@@ -288,6 +328,7 @@ export const handlePutRoleSettings = async (c: TeamContext) => {
       return c.json({ success: false, error: 'データベースの役割設定テーブルが存在しません。先にマイグレーションを実行してください。' }, 500)
     }
 
+    invalidateCallerTeamAccessBurstCache()
     return c.json({ success: true })
   } catch (e: unknown) {
     const message = e instanceof Error ? e.message : String(e)
@@ -295,7 +336,7 @@ export const handlePutRoleSettings = async (c: TeamContext) => {
   }
 }
 
-/** 🌟 メンバーのロール変更（自動承認機能つき） */
+/** 🌟 メンバーのロール変更（自動承認・ロール妥当性検証・0管理者ロックアウト防止機能つき） */
 export const handlePatchMemberRole = async (c: TeamContext) => {
   const access = await resolveCallerTeamAccess(c)
   if (!access.isAuthenticated) return c.json({ error: 'Unauthorized' }, 401)
@@ -310,12 +351,103 @@ export const handlePatchMemberRole = async (c: TeamContext) => {
       return c.json({ error: '権限がありません' }, 403)
     }
 
+    const cleanRole = String(role || '').trim().toLowerCase()
+    if (!cleanRole || cleanRole === 'pending') {
+      return c.json({ success: false, error: '有効な役職を指定してください' }, 400)
+    }
+
+    const [teamRow, allActive] = await Promise.all([
+      db
+        .select({ rolePermissionsJson: teams.rolePermissionsJson })
+        .from(teams)
+        .where(eq(teams.id, teamId))
+        .get(),
+      db
+        .select()
+        .from(teamMembers)
+        .where(and(eq(teamMembers.teamId, teamId), eq(teamMembers.status, 'active')))
+        .all(),
+    ])
+    const roleDefinitions = parseTeamRoleDefinitions(
+      teamRow?.rolePermissionsJson,
+      null
+    )
+    if (!isValidTeamRoleKey(cleanRole, roleDefinitions)) {
+      return c.json({ success: false, error: '無効な役職が指定されました' }, 400)
+    }
+
+    const target = await db
+      .select()
+      .from(teamMembers)
+      .where(and(eq(teamMembers.id, memberId), eq(teamMembers.teamId, teamId)))
+      .get()
+    if (!target) {
+      return c.json({ success: false, error: '対象のメンバーが見つかりません' }, 404)
+    }
+
+    const resolvedSubRoles =
+      subRoles !== undefined
+        ? Array.from(
+            new Set(
+              subRoles
+                .filter((sr): sr is string => typeof sr === 'string')
+                .map((sr) => sr.trim().toLowerCase())
+                .filter(
+                  (sr) =>
+                    sr &&
+                    sr !== 'pending' &&
+                    sr !== cleanRole &&
+                    isValidTeamRoleKey(sr, roleDefinitions)
+                )
+            )
+          )
+        : parseSubRolesList(target.subRoles).filter((sr) => sr !== cleanRole)
+
+    const nextPerms = evaluateEffectiveRolePermissions(
+      cleanRole,
+      resolvedSubRoles,
+      roleDefinitions
+    )
+    const prevPerms = evaluateEffectiveRolePermissions(
+      target.role,
+      parseSubRolesList(target.subRoles),
+      roleDefinitions
+    )
+
+    if (
+      target.status === 'active' &&
+      target.userId &&
+      prevPerms.canManageTeam &&
+      !nextPerms.canManageTeam &&
+      !access.isSystemAdmin
+    ) {
+      const remainingManagers = allActive.filter(
+        (m) =>
+          m.id !== memberId &&
+          Boolean(m.userId) &&
+          evaluateEffectiveRolePermissions(
+            m.role,
+            parseSubRolesList(m.subRoles),
+            roleDefinitions
+          ).canManageTeam
+      )
+      if (remainingManagers.length === 0) {
+        return c.json(
+          {
+            success: false,
+            error: 'チーム最後の管理者の管理権限は外せません',
+          },
+          400
+        )
+      }
+    }
+
     const updateData: { role: string; status: string; subRoles?: string } = {
-      role: role.toLowerCase(),
+      role: cleanRole,
       status: 'active',
     }
     if (subRoles !== undefined) {
-      updateData.subRoles = JSON.stringify(subRoles)
+      updateData.subRoles = JSON.stringify(resolvedSubRoles)
     }
 
     // 💡 ロール変更と同時に、status を 'active' に強制昇格させる
@@ -323,6 +455,7 @@ export const handlePatchMemberRole = async (c: TeamContext) => {
       .set(updateData)
       .where(and(eq(teamMembers.id, memberId), eq(teamMembers.teamId, teamId)))
 
+    invalidateCallerTeamAccessBurstCache()
     return c.json({ success: true })
   } catch (e: unknown) {
     const message = e instanceof Error ? e.message : String(e)
@@ -344,12 +477,137 @@ export const handleRemoveMember = async (c: TeamContext) => {
       return c.json({ error: '権限がありません' }, 403)
     }
 
-    const target = await db.select().from(teamMembers).where(and(eq(teamMembers.id, memberId), eq(teamMembers.teamId, teamId))).get()
-    if (target?.userId && access.candidateUserIds.includes(target.userId)) {
+    const [target, teamRow, allActive] = await Promise.all([
+      db
+        .select()
+        .from(teamMembers)
+        .where(and(eq(teamMembers.id, memberId), eq(teamMembers.teamId, teamId)))
+        .get(),
+      db
+        .select({
+          rolePermissionsJson: teams.rolePermissionsJson,
+          memberSubLabels: teams.memberSubLabels,
+        })
+        .from(teams)
+        .where(eq(teams.id, teamId))
+        .get(),
+      db
+        .select()
+        .from(teamMembers)
+        .where(and(eq(teamMembers.teamId, teamId), eq(teamMembers.status, 'active')))
+        .all(),
+    ])
+    if (!target) {
+      return c.json({ error: '対象のメンバーが見つかりません' }, 404)
+    }
+    if (target.userId && access.candidateUserIds.includes(target.userId)) {
       return c.json({ error: '自分自身を除名することはできません' }, 400)
     }
 
+    const roleDefinitions = parseTeamRoleDefinitions(
+      teamRow?.rolePermissionsJson,
+      null
+    )
+    if (
+      target.status === 'active' &&
+      target.userId &&
+      evaluateEffectiveRolePermissions(
+        target.role,
+        parseSubRolesList(target.subRoles),
+        roleDefinitions
+      ).canManageTeam &&
+      !access.isSystemAdmin
+    ) {
+      const remainingManagers = allActive.filter(
+        (m) =>
+          m.id !== memberId &&
+          Boolean(m.userId) &&
+          evaluateEffectiveRolePermissions(
+            m.role,
+            parseSubRolesList(m.subRoles),
+            roleDefinitions
+          ).canManageTeam
+      )
+      if (remainingManagers.length === 0) {
+        return c.json({ error: 'チーム最後の管理者は除名できません' }, 400)
+      }
+    }
+
+    const remainingActiveUserIds = new Set<string>(
+      allActive
+        .filter((m) => m.id !== memberId && Boolean(m.userId))
+        .map((m) => m.userId as string)
+    )
+    await cleanupDeletedMemberPlayerLinks(db, {
+      teamId,
+      memberId,
+      deletedUserId: target.userId,
+      remainingActiveUserIds,
+    })
+
+    await Promise.all([
+      db.delete(attendances).where(eq(attendances.memberId, memberId)).catch(() => null),
+      db.delete(eventCarpoolRiders).where(eq(eventCarpoolRiders.memberId, memberId)).catch(() => null),
+      db.delete(teamGroupMembers).where(eq(teamGroupMembers.teamMemberId, memberId)).catch(() => null),
+      db
+        .update(eventEquipments)
+        .set({ responsibleMemberId: null })
+        .where(eq(eventEquipments.responsibleMemberId, memberId))
+        .catch(() => null),
+      db
+        .update(teamEquipments)
+        .set({ defaultMemberId: null })
+        .where(
+          and(
+            eq(teamEquipments.teamId, teamId),
+            eq(teamEquipments.defaultMemberId, memberId)
+          )
+        )
+        .catch(() => null),
+      db
+        .delete(teamUmpireProfiles)
+        .where(
+          and(
+            eq(teamUmpireProfiles.teamId, teamId),
+            eq(teamUmpireProfiles.memberId, memberId)
+          )
+        )
+        .catch(() => null),
+      db
+        .delete(teamNoticeReads)
+        .where(
+          and(
+            eq(teamNoticeReads.teamId, teamId),
+            eq(teamNoticeReads.memberId, memberId)
+          )
+        )
+        .catch(() => null),
+      db
+        .delete(teamFeeRecords)
+        .where(
+          and(
+            eq(teamFeeRecords.teamId, teamId),
+            eq(teamFeeRecords.targetType, 'member'),
+            eq(teamFeeRecords.targetId, memberId),
+            eq(teamFeeRecords.status, 'unpaid')
+          )
+        )
+        .catch(() => null),
+    ])
+
+    if (teamRow?.memberSubLabels) {
+      const subLabels = parseMemberSubLabelsRecord(teamRow.memberSubLabels)
+      if (Object.prototype.hasOwnProperty.call(subLabels, memberId)) {
+        delete subLabels[memberId]
+        await db
+          .update(teams)
+          .set({ memberSubLabels: JSON.stringify(subLabels) })
+          .where(eq(teams.id, teamId))
+      }
+    }
+
     await db.delete(teamMembers).where(and(eq(teamMembers.id, memberId), eq(teamMembers.teamId, teamId)))
+    invalidateCallerTeamAccessBurstCache()
     return c.json({ success: true })
   } catch (e: unknown) {
     const message = e instanceof Error ? e.message : String(e)
@@ -450,6 +708,7 @@ export const handleUpdateMemberInfo = async (c: TeamContext) => {
       })
       .where(and(eq(teamMembers.id, memberId), eq(teamMembers.teamId, teamId)))
 
+    invalidateCallerTeamAccessBurstCache()
     return c.json({ success: true })
   } catch (e: unknown) {
     const message = e instanceof Error ? e.message : String(e)
@@ -484,11 +743,60 @@ export const handleMergeMembers = async (c: TeamContext) => {
       return c.json({ error: 'メンバーを統合する権限がありません' }, 403)
     }
 
-    const target = await db.select().from(teamMembers).where(and(eq(teamMembers.id, targetMemberId), eq(teamMembers.teamId, teamId))).get()
-    const source = await db.select().from(teamMembers).where(and(eq(teamMembers.id, sourceMemberId), eq(teamMembers.teamId, teamId))).get()
+    const [target, source, teamRow] = await Promise.all([
+      db.select().from(teamMembers).where(and(eq(teamMembers.id, targetMemberId), eq(teamMembers.teamId, teamId))).get(),
+      db.select().from(teamMembers).where(and(eq(teamMembers.id, sourceMemberId), eq(teamMembers.teamId, teamId))).get(),
+      db.select({
+        rolePermissionsJson: teams.rolePermissionsJson,
+        memberSubLabels: teams.memberSubLabels,
+      }).from(teams).where(eq(teams.id, teamId)).get(),
+    ])
 
     if (!target) return c.json({ error: '統合先のメンバーが見つかりません' }, 404)
     if (!source) return c.json({ error: '統合元のメンバーが見つかりません' }, 404)
+
+    // 統合元がチーム最後の管理者で、統合先が管理権限を持たない場合のロックアウト防止
+    const roleDefinitions = parseTeamRoleDefinitions(
+      teamRow?.rolePermissionsJson,
+      null
+    )
+    const sourceIsManager =
+      source.status === 'active' &&
+      Boolean(source.userId) &&
+      evaluateEffectiveRolePermissions(
+        source.role,
+        parseSubRolesList(source.subRoles),
+        roleDefinitions
+      ).canManageTeam
+    const targetIsManager = evaluateEffectiveRolePermissions(
+      target.role,
+      parseSubRolesList(target.subRoles),
+      roleDefinitions
+    ).canManageTeam
+    if (sourceIsManager && !targetIsManager && !access.isSystemAdmin) {
+      const otherManagers = await db
+        .select()
+        .from(teamMembers)
+        .where(and(eq(teamMembers.teamId, teamId), eq(teamMembers.status, 'active')))
+        .all()
+      const hasAnotherManager = otherManagers.some(
+        (m) =>
+          m.id !== sourceMemberId &&
+          m.id !== targetMemberId &&
+          Boolean(m.userId) &&
+          evaluateEffectiveRolePermissions(
+            m.role,
+            parseSubRolesList(m.subRoles),
+            roleDefinitions
+          ).canManageTeam
+      )
+      if (!hasAnotherManager) {
+        return c.json(
+          { error: '統合元がチーム最後の管理者のため、先に統合先へ管理権限を付与してください' },
+          400
+        )
+      }
+    }
 
     // 💡 統合後のユーザーID: targetのuserIdを優先し、なければsourceのuserIdを採用
     const resolvedUserId = target.userId || source.userId
@@ -569,9 +877,176 @@ export const handleMergeMembers = async (c: TeamContext) => {
       }
     }
 
-    // 7. 📦 用具積載担当の統合 (eventEquipments)
+    // 7. 📦 用具積載・常設担当の統合 (eventEquipments / teamEquipments)
     await db.update(eventEquipments).set({ responsibleMemberId: targetMemberId })
       .where(eq(eventEquipments.responsibleMemberId, sourceMemberId))
+    await db
+      .update(teamEquipments)
+      .set({ defaultMemberId: targetMemberId })
+      .where(
+        and(
+          eq(teamEquipments.teamId, teamId),
+          eq(teamEquipments.defaultMemberId, sourceMemberId)
+        )
+      )
+      .catch(() => null)
+
+    // 7b. ⚖️ 審判スキル台帳の統合 (teamUmpireProfiles)
+    try {
+      const [sourceUmpire, targetUmpire] = await Promise.all([
+        db
+          .select()
+          .from(teamUmpireProfiles)
+          .where(
+            and(
+              eq(teamUmpireProfiles.teamId, teamId),
+              eq(teamUmpireProfiles.memberId, sourceMemberId)
+            )
+          )
+          .get(),
+        db
+          .select()
+          .from(teamUmpireProfiles)
+          .where(
+            and(
+              eq(teamUmpireProfiles.teamId, teamId),
+              eq(teamUmpireProfiles.memberId, targetMemberId)
+            )
+          )
+          .get(),
+      ])
+      if (sourceUmpire) {
+        if (targetUmpire) {
+          await db
+            .delete(teamUmpireProfiles)
+            .where(eq(teamUmpireProfiles.id, sourceUmpire.id))
+        } else {
+          await db
+            .update(teamUmpireProfiles)
+            .set({
+              memberId: targetMemberId,
+              memberName: target.name || sourceUmpire.memberName,
+            })
+            .where(eq(teamUmpireProfiles.id, sourceUmpire.id))
+        }
+      }
+    } catch {
+      // optional umpire table
+    }
+
+    // 7c. 📢 お知らせ既読スタンプの統合 (teamNoticeReads)
+    try {
+      const sourceReads = await db
+        .select()
+        .from(teamNoticeReads)
+        .where(
+          and(
+            eq(teamNoticeReads.teamId, teamId),
+            eq(teamNoticeReads.memberId, sourceMemberId)
+          )
+        )
+        .all()
+      for (const sr of sourceReads) {
+        const existingRead = await db
+          .select({ id: teamNoticeReads.id })
+          .from(teamNoticeReads)
+          .where(
+            and(
+              eq(teamNoticeReads.noticeId, sr.noticeId),
+              eq(teamNoticeReads.memberId, targetMemberId)
+            )
+          )
+          .get()
+        if (existingRead) {
+          await db.delete(teamNoticeReads).where(eq(teamNoticeReads.id, sr.id))
+        } else {
+          await db
+            .update(teamNoticeReads)
+            .set({
+              memberId: targetMemberId,
+              userId: resolvedUserId || sr.userId,
+            })
+            .where(eq(teamNoticeReads.id, sr.id))
+        }
+      }
+    } catch {
+      // optional notice reads table
+    }
+
+    // 7d. 💴 集金明細の統合・未納重複クリーンアップ (teamFeeRecords: targetType = 'member')
+    try {
+      const sourceFees = await db
+        .select()
+        .from(teamFeeRecords)
+        .where(
+          and(
+            eq(teamFeeRecords.teamId, teamId),
+            eq(teamFeeRecords.targetType, 'member'),
+            eq(teamFeeRecords.targetId, sourceMemberId)
+          )
+        )
+        .all()
+      for (const sf of sourceFees) {
+        const targetFee = await db
+          .select()
+          .from(teamFeeRecords)
+          .where(
+            and(
+              eq(teamFeeRecords.feeEventId, sf.feeEventId),
+              eq(teamFeeRecords.targetType, 'member'),
+              eq(teamFeeRecords.targetId, targetMemberId)
+            )
+          )
+          .get()
+        if (targetFee) {
+          if (targetFee.status === 'unpaid' && sf.status !== 'unpaid') {
+            await db
+              .update(teamFeeRecords)
+              .set({
+                status: sf.status,
+                paymentMethod: sf.paymentMethod,
+                payerNote: sf.payerNote || targetFee.payerNote,
+                reportedAt: sf.reportedAt,
+                reportedByUserId: sf.reportedByUserId,
+                reportedByName: sf.reportedByName,
+                confirmedAt: sf.confirmedAt,
+                confirmedByUserId: sf.confirmedByUserId,
+                confirmedByName: sf.confirmedByName,
+                adminNote: sf.adminNote || targetFee.adminNote,
+                updatedAt: new Date(),
+              })
+              .where(eq(teamFeeRecords.id, targetFee.id))
+          }
+          await db.delete(teamFeeRecords).where(eq(teamFeeRecords.id, sf.id))
+        } else {
+          await db
+            .update(teamFeeRecords)
+            .set({
+              targetId: targetMemberId,
+              targetName: target.name || sf.targetName,
+              updatedAt: new Date(),
+            })
+            .where(eq(teamFeeRecords.id, sf.id))
+        }
+      }
+    } catch {
+      // optional fee ledger table
+    }
+
+    // 7e. 🏷️ サブラベル（班・肩書き）の引き継ぎ・掃除 (teams.memberSubLabels)
+    if (teamRow?.memberSubLabels) {
+      const subLabels = parseMemberSubLabelsRecord(teamRow.memberSubLabels)
+      if (Object.prototype.hasOwnProperty.call(subLabels, sourceMemberId)) {
+        if (!subLabels[targetMemberId] && subLabels[sourceMemberId]) {
+          subLabels[targetMemberId] = subLabels[sourceMemberId]
+        }
+        delete subLabels[sourceMemberId]
+        await db
+          .update(teams)
+          .set({ memberSubLabels: JSON.stringify(subLabels) })
+          .where(eq(teams.id, teamId))
+      }
+    }
 
     // 8. 👤 ターゲットメンバーの更新 (userId, contact, status)
     const newAvatar = target.avatarUrl || source.avatarUrl || null
@@ -591,6 +1066,7 @@ export const handleMergeMembers = async (c: TeamContext) => {
     // 9. 🗑️ 統合元メンバー（重複したソーシャル参加レコード）の削除
     await db.delete(teamMembers).where(eq(teamMembers.id, sourceMemberId))
 
+    invalidateCallerTeamAccessBurstCache()
     return c.json({
       success: true,
       message: `「${target.name || 'メンバー'}」に「${source.name || 'アカウント'}」を正常に統合しました！`,
@@ -675,10 +1151,12 @@ export const handleActionJoinRequest = async (c: TeamContext) => {
       await db.update(teamMembers)
         .set({ status: 'active', role: 'parent' })
         .where(and(eq(teamMembers.id, memberId), eq(teamMembers.teamId, teamId)))
+      invalidateCallerTeamAccessBurstCache()
       return c.json({ success: true, message: '参加を承認しました' })
     } else {
       await db.delete(teamMembers)
         .where(and(eq(teamMembers.id, memberId), eq(teamMembers.teamId, teamId)))
+      invalidateCallerTeamAccessBurstCache()
       return c.json({ success: true, message: '申請を却下しました' })
     }
   } catch (e: unknown) {

@@ -294,4 +294,83 @@ describe("7軸チーム権限モデル & カスタム役職定義 (src/lib/roles
       true
     );
   });
+
+  it("canCallerMutateTenantEntity は別クラブで管理者権限を持っていても、対象レコードの所属クラブ/チームで権限がなければ編集・削除を拒否する", async () => {
+    const { canCallerMutateTenantEntity } = await import("@/lib/tenant-scope");
+    const typeSafeAccess = {
+      sessionUser: {
+        id: "u-1",
+        name: "テスト保護者",
+        email: "u1@example.com",
+        role: "user",
+      },
+      primaryUserId: "u-1",
+      primaryUserName: "テスト保護者",
+      headerUserId: "",
+      headerUserName: "",
+      candidateUserIds: ["u-1"],
+      isAuthenticated: true,
+      isSystemAdmin: false,
+      activeTeamIds: new Set(["team-main", "team-personal"]),
+      pendingTeamIds: new Set<string>(),
+      activeOrgIds: new Set(["org-main", "org-personal"]),
+      managedTeamIds: new Set(["team-personal"]),
+      opsManageableTeamIds: new Set(["team-personal"]),
+      scoreEditableTeamIds: new Set(["team-personal"]),
+      playerManageableTeamIds: new Set(["team-personal"]),
+      scheduleEditableTeamIds: new Set(["team-personal"]),
+      carpoolEditableTeamIds: new Set(["team-personal"]),
+      mutableTeamIds: new Set(["team-personal"]),
+      teamRoles: new Map([
+        ["team-main", { memberId: "m-1", role: "viewer", subRoles: [] }],
+        ["team-personal", { memberId: "m-2", role: "manager", subRoles: [] }],
+      ]),
+      teamsByOrgId: new Map<string, readonly string[]>([
+        ["org-main", ["team-main"]],
+        ["org-personal", ["team-personal"]],
+      ]),
+      canAccessTeam: (tid: string | null | undefined) =>
+        Boolean(tid && (tid === "team-main" || tid === "team-personal")),
+      canManageTeamId: (tid: string | null | undefined) =>
+        tid === "team-personal",
+      canManageOpsForTeam: (tid: string | null | undefined) =>
+        tid === "team-personal",
+      canEditScoreForTeam: (tid: string | null | undefined) =>
+        tid === "team-personal",
+      canManagePlayersForTeam: (tid: string | null | undefined) =>
+        tid === "team-personal",
+      canEditScheduleForTeam: (tid: string | null | undefined) =>
+        tid === "team-personal",
+      canEditCarpoolForTeam: (tid: string | null | undefined) =>
+        tid === "team-personal",
+      canMutateTeamData: (tid: string | null | undefined) =>
+        tid === "team-personal",
+      canAccessOrganization: (oid: string | null | undefined) =>
+        Boolean(oid && (oid === "org-main" || oid === "org-personal")),
+    };
+
+    // Main club entity (viewer in org-main -> must be blocked even though managedTeamIds is non-empty!)
+    expect(
+      canCallerMutateTenantEntity(
+        { organizationId: "org-main", teamId: null },
+        typeSafeAccess
+      )
+    ).toBe(false);
+    expect(
+      canCallerMutateTenantEntity(
+        { organizationId: "org-main", teamId: "team-main" },
+        typeSafeAccess,
+        { requireManage: true }
+      )
+    ).toBe(false);
+
+    // Personal club entity -> allowed
+    expect(
+      canCallerMutateTenantEntity(
+        { organizationId: "org-personal", teamId: null },
+        typeSafeAccess,
+        { requireManage: true }
+      )
+    ).toBe(true);
+  });
 });

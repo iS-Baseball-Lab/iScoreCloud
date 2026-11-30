@@ -2,15 +2,21 @@
 import { describe, expect, it } from "vitest";
 import {
   classifyDroppedThirdStrikeReach,
+  evaluateMatchPitcherDecisions,
   formatOfficialBaseballRate,
+  formatOfficialEra,
+  formatOfficialWhip,
   normalizeLegacyDroppedThirdStrikeAtBat,
   normalizeRegulationInnings,
 } from "@/lib/liff/baseball-official-rules";
+import { createInitialLiveReportDocument } from "@/lib/liff/live-report-v2";
 import {
   normalizeLegacyForceOutAtBat,
   normalizeLegacyInfieldFlyAtBat,
+  parseFieldingMeta,
   repairPlayLogForceOutDescription,
 } from "@/lib/liff/scorebook-fielding";
+import { convertLiveReportToScorebookDraft } from "@/lib/liff/scorebook-live-converter";
 
 describe("Official Baseball Rules Chapter 9 & scorebook normalization", () => {
   it("classifies dropped third strike reach (WP vs PB vs throwing/receiving error) per Rule 9.12/9.16", () => {
@@ -50,11 +56,17 @@ describe("Official Baseball Rules Chapter 9 & scorebook normalization", () => {
     expect(repaired.battedDirection).toBe("K WP");
   });
 
-  it("formats batting/on-base rates per Rule 9.21 (.333 vs 1.000)", () => {
+  it("formats batting/on-base rates per Rule 9.21 (.333 vs 1.000) and 0-out ERA/WHIP", () => {
     expect(formatOfficialBaseballRate(1, 3)).toBe(".333");
     expect(formatOfficialBaseballRate(3, 3)).toBe("1.000");
     expect(formatOfficialBaseballRate(0, 4)).toBe(".000");
     expect(formatOfficialBaseballRate(0, 0)).toBe(".---");
+
+    expect(formatOfficialEra(0, 0, 7)).toBe("0.00");
+    expect(formatOfficialEra(2, 0, 7)).toBe("-.--");
+    expect(formatOfficialEra(1, 21, 7)).toBe("1.00");
+    expect(formatOfficialWhip(3, 1, 12)).toBe("1.00");
+    expect(formatOfficialWhip(1, 1, 0)).toBe("-.--");
   });
 
   it("normalizes regulation innings to official 5/6/7/9 game formats", () => {
@@ -121,4 +133,171 @@ describe("Official Baseball Rules Chapter 9 & scorebook normalization", () => {
     );
     expect(repairedLog).toBe("3番 佐藤: インフィールドフライ (IF) [B:1, S:1, O:1]");
   });
+
+  it("denies Hold (Rule 9.19) to a mid-inning reliever who allows an inherited tying run before a 3rd pitcher enters", () => {
+    // 7-inning game, myTeam bats first and leads 2-1 entering bottom of 5th.
+    // P1 leaves a runner on 2B with 1 out in 5th; P2 enters with 2-1 lead, allows P1's inherited tying run (2-2), records 1 out, then P3 finishes 5th.
+    // My team retakes lead 3-2 in top of 6th, P3 closes 6th & 7th for the Win. P2 must NOT get a Hold!
+    const decisions = evaluateMatchPitcherDecisions({
+      isMyTeamBatFirst: true,
+      scheduledInnings: 7,
+      myFinalScore: 3,
+      opponentFinalScore: 2,
+      myInningScores: [2, 0, 0, 0, 0, 1, 0],
+      opponentInningScores: [1, 0, 0, 0, 1, 0, 0],
+      pitchers: [
+        {
+          pitcherKey: "p1",
+          pitcherName: "先発A",
+          order: 1,
+          outsRecorded: 13,
+          runsAllowed: 2,
+          earnedRunsAllowed: 2,
+        },
+        {
+          pitcherKey: "p2",
+          pitcherName: "中継B",
+          order: 2,
+          outsRecorded: 1,
+          runsAllowed: 0,
+          earnedRunsAllowed: 0,
+        },
+        {
+          pitcherKey: "p3",
+          pitcherName: "抑えC",
+          order: 3,
+          outsRecorded: 7,
+          runsAllowed: 0,
+          earnedRunsAllowed: 0,
+        },
+      ],
+      defenseInnings: [
+        {
+          inning: 5,
+          pitcherEntrySnapshots: [
+            {
+              pitcherKey: "p1",
+              outsAtEntry: 0,
+              inheritedRunnersOnBase: 0,
+              runsScoredInHalfBeforeEntry: 0,
+            },
+            {
+              pitcherKey: "p2",
+              outsAtEntry: 1,
+              inheritedRunnersOnBase: 1,
+              runsScoredInHalfBeforeEntry: 0,
+            },
+            {
+              pitcherKey: "p3",
+              outsAtEntry: 2,
+              inheritedRunnersOnBase: 0,
+              runsScoredInHalfBeforeEntry: 1,
+            },
+          ],
+          scoredRunsInOrder: [
+            {
+              responsiblePitcherKey: "p1",
+              moundPitcherKey: "p2",
+              isEarned: true,
+              cellAtBatId: "ab-5-2",
+            },
+          ],
+        },
+      ],
+    });
+
+    expect(decisions.holdPitcherKeys).not.toContain("p2");
+    expect(decisions.winningPitcherKey).toBe("p3");
+  });
+
+  it("converts Live Report fair flyouts, foul flies, and liners to canonical scorebook directions without false foul-fly labeling", () => {
+    const doc = createInitialLiveReportDocument({
+      myTeamName: "横浜ドリームズ",
+      opponentName: "湘南スターズ",
+      battingOrder: "first",
+    });
+    doc.lineup = Array.from({ length: 10 }, (_, idx) => ({
+      order: idx + 1,
+      playerId: `p${idx + 1}`,
+      playerName: `選手${idx + 1}`,
+      position: idx === 8 ? "DH" : idx === 9 ? "1" : String(idx + 2),
+      substitutions: [],
+    }));
+    doc.halfInnings = [
+      {
+        inning: 1,
+        isBottom: false,
+        manualRunsOverride: null,
+        entries: [
+          {
+            id: "e1",
+            entryType: "batter",
+            battingOrder: 1,
+            batterName: "選手1",
+            playText: "センターフライ",
+            reactionText: "",
+            outsAfter: 1,
+            runnersAfter: [],
+            runsScored: 0,
+            chainedPlays: [],
+            eventText: "",
+          },
+          {
+            id: "e2",
+            entryType: "batter",
+            battingOrder: 2,
+            batterName: "選手2",
+            playText: "キャッチャーファウルフライ",
+            reactionText: "",
+            outsAfter: 2,
+            runnersAfter: [],
+            runsScored: 0,
+            chainedPlays: [],
+            eventText: "",
+          },
+          {
+            id: "e3",
+            entryType: "batter",
+            battingOrder: 3,
+            batterName: "選手3",
+            playText: "ショートライナー",
+            reactionText: "",
+            outsAfter: 3,
+            runnersAfter: [],
+            runsScored: 0,
+            chainedPlays: [],
+            eventText: "",
+          },
+        ],
+      },
+    ];
+
+    const draft = convertLiveReportToScorebookDraft({ doc });
+    const [abFly, abFoulFly, abLiner] = draft.topAtBats;
+
+    expect(abFly?.battedDirection).toBe("8");
+    expect(
+      parseFieldingMeta("flyout", abFly?.battedDirection, abFly?.resultLabel)
+        .flyStyle
+    ).toBe("fly");
+
+    expect(abFoulFly?.battedDirection).toBe("2F");
+    expect(
+      parseFieldingMeta(
+        "flyout",
+        abFoulFly?.battedDirection,
+        abFoulFly?.resultLabel
+      ).flyStyle
+    ).toBe("foul_fly");
+
+    expect(abLiner?.battedDirection).toBe("6L");
+    expect(
+      parseFieldingMeta(
+        abLiner!.resultCode,
+        abLiner?.battedDirection,
+        abLiner?.resultLabel
+      ).flyStyle
+    ).toBe("liner");
+  });
 });
+

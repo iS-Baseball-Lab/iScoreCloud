@@ -1138,20 +1138,45 @@ export function saveCachedTeamSymbolRules(
   }
 }
 
-export function loadPreferredNotationMode(): ScorebookNotationMode {
+function buildLocalNotationModeKey(teamId?: string | null): string {
+  const clean = (teamId || "").trim();
+  if (clean) {
+    return `${LOCAL_NOTATION_MODE_KEY}:${clean}`;
+  }
+  if (typeof window !== "undefined") {
+    try {
+      const storedTeam = (
+        localStorage.getItem("iscore_selectedTeamId") || ""
+      ).trim();
+      if (storedTeam) {
+        return `${LOCAL_NOTATION_MODE_KEY}:${storedTeam}`;
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }
+  return LOCAL_NOTATION_MODE_KEY;
+}
+
+export function loadPreferredNotationMode(
+  teamId?: string | null
+): ScorebookNotationMode {
   if (typeof window === "undefined") return "standard";
   try {
-    const raw = localStorage.getItem(LOCAL_NOTATION_MODE_KEY);
+    const raw = localStorage.getItem(buildLocalNotationModeKey(teamId));
     return raw === "team" ? "team" : "standard";
   } catch {
     return "standard";
   }
 }
 
-export function savePreferredNotationMode(mode: ScorebookNotationMode): void {
+export function savePreferredNotationMode(
+  mode: ScorebookNotationMode,
+  teamId?: string | null
+): void {
   if (typeof window === "undefined") return;
   try {
-    localStorage.setItem(LOCAL_NOTATION_MODE_KEY, mode);
+    localStorage.setItem(buildLocalNotationModeKey(teamId), mode);
   } catch {
     // ignore storage errors
   }
@@ -1262,7 +1287,7 @@ export function summarizeSymbolRulesBadges(
   if (rules.pinchHitterMark === "red_wave_name") {
     badges.push("赤波線＋縦書き氏名");
   } else if (rules.pinchHitterMark === "waseda_diamond_pr") {
-    badges.push("早稲田塁線代走");
+    badges.push("塁線赤波線＋縦書き代走");
   } else if (rules.pinchHitterMark === "cell_badge") {
     badges.push("赤波線＋PH/PR記号");
   }

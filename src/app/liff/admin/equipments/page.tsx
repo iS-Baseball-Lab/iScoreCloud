@@ -1,7 +1,7 @@
 // filepath: src/app/liff/admin/equipments/page.tsx
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { toast } from "sonner";
 import {
@@ -24,7 +24,10 @@ import type {
   AdminEquipmentsResponse,
 } from "@/api/liff/admin-management";
 import { AdminMgmtShell } from "@/components/liff/AdminMgmtShell";
-import { useLiff } from "@/components/liff/LiffProvider";
+import {
+  canManageCurrentTeam,
+  useLiff,
+} from "@/components/liff/LiffProvider";
 import {
   LiffSelect,
   type LiffSelectOption,
@@ -120,9 +123,18 @@ const EQUIPMENT_PRESETS: ReadonlyArray<EquipmentPreset> = [
   },
 ];
 
+function readStoredTeamIdFallback(): string {
+  if (typeof window === "undefined") return "demo-team";
+  try {
+    return localStorage.getItem("iscore_selectedTeamId") || "demo-team";
+  } catch {
+    return "demo-team";
+  }
+}
+
 export default function LiffAdminEquipmentsPage() {
-  const { currentTeam, profile } = useLiff();
-  const teamId = currentTeam?.id || "demo-team";
+  const { currentTeam, profile, isDemo } = useLiff();
+  const teamId = currentTeam?.id || readStoredTeamIdFallback();
   const endpointUrl = `/api/liff/admin/mgmt/equipments?teamId=${encodeURIComponent(
     teamId
   )}`;
@@ -137,6 +149,11 @@ export default function LiffAdminEquipmentsPage() {
   );
   const [isLoading, setIsLoading] = useState<boolean>(!initialCached);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  const dataRef = useRef<AdminEquipmentsResponse | null>(data);
+  dataRef.current = data;
+  const loadedEndpointRef = useRef<string>(initialCached ? endpointUrl : "");
 
   // 備品追加・編集モーダル
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -171,16 +188,27 @@ export default function LiffAdminEquipmentsPage() {
 
   const loadEquipments = useCallback(
     async (bypassCache = false) => {
+      const isSameEndpoint =
+        loadedEndpointRef.current === endpointUrl && Boolean(dataRef.current);
+      const syncHit = !bypassCache
+        ? peekLiffApiCache<AdminEquipmentsResponse>(endpointUrl)
+        : null;
+
       if (bypassCache) {
         setIsRefreshing(true);
+      } else if (syncHit) {
+        setData(syncHit);
+        dataRef.current = syncHit;
+        loadedEndpointRef.current = endpointUrl;
+        setLoadError(null);
+        setIsLoading(false);
       } else {
-        const syncHit = peekLiffApiCache<AdminEquipmentsResponse>(endpointUrl);
-        if (syncHit) {
-          setData(syncHit);
-          setIsLoading(false);
-        } else {
-          setIsLoading(true);
+        if (!isSameEndpoint) {
+          setData(null);
+          dataRef.current = null;
         }
+        setLoadError(null);
+        setIsLoading(true);
       }
 
       try {
@@ -193,11 +221,24 @@ export default function LiffAdminEquipmentsPage() {
         const json = (await res.json()) as AdminEquipmentsResponse;
         if (res.ok && json.success) {
           setData(json);
-        } else if (json.error) {
-          toast.error(json.error);
+          dataRef.current = json;
+          loadedEndpointRef.current = endpointUrl;
+          setLoadError(null);
+        } else {
+          const msg = json.error || "道具データの取得に失敗しました";
+          if (!dataRef.current && !syncHit) {
+            setLoadError(msg);
+          } else {
+            toast.error(msg);
+          }
         }
       } catch {
-        toast.error("道具データの取得に失敗しました");
+        const msg = "道具データの取得に失敗しました";
+        if (!dataRef.current && !syncHit) {
+          setLoadError(msg);
+        } else {
+          toast.error(msg);
+        }
       } finally {
         setIsLoading(false);
         setIsRefreshing(false);
@@ -640,7 +681,9 @@ export default function LiffAdminEquipmentsPage() {
     [existingSetNameSet]
   );
 
-  const canManage = data ? data.canManage : true;
+  const canManage = data
+    ? Boolean(data.canManage)
+    : canManageCurrentTeam(currentTeam, isDemo);
 
   return (
     <AdminMgmtShell
@@ -655,6 +698,9 @@ export default function LiffAdminEquipmentsPage() {
       hasData={Boolean(data)}
       canManage={canManage}
       isDemo={data?.isDemo}
+      loadError={loadError}
+      onRetry={() => void loadEquipments(true)}
+      isRetrying={isRefreshing}
       onRefresh={() => void loadEquipments(true)}
       isRefreshing={isRefreshing}
       headerRight={

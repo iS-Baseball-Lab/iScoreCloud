@@ -580,6 +580,8 @@ const REQUIRED_TABLES: Array<{ name: string; ddl: string }> = [
 const REQUIRED_INDEXES: Array<{ name: string; ddl: string }> = [
   { name: "idx_gallery_albums_team_date", ddl: "CREATE INDEX IF NOT EXISTS idx_gallery_albums_team_date ON gallery_albums (team_id, album_date)" },
   { name: "idx_gallery_albums_team_match", ddl: "CREATE INDEX IF NOT EXISTS idx_gallery_albums_team_match ON gallery_albums (team_id, match_id)" },
+  { name: "idx_gallery_photos_album_sort", ddl: "CREATE INDEX IF NOT EXISTS idx_gallery_photos_album_sort ON gallery_photos (album_id, sort_order, created_at)" },
+  { name: "idx_gallery_photos_team_exp", ddl: "CREATE INDEX IF NOT EXISTS idx_gallery_photos_team_exp ON gallery_photos (team_id, original_expires_at)" },
   { name: "idx_team_rules_org_id", ddl: "CREATE INDEX IF NOT EXISTS idx_team_rules_org_id ON team_rules (organization_id)" },
   { name: "idx_team_rules_team_id", ddl: "CREATE INDEX IF NOT EXISTS idx_team_rules_team_id ON team_rules (team_id)" },
   { name: "idx_team_links_org_id", ddl: "CREATE INDEX IF NOT EXISTS idx_team_links_org_id ON team_links (organization_id)" },
@@ -619,6 +621,7 @@ const REQUIRED_INDEXES: Array<{ name: string; ddl: string }> = [
   { name: "idx_team_fee_events_team_status_due", ddl: "CREATE INDEX IF NOT EXISTS idx_team_fee_events_team_status_due ON team_fee_events (team_id, status, due_date)" },
   { name: "idx_team_fee_records_uniq", ddl: "CREATE UNIQUE INDEX IF NOT EXISTS idx_team_fee_records_uniq ON team_fee_records (fee_event_id, target_type, target_id)" },
   { name: "idx_team_fee_records_team_event", ddl: "CREATE INDEX IF NOT EXISTS idx_team_fee_records_team_event ON team_fee_records (team_id, fee_event_id)" },
+  { name: "idx_team_fee_records_team_target", ddl: "CREATE INDEX IF NOT EXISTS idx_team_fee_records_team_target ON team_fee_records (team_id, target_type, target_id)" },
   { name: "idx_session_user_id", ddl: "CREATE INDEX IF NOT EXISTS idx_session_user_id ON session (user_id)" },
   { name: "idx_account_user_id", ddl: "CREATE INDEX IF NOT EXISTS idx_account_user_id ON account (user_id)" },
   { name: "idx_account_account_id", ddl: "CREATE INDEX IF NOT EXISTS idx_account_account_id ON account (account_id)" },

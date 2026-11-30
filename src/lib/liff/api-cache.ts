@@ -1325,23 +1325,70 @@ export function installLiffFastFetchCache(): void {
 
     const cacheKey = normalizeCacheKey(rawUrl);
 
-    // 2. キャッシュ対象外の `/api/*`（認証API・画像バイナリ・ポーリング専用API等）はヘッダー付与済みでそのまま委譲
+    // 2. キャッシュ対象外の `/api/*`（認証API・画像バイナリ・ポーリング専用API・ギャラリー写真アップロード等）
     if (!cacheKey) {
       await ensureClientAuthReadyIfNeeded(rawUrl);
       const { nextInput, nextInit } = withSameOriginApiAuthHeaders(rawUrl, input, init);
-      const res = await baseFetch(nextInput, nextInit);
-      captureLiffSessionProofFromResponse(res);
-      if (
-        res.status === 401 &&
-        !(input instanceof Request) &&
-        Boolean(resolveActiveLiffAccessTokenFromSdk())
-      ) {
-        const retriedAuth = withSameOriginApiAuthHeaders(rawUrl, input, init);
-        const retriedRes = await baseFetch(retriedAuth.nextInput, retriedAuth.nextInit);
-        captureLiffSessionProofFromResponse(retriedRes);
-        return retriedRes;
+      const isAuthOrStaticMedia =
+        rawUrl.includes("/api/auth/") ||
+        (method === "GET" &&
+          (rawUrl.includes("/api/images/") ||
+            rawUrl.includes("/api/liff/gallery/media/") ||
+            rawUrl.includes("/api/documents/files/")));
+      if (isAuthOrStaticMedia) {
+        const res = await baseFetch(nextInput, nextInit);
+        captureLiffSessionProofFromResponse(res);
+        return res;
       }
-      return res;
+
+      const callerUncachedSignal =
+        init?.signal || (input instanceof Request ? input.signal : null);
+      const uncachedTimeoutMs =
+        method === "GET"
+          ? 15_000
+          : resolveMutationTimeoutMs(rawUrl, init);
+      const { controller: uncachedController, cleanup: cleanupUncached } =
+        createTimedSignal(uncachedTimeoutMs, callerUncachedSignal);
+
+      try {
+        let res = await baseFetch(nextInput, {
+          ...nextInit,
+          signal: uncachedController.signal,
+        });
+        captureLiffSessionProofFromResponse(res);
+        if (
+          res.status === 401 &&
+          !(input instanceof Request) &&
+          !(typeof ReadableStream !== "undefined" && init?.body instanceof ReadableStream) &&
+          Boolean(resolveActiveLiffAccessTokenFromSdk())
+        ) {
+          const retriedAuth = withSameOriginApiAuthHeaders(rawUrl, input, init);
+          res = await baseFetch(retriedAuth.nextInput, {
+            ...retriedAuth.nextInit,
+            signal: uncachedController.signal,
+          });
+          captureLiffSessionProofFromResponse(res);
+        }
+        return res;
+      } finally {
+        cleanupUncached();
+        if (method !== "GET" && !isReadOnlyAiMutationUrl(rawUrl)) {
+          if (rawUrl.includes("/api/liff/news-generator/draft")) {
+            invalidateLiffApiCache("/api/liff/hub");
+            invalidateLiffApiCache("/api/liff/matches");
+            invalidateLiffApiCache("/api/matches/");
+          } else if (rawUrl.includes("/api/liff/gallery/")) {
+            invalidateLiffApiCache("/api/liff/gallery");
+            invalidateLiffApiCache("/api/liff/hub");
+          } else if (
+            !rawUrl.includes("/api/liff/carpool-convoy") &&
+            !rawUrl.includes("/api/liff/baseball-board") &&
+            !rawUrl.includes("/api/liff/news-generator/editor-lock")
+          ) {
+            invalidateLiffApiCache();
+          }
+        }
+      }
     }
 
     // 3. 更新系リクエスト（POST / PUT / PATCH / DELETE）：ハング防止タイムアウト保護＋完了時1回のみキャッシュ無効化
@@ -1866,6 +1913,20 @@ export function prefetchLiffCoreEndpoints(params: {
           const qs = new URLSearchParams({ teamId: tid });
           if (rawName) qs.set("userName", rawName);
           urlSet.add(`/api/liff/fees?${qs.toString()}`);
+        } else if (slotId === "events" || slotId === "special_events") {
+          const qs = new URLSearchParams({ teamId: tid });
+          if (rawName) qs.set("userName", rawName);
+          urlSet.add(`/api/liff/special-events?${qs.toString()}`);
+        } else if (slotId === "umpire") {
+          const qs = new URLSearchParams({ teamId: tid });
+          if (rawName) qs.set("userName", rawName);
+          urlSet.add(`/api/liff/umpire?${qs.toString()}`);
+        } else if (slotId === "team" || slotId === "team_info") {
+          urlSet.add(`/api/liff/team-info?teamId=${encodeURIComponent(tid)}`);
+        } else if (slotId === "player_growth" || slotId === "growth") {
+          urlSet.add(`/api/liff/players/growth?teamId=${encodeURIComponent(tid)}`);
+        } else if (slotId === "faq" || slotId === "faqs") {
+          urlSet.add(`/api/liff/faqs?teamId=${encodeURIComponent(tid)}`);
         } else if (slotId === "baseball_board") {
           const pQs = new URLSearchParams({ teamId: tid });
           if (uid) pQs.set("userId", uid);

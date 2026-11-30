@@ -165,33 +165,33 @@ const DIRECTION_FLICK_OPTIONS: Record<
   ReadonlyArray<FlickSubOption<string>>
 > = {
   投: [
-    { id: "p_std", label: "投（標準）", value: "投" },
+    { id: "p_std", label: "投（通常）", value: "投" },
     { id: "p_hard", label: "投強襲", sublabel: "ピッチャー強襲", value: "投強襲" },
     { id: "p_front", label: "投前", sublabel: "ピッチャー前", value: "投前" },
     { id: "p_1b", label: "一塁側", sublabel: "投手一塁側", value: "投一側" },
     { id: "p_3b", label: "三塁側", sublabel: "投手三塁側", value: "投三側" },
   ],
   捕: [
-    { id: "c_std", label: "捕（標準）", value: "捕" },
+    { id: "c_std", label: "捕（通常）", value: "捕" },
     { id: "c_front", label: "捕前", sublabel: "ホーム前", value: "捕前" },
     { id: "c_foul", label: "捕邪", sublabel: "キャッチャーファウル", value: "捕邪" },
   ],
   一: [
-    { id: "1b_std", label: "一（標準）", value: "一" },
+    { id: "1b_std", label: "一（通常）", value: "一" },
     { id: "1b_line", label: "一線（ライン際）", sublabel: "一塁線", value: "一線" },
     { id: "1b_12", label: "一二間", sublabel: "一二塁間", value: "一二間" },
     { id: "1b_hard", label: "一強襲", sublabel: "ファースト強襲", value: "一強襲" },
     { id: "1b_foul", label: "一邪", sublabel: "一塁ファウル側", value: "一邪" },
   ],
   二: [
-    { id: "2b_std", label: "二（標準）", value: "二" },
+    { id: "2b_std", label: "二（通常）", value: "二" },
     { id: "2b_12", label: "一二間", sublabel: "一二塁間", value: "一二間" },
     { id: "2b_26", label: "二遊間", sublabel: "センター抜け方向", value: "二遊間" },
     { id: "2b_back", label: "二後方", sublabel: "セカンド後方", value: "二後方" },
     { id: "2b_hard", label: "二強襲", sublabel: "セカンド強襲", value: "二強襲" },
   ],
   三: [
-    { id: "3b_std", label: "三（標準）", value: "三" },
+    { id: "3b_std", label: "三（通常）", value: "三" },
     { id: "3b_line", label: "三線（ライン際）", sublabel: "三塁線", value: "三線" },
     { id: "3b_56", label: "三遊間", sublabel: "三遊間方向", value: "三遊間" },
     { id: "3b_front", label: "三前", sublabel: "サード前", value: "三前" },
@@ -199,7 +199,7 @@ const DIRECTION_FLICK_OPTIONS: Record<
     { id: "3b_foul", label: "三邪", sublabel: "三塁ファウル側", value: "三邪" },
   ],
   遊: [
-    { id: "ss_std", label: "遊（標準）", value: "遊" },
+    { id: "ss_std", label: "遊（通常）", value: "遊" },
     { id: "ss_56", label: "三遊間", sublabel: "三遊間方向", value: "三遊間" },
     { id: "ss_26", label: "二遊間", sublabel: "二遊間方向", value: "二遊間" },
     { id: "ss_back", label: "遊後方", sublabel: "ショート後方", value: "遊後方" },
@@ -211,10 +211,10 @@ const DIRECTION_FLICK_OPTIONS: Record<
     { id: "lf_over", label: "左越（オーバー）", sublabel: "レフト越え", value: "左越" },
     { id: "lf_shallow", label: "左浅（浅め）", sublabel: "ポテン・浅飛球", value: "左浅" },
     { id: "lf_deep", label: "左深（後方）", sublabel: "深い当たり", value: "左深" },
-    { id: "lf_std", label: "左（標準）", value: "左" },
+    { id: "lf_std", label: "左（通常）", value: "左" },
   ],
   左中: [
-    { id: "lcf_std", label: "左中間（標準）", value: "左中" },
+    { id: "lcf_std", label: "左中間（通常）", value: "左中" },
     { id: "lcf_break", label: "左中間破る", sublabel: "長打コース", value: "左中間破る" },
     { id: "lcf_shallow", label: "左中間浅め", value: "左中浅" },
     { id: "lcf_deep", label: "左中間深め", value: "左中深" },
@@ -224,10 +224,10 @@ const DIRECTION_FLICK_OPTIONS: Record<
     { id: "cf_over", label: "中越（オーバー）", sublabel: "センター越え", value: "中越" },
     { id: "cf_shallow", label: "中浅（浅め）", sublabel: "ポテン・浅飛球", value: "中浅" },
     { id: "cf_deep", label: "中深（後方）", sublabel: "バックスクリーン方向", value: "中深" },
-    { id: "cf_std", label: "中（標準）", value: "中" },
+    { id: "cf_std", label: "中（通常）", value: "中" },
   ],
   右中: [
-    { id: "rcf_std", label: "右中間（標準）", value: "右中" },
+    { id: "rcf_std", label: "右中間（通常）", value: "右中" },
     { id: "rcf_break", label: "右中間破る", sublabel: "長打コース", value: "右中間破る" },
     { id: "rcf_shallow", label: "右中間浅め", value: "右中浅" },
     { id: "rcf_deep", label: "右中間深め", value: "右中深" },
@@ -238,7 +238,7 @@ const DIRECTION_FLICK_OPTIONS: Record<
     { id: "rf_over", label: "右越（オーバー）", sublabel: "ライト越え", value: "右越" },
     { id: "rf_shallow", label: "右浅（浅め）", sublabel: "ポテン・浅飛球", value: "右浅" },
     { id: "rf_deep", label: "右深（後方）", sublabel: "深い当たり", value: "右深" },
-    { id: "rf_std", label: "右（標準）", value: "右" },
+    { id: "rf_std", label: "右（通常）", value: "右" },
   ],
 };
 
@@ -410,7 +410,7 @@ const BATTED_FLICK_OPTIONS: Partial<
   infield_hit: [
     {
       id: "ih_std",
-      label: "内野安打（標準）",
+      label: "内野安打（通常）",
       value: { code: "infield_hit", variant: null },
     },
     {
@@ -553,7 +553,7 @@ const BATTED_FLICK_OPTIONS: Partial<
   error: [
     {
       id: "err_std",
-      label: "エラー（標準）",
+      label: "エラー（通常）",
       value: { code: "error", variant: null },
     },
     {
@@ -584,7 +584,7 @@ const BATTED_FLICK_OPTIONS: Partial<
   fc: [
     {
       id: "fc_std",
-      label: "野選（標準）",
+      label: "野選（通常）",
       value: { code: "fc", variant: null },
     },
     {
@@ -627,7 +627,7 @@ const DIRECT_FLICK_OPTIONS: Partial<
   walk: [
     {
       id: "bb_std",
-      label: "四球（標準）",
+      label: "四球（通常）",
       value: { code: "walk", variant: null },
     },
     {

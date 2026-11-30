@@ -1,6 +1,6 @@
 // filepath: src/api/liff/fees.ts
 import { Hono } from "hono";
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import {
   parentChildRelations,
@@ -71,7 +71,13 @@ interface IncomingTargetEntry {
 function normalizeIncomingTargets(
   rawTargets: unknown,
   candidates: readonly FeeTargetCandidate[],
-  defaultAmount: number
+  defaultAmount: number,
+  existingRecords?: ReadonlyArray<{
+    targetType: string;
+    targetId: string;
+    targetName: string;
+    uniformNumber: string | null;
+  }>
 ): Array<{
   targetKey: string;
   targetType: "player" | "member";
@@ -82,6 +88,15 @@ function normalizeIncomingTargets(
 }> {
   if (!Array.isArray(rawTargets)) return [];
   const candByKey = new Map(candidates.map((c) => [c.targetKey, c]));
+  const existingByKey = new Map(
+    (existingRecords || []).map((r) => [
+      buildFeeTargetKey(
+        r.targetType === "member" ? "member" : "player",
+        r.targetId
+      ),
+      r,
+    ])
+  );
   const seen = new Set<string>();
   const out: Array<{
     targetKey: string;
@@ -108,15 +123,16 @@ function normalizeIncomingTargets(
     const parsed = parseFeeTargetKey(keyStr);
     if (!parsed) continue;
     const cand = candByKey.get(keyStr);
-    if (!cand) continue;
+    const ex = existingByKey.get(keyStr);
+    if (!cand && !ex) continue;
 
     seen.add(keyStr);
     out.push({
       targetKey: keyStr,
       targetType: parsed.targetType,
       targetId: parsed.targetId,
-      targetName: cand.name,
-      uniformNumber: cand.uniformNumber,
+      targetName: cand ? cand.name : ex!.targetName,
+      uniformNumber: cand ? cand.uniformNumber : ex!.uniformNumber,
       amount:
         rawAmount !== undefined
           ? sanitizeFeeAmount(rawAmount, defaultAmount)
@@ -343,7 +359,8 @@ liffFeesRouter.get("/", async (c) => {
       todayKey,
     });
 
-    const events = buildFeeEventDetailItemsFromRaw({
+    const canManageFees = canManageTeamFees(access, teamId);
+    const rawEvents = buildFeeEventDetailItemsFromRaw({
       eventRows,
       recordRows,
       candidates: roster.candidates,
@@ -351,10 +368,37 @@ liffFeesRouter.get("/", async (c) => {
       todayKey,
     });
 
+    const events = canManageFees
+      ? rawEvents
+      : rawEvents.map((ev) => {
+          const sanitizedRecords = ev.records.map((rec) => {
+            if (rec.isMyTarget) {
+              return {
+                ...rec,
+                adminNote: "",
+              };
+            }
+            return {
+              ...rec,
+              adminNote: "",
+              payerNote: "",
+              paymentMethod: null,
+              paymentMethodLabel: "",
+              paymentMethodIcon: "",
+              reportedByName: null,
+            };
+          });
+          return {
+            ...ev,
+            records: sanitizedRecords,
+            myTargetRecords: sanitizedRecords.filter((r) => r.isMyTarget),
+          };
+        });
+
     return c.json({
       success: true,
       isDemo: false,
-      canManageFees: canManageTeamFees(access, teamId),
+      canManageFees,
       myDisplayName: roster.myDisplayName,
       candidates: roster.candidates,
       events,
@@ -602,34 +646,30 @@ liffFeesRouter.put("/:id", async (c) => {
         : normalizeFeeEventStatus(existing.status);
 
     const nowDate = new Date();
-    await db
-      .update(teamFeeEvents)
-      .set({
-        title: nextTitle,
-        category: nextCategory,
-        defaultAmount: nextDefaultAmount,
-        dueDate: nextDueDate,
-        allowedMethodsJson: JSON.stringify(nextAllowedMethods),
-        paymentGuide: nextPaymentGuide,
-        status: nextStatus,
-        updatedAt: nowDate,
-      })
-      .where(eq(teamFeeEvents.id, feeEventId));
 
-    // targets が渡された場合は既存履歴を非破壊で差分同期
+    // targets が渡された場合は更新前に検証し、既存履歴・受領確定額を非破壊で保護
     if (Array.isArray(body.targets)) {
       const todayKey = getTodayJstDateKey();
-      const roster = await loadTeamFeeCandidates({
-        d1: c.env.DB,
-        teamId: existing.teamId,
-        access,
-        queryUserName: "",
-        todayKey,
-      });
+      const [roster, existingRecords] = await Promise.all([
+        loadTeamFeeCandidates({
+          d1: c.env.DB,
+          teamId: existing.teamId,
+          access,
+          queryUserName: "",
+          todayKey,
+        }),
+        db
+          .select()
+          .from(teamFeeRecords)
+          .where(eq(teamFeeRecords.feeEventId, feeEventId))
+          .all(),
+      ]);
+
       const incoming = normalizeIncomingTargets(
         body.targets,
         roster.candidates,
-        nextDefaultAmount
+        nextDefaultAmount,
+        existingRecords
       );
       if (incoming.length === 0) {
         return c.json(
@@ -638,11 +678,19 @@ liffFeesRouter.put("/:id", async (c) => {
         );
       }
 
-      const existingRecords = await db
-        .select()
-        .from(teamFeeRecords)
-        .where(eq(teamFeeRecords.feeEventId, feeEventId))
-        .all();
+      await db
+        .update(teamFeeEvents)
+        .set({
+          title: nextTitle,
+          category: nextCategory,
+          defaultAmount: nextDefaultAmount,
+          dueDate: nextDueDate,
+          allowedMethodsJson: JSON.stringify(nextAllowedMethods),
+          paymentGuide: nextPaymentGuide,
+          status: nextStatus,
+          updatedAt: nowDate,
+        })
+        .where(eq(teamFeeEvents.id, feeEventId));
 
       const existingByKey = new Map(
         existingRecords.map((r) => [
@@ -658,11 +706,12 @@ liffFeesRouter.put("/:id", async (c) => {
       const toInsert = incoming.filter((t) => !existingByKey.has(t.targetKey));
       const toUpdate = incoming.filter((t) => {
         const ex = existingByKey.get(t.targetKey);
-        return Boolean(
-          ex &&
-            (ex.amount !== t.amount ||
-              ex.targetName !== t.targetName ||
-              ex.uniformNumber !== t.uniformNumber)
+        if (!ex) return false;
+        const effectiveAmount = ex.status === "confirmed" ? ex.amount : t.amount;
+        return (
+          ex.amount !== effectiveAmount ||
+          ex.targetName !== t.targetName ||
+          ex.uniformNumber !== t.uniformNumber
         );
       });
       // 誤って受領済・申告済の履歴を消さないよう、チェック解除削除は未納レコードのみ対象（申告済・受領済は安全保持）
@@ -696,10 +745,12 @@ liffFeesRouter.put("/:id", async (c) => {
       if (toUpdate.length > 0) {
         const updateStmts = toUpdate.map((t) => {
           const ex = existingByKey.get(t.targetKey)!;
+          const effectiveAmount =
+            ex.status === "confirmed" ? ex.amount : t.amount;
           return db
             .update(teamFeeRecords)
             .set({
-              amount: t.amount,
+              amount: effectiveAmount,
               targetName: t.targetName.slice(0, 60),
               uniformNumber: t.uniformNumber,
               updatedAt: nowDate,
@@ -719,6 +770,20 @@ liffFeesRouter.put("/:id", async (c) => {
             .where(inArray(teamFeeRecords.id, removableIds.slice(i, i + 40)));
         }
       }
+    } else {
+      await db
+        .update(teamFeeEvents)
+        .set({
+          title: nextTitle,
+          category: nextCategory,
+          defaultAmount: nextDefaultAmount,
+          dueDate: nextDueDate,
+          allowedMethodsJson: JSON.stringify(nextAllowedMethods),
+          paymentGuide: nextPaymentGuide,
+          status: nextStatus,
+          updatedAt: nowDate,
+        })
+        .where(eq(teamFeeEvents.id, feeEventId));
     }
 
     return c.json({ success: true, isDemo: false, feeEventId });
@@ -857,6 +922,16 @@ liffFeesRouter.post("/:id/report", async (c) => {
       return c.json(
         { success: false, error: "支払申告を行う権限がありません" },
         403
+      );
+    }
+
+    if (ev.status !== "open") {
+      return c.json(
+        {
+          success: false,
+          error: "この集金は受付終了しているため支払申告を変更できません",
+        },
+        400
       );
     }
 
@@ -1012,6 +1087,7 @@ liffFeesRouter.post("/:id/confirm", async (c) => {
         .update(teamFeeRecords)
         .set({
           status: "confirmed",
+          paymentMethod: sql`COALESCE(NULLIF(${teamFeeRecords.paymentMethod}, ''), 'cash')`,
           confirmedAt: nowDate,
           confirmedByUserId: access.primaryUserId || null,
           confirmedByName: confirmerName.slice(0, 60),
@@ -1093,11 +1169,21 @@ liffFeesRouter.post("/:id/confirm", async (c) => {
         })
         .where(eq(teamFeeRecords.id, recordId));
     } else if (nextStatus === "reported") {
+      const method =
+        body.paymentMethod !== undefined
+          ? normalizeFeePaymentMethod(body.paymentMethod, "cash")
+          : existingRec.paymentMethod
+          ? normalizeFeePaymentMethod(existingRec.paymentMethod, "cash")
+          : "cash";
+
       await db
         .update(teamFeeRecords)
         .set({
           status: "reported",
           amount: nextAmount,
+          paymentMethod: method,
+          reportedAt: existingRec.reportedAt || nowDate,
+          reportedByName: existingRec.reportedByName || confirmerName.slice(0, 60),
           confirmedAt: null,
           confirmedByUserId: null,
           confirmedByName: null,

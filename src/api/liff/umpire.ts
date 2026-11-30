@@ -103,6 +103,27 @@ function canManageAllUmpireProfiles(
   );
 }
 
+function canManageUmpireAssignments(
+  access: CallerTeamAccess,
+  teamId: string
+): boolean {
+  return (
+    access.canManageTeamId(teamId) ||
+    access.canManageOpsForTeam(teamId) ||
+    access.canManagePlayersForTeam(teamId) ||
+    access.canEditScheduleForTeam(teamId) ||
+    access.canEditScoreForTeam(teamId)
+  );
+}
+
+function chunkIds(ids: readonly string[], size = 80): string[][] {
+  const chunks: string[][] = [];
+  for (let i = 0; i < ids.length; i += size) {
+    chunks.push(ids.slice(i, i + size));
+  }
+  return chunks;
+}
+
 function resolveCallerMemberInTeam(
   teamMembersRows: ReadonlyArray<typeof teamMembers.$inferSelect>,
   access: CallerTeamAccess,
@@ -157,6 +178,8 @@ liffUmpireRouter.get("/", async (c) => {
     return c.json({
       success: true,
       isDemo: true,
+      canManageAllSkills: true,
+      canManageAssignments: true,
       ...buildDemoUmpireHubBundle(todayDateKey),
     });
   }
@@ -228,24 +251,41 @@ liffUmpireRouter.get("/", async (c) => {
       )
     );
 
-    const [tournamentRows, venueRows] = await Promise.all([
+    const [tournamentRowsNested, venueRowsNested] = await Promise.all([
       tournamentIds.length > 0
-        ? db
-            .select({ id: tournaments.id, name: tournaments.name })
-            .from(tournaments)
-            .where(inArray(tournaments.id, tournamentIds))
-            .all()
-        : Promise.resolve([] as Array<{ id: string; name: string }>),
+        ? Promise.all(
+            chunkIds(tournamentIds, 80).map((chunk) =>
+              db
+                .select({ id: tournaments.id, name: tournaments.name })
+                .from(tournaments)
+                .where(inArray(tournaments.id, chunk))
+                .all()
+            )
+          )
+        : Promise.resolve([] as Array<Array<{ id: string; name: string }>>),
       venueIds.length > 0
-        ? db
-            .select({ id: venues.id, name: venues.name, shortName: venues.shortName })
-            .from(venues)
-            .where(inArray(venues.id, venueIds))
-            .all()
+        ? Promise.all(
+            chunkIds(venueIds, 80).map((chunk) =>
+              db
+                .select({
+                  id: venues.id,
+                  name: venues.name,
+                  shortName: venues.shortName,
+                })
+                .from(venues)
+                .where(inArray(venues.id, chunk))
+                .all()
+            )
+          )
         : Promise.resolve(
-            [] as Array<{ id: string; name: string; shortName: string | null }>
+            [] as Array<
+              Array<{ id: string; name: string; shortName: string | null }>
+            >
           ),
     ]);
+
+    const tournamentRows = tournamentRowsNested.flat();
+    const venueRows = venueRowsNested.flat();
 
     const tournamentNameMap = new Map<string, string>(
       tournamentRows.map((t) => [t.id, t.name])
@@ -320,10 +360,7 @@ liffUmpireRouter.get("/", async (c) => {
 
     const dedupMap = new Map<string, (typeof activeMemberRows)[number]>();
     for (const m of activeMemberRows) {
-      const key =
-        m.id === myMemberId
-          ? `self:${m.id}`
-          : `${m.memberType || ""}:${normalizeNameToken(m.name) || m.id}`;
+      const key = `${m.memberType || ""}:${normalizeNameToken(m.name) || m.id}`;
       const prev = dedupMap.get(key);
       if (!prev) {
         dedupMap.set(key, m);
@@ -491,30 +528,38 @@ liffUmpireRouter.get("/", async (c) => {
       })
     );
 
-    const dispatches: UmpireDispatchRecordItem[] = dispatchRows.map((row) => ({
-      id: row.id,
-      dispatchDate: row.dispatchDate,
-      startTime: row.startTime || null,
-      endTime: row.endTime || null,
-      dispatchType: normalizeDispatchType(row.dispatchType),
-      status: normalizeDispatchStatus(row.status),
-      title: row.title,
-      leagueOrTournament: row.leagueOrTournament?.trim() || "",
-      venueName: row.venueName?.trim() || "",
-      matchCardText: row.matchCardText?.trim() || "",
-      crewSize: normalizeCrewSize(row.crewSize, 4),
-      assignments: normalizeDispatchAssignments(row.assignmentsJson),
-      belongingsOrUniform: row.belongingsOrUniform?.trim() || "",
-      importantNotice: row.importantNotice?.trim() || "",
-      notes: row.notes?.trim() || "",
-      createdByName: row.createdByName || null,
-      updatedAtIso:
-        row.updatedAt instanceof Date
-          ? row.updatedAt.toISOString()
-          : typeof row.updatedAt === "number"
-          ? new Date(row.updatedAt * 1000).toISOString()
-          : null,
-    }));
+    const canManageAssignments = canManageUmpireAssignments(access, teamId);
+
+    const dispatches: UmpireDispatchRecordItem[] = dispatchRows.map((row) => {
+      const isCreator = Boolean(
+        row.createdByUserId && candidateUserIdSet.has(row.createdByUserId)
+      );
+      return {
+        id: row.id,
+        dispatchDate: row.dispatchDate,
+        startTime: row.startTime || null,
+        endTime: row.endTime || null,
+        dispatchType: normalizeDispatchType(row.dispatchType),
+        status: normalizeDispatchStatus(row.status),
+        title: row.title,
+        leagueOrTournament: row.leagueOrTournament?.trim() || "",
+        venueName: row.venueName?.trim() || "",
+        matchCardText: row.matchCardText?.trim() || "",
+        crewSize: normalizeCrewSize(row.crewSize, 4),
+        assignments: normalizeDispatchAssignments(row.assignmentsJson),
+        belongingsOrUniform: row.belongingsOrUniform?.trim() || "",
+        importantNotice: row.importantNotice?.trim() || "",
+        notes: row.notes?.trim() || "",
+        createdByName: row.createdByName || null,
+        updatedAtIso:
+          row.updatedAt instanceof Date
+            ? row.updatedAt.toISOString()
+            : typeof row.updatedAt === "number"
+            ? new Date(row.updatedAt * 1000).toISOString()
+            : null,
+        canDelete: canManageAssignments || isCreator,
+      };
+    });
 
     const trackRecords = computeMemberUmpireTrackRecords({
       adultMembers,
@@ -529,6 +574,7 @@ liffUmpireRouter.get("/", async (c) => {
       success: true,
       isDemo: false,
       canManageAllSkills: canManageAllUmpireProfiles(access, teamId),
+      canManageAssignments,
       myMemberId,
       umpireSettings,
       adultMembers,
@@ -846,7 +892,11 @@ liffUmpireRouter.put("/match-plan/:matchId", async (c) => {
 
     await ensureAllSchemasOnce(c.env.DB);
     const access = await resolveCallerTeamAccess(c);
-    if (!access.canAccessTeam(teamId) || !access.canMutateTeamData(teamId)) {
+    if (
+      !access.canAccessTeam(teamId) ||
+      !access.canMutateTeamData(teamId) ||
+      !canManageUmpireAssignments(access, teamId)
+    ) {
       return c.json(
         { success: false, error: "審判割当を更新する権限がありません", isForbidden: true },
         403
@@ -973,7 +1023,11 @@ liffUmpireRouter.post("/dispatches", async (c) => {
 
     await ensureAllSchemasOnce(c.env.DB);
     const access = await resolveCallerTeamAccess(c);
-    if (!access.canAccessTeam(teamId) || !access.canMutateTeamData(teamId)) {
+    if (
+      !access.canAccessTeam(teamId) ||
+      !access.canMutateTeamData(teamId) ||
+      !canManageUmpireAssignments(access, teamId)
+    ) {
       return c.json(
         { success: false, error: "派遣登録の権限がありません", isForbidden: true },
         403
@@ -1086,6 +1140,79 @@ liffUmpireRouter.put("/dispatches/:id", async (c) => {
         { success: false, error: "指定された審判派遣データが見つかりません" },
         404
       );
+    }
+
+    const candidateUserIdSet = new Set(
+      [access.primaryUserId, ...access.candidateUserIds].filter(Boolean)
+    );
+    const isCreator = Boolean(
+      existing.createdByUserId && candidateUserIdSet.has(existing.createdByUserId)
+    );
+
+    if (!canManageUmpireAssignments(access, teamId) && !isCreator) {
+      const [memberRows, playerRows] = await db.batch([
+        db.select().from(teamMembers).where(eq(teamMembers.teamId, teamId)),
+        db.select().from(players).where(eq(players.teamId, teamId)),
+      ]);
+      const queryUserName =
+        typeof body.userName === "string" ? body.userName.trim() : "";
+      const callerMember = resolveCallerMemberInTeam(
+        memberRows,
+        access,
+        queryUserName
+      );
+      const callerPlayer = playerRows.find(
+        (p) =>
+          p.isActive !== false &&
+          Boolean(p.userId && candidateUserIdSet.has(p.userId))
+      );
+
+      const callerMemberIds = new Set<string>();
+      const callerNormNames = new Set<string>();
+      if (callerMember) {
+        callerMemberIds.add(callerMember.id);
+        const norm = normalizeNameToken(callerMember.name);
+        if (norm.length >= 2) {
+          callerNormNames.add(norm);
+          for (const m of memberRows) {
+            if (
+              (m.status === "active" || !m.status) &&
+              normalizeNameToken(m.name) === norm
+            ) {
+              callerMemberIds.add(m.id);
+            }
+          }
+        }
+      }
+      if (callerPlayer) {
+        callerMemberIds.add(`player:${callerPlayer.id}`);
+        const norm = normalizeNameToken(callerPlayer.name);
+        if (norm.length >= 2) callerNormNames.add(norm);
+      }
+      for (const rawName of [access.primaryUserName, access.headerUserName]) {
+        const norm = normalizeNameToken(rawName);
+        if (norm.length >= 2) callerNormNames.add(norm);
+      }
+
+      const existingAssignments = normalizeDispatchAssignments(
+        existing.assignmentsJson
+      );
+      const isAssignedCaller = existingAssignments.some((asg) => {
+        if (asg.memberId && callerMemberIds.has(asg.memberId)) return true;
+        const asgNorm = normalizeNameToken(asg.memberName);
+        return Boolean(asgNorm && callerNormNames.has(asgNorm));
+      });
+
+      if (!isAssignedCaller) {
+        return c.json(
+          {
+            success: false,
+            error: "この審判派遣データを更新する権限がありません",
+            isForbidden: true,
+          },
+          403
+        );
+      }
     }
 
     const nextStatus =
@@ -1222,11 +1349,13 @@ liffUmpireRouter.delete("/dispatches/:id", async (c) => {
       );
     }
 
-    const isCreator = Boolean(
-      existing.createdByUserId &&
-        access.candidateUserIds.includes(existing.createdByUserId)
+    const candidateUserIdSet = new Set(
+      [access.primaryUserId, ...access.candidateUserIds].filter(Boolean)
     );
-    if (!isCreator && !canManageAllUmpireProfiles(access, teamId)) {
+    const isCreator = Boolean(
+      existing.createdByUserId && candidateUserIdSet.has(existing.createdByUserId)
+    );
+    if (!isCreator && !canManageUmpireAssignments(access, teamId)) {
       return c.json(
         {
           success: false,

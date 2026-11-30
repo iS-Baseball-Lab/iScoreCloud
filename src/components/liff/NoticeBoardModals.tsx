@@ -96,21 +96,38 @@ const PIN_DURATION_OPTIONS: ReadonlyArray<LiffSelectOption> = [
   },
 ];
 
+function getJstYearMonthDay(baseDate = new Date()): {
+  year: number;
+  month: number;
+  day: number;
+} {
+  const parts = new Intl.DateTimeFormat("ja-JP", {
+    timeZone: "Asia/Tokyo",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(baseDate);
+  const year = Number(parts.find((p) => p.type === "year")?.value || 2026);
+  const month = Number(parts.find((p) => p.type === "month")?.value || 1);
+  const day = Number(parts.find((p) => p.type === "day")?.value || 1);
+  return { year, month, day };
+}
+
 function computeFutureDateIso(daysAhead: number): string {
-  const d = new Date();
-  d.setDate(d.getDate() + daysAhead);
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
-  return `${y}-${m}-${day}`;
+  const { year, month, day } = getJstYearMonthDay(new Date());
+  const utc = new Date(Date.UTC(year, month - 1, day + daysAhead));
+  const y = utc.getUTCFullYear();
+  const m = String(utc.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(utc.getUTCDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
 }
 
 function computeEndOfMonthIso(): string {
-  const now = new Date();
-  const end = new Date(now.getFullYear(), now.getMonth() + 1, 0);
-  const y = end.getFullYear();
-  const m = String(end.getMonth() + 1).padStart(2, "0");
-  const day = String(end.getDate()).padStart(2, "0");
+  const { year, month } = getJstYearMonthDay(new Date());
+  const endUtc = new Date(Date.UTC(year, month, 0));
+  const y = endUtc.getUTCFullYear();
+  const m = String(endUtc.getUTCMonth() + 1).padStart(2, "0");
+  const day = String(endUtc.getUTCDate()).padStart(2, "0");
   return `${y}-${m}-${day}`;
 }
 
@@ -220,6 +237,26 @@ export function CreateOrEditNoticeModal(props: {
   const imageInputRef = useRef<HTMLInputElement>(null);
   const pdfInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const unsavedUploadsRef = useRef<Set<string>>(new Set());
+
+  const cleanupUnsavedUploadUrls = (urls: readonly string[]) => {
+    const effectiveTeamId = teamId || "demo-team";
+    if (effectiveTeamId === "demo-team") return;
+    const valid = urls.filter((u) =>
+      u.startsWith(`/api/images/notices/${effectiveTeamId}/`)
+    );
+    if (valid.length === 0) return;
+    void fetch(
+      `/api/liff/notices/upload?teamId=${encodeURIComponent(effectiveTeamId)}`,
+      {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ teamId: effectiveTeamId, urls: valid }),
+      }
+    ).catch(() => {
+      // ignore best-effort cleanup failure
+    });
+  };
 
   useEffect(() => {
     setMounted(true);
@@ -227,6 +264,7 @@ export function CreateOrEditNoticeModal(props: {
 
   useEffect(() => {
     if (!isOpen) return;
+    unsavedUploadsRef.current.clear();
     setErrorMessage(null);
     setIsConfirmingDelete(false);
     setMemberSearch("");
@@ -237,8 +275,8 @@ export function CreateOrEditNoticeModal(props: {
       setCategory(editingNotice.category);
       setTargetScope(editingNotice.targetScope);
       setSelectedMemberIds(editingNotice.targetMemberIds);
-      setIsPinned(editingNotice.isPinned);
-      if (editingNotice.pinUntilDate) {
+      setIsPinned(editingNotice.isEffectivelyPinned);
+      if (editingNotice.isEffectivelyPinned && editingNotice.pinUntilDate) {
         setPinPreset("custom");
         setCustomPinDate(editingNotice.pinUntilDate);
       } else {
@@ -282,6 +320,15 @@ export function CreateOrEditNoticeModal(props: {
   );
 
   if (!mounted || !isOpen) return null;
+
+  const handleCloseModal = () => {
+    if (unsavedUploadsRef.current.size > 0) {
+      const pending = Array.from(unsavedUploadsRef.current);
+      unsavedUploadsRef.current.clear();
+      cleanupUnsavedUploadUrls(pending);
+    }
+    onClose();
+  };
 
   const applyQuickTemplate = (tplId: string) => {
     const tpl = NOTICE_QUICK_TEMPLATES.find((t) => t.id === tplId);
@@ -331,15 +378,19 @@ export function CreateOrEditNoticeModal(props: {
     try {
       setIsUploadingImage(true);
       setErrorMessage(null);
+      const effectiveTeamId = teamId || "demo-team";
       const optimized = await optimizeNoticeImageBeforeUpload(rawFile);
       const formData = new FormData();
       formData.append("file", optimized);
-      formData.append("teamId", teamId || "demo-team");
+      formData.append("teamId", effectiveTeamId);
 
-      const res = await fetch("/api/liff/notices/upload", {
-        method: "POST",
-        body: formData,
-      });
+      const res = await fetch(
+        `/api/liff/notices/upload?teamId=${encodeURIComponent(effectiveTeamId)}`,
+        {
+          method: "POST",
+          body: formData,
+        }
+      );
       const data = (await res.json()) as {
         success: boolean;
         imageUrl?: string;
@@ -349,7 +400,19 @@ export function CreateOrEditNoticeModal(props: {
       if (!res.ok || !data.success) {
         throw new Error(data.error || "画像のアップロードに失敗しました");
       }
-      setImageUrl(data.imageUrl || data.fileUrl || null);
+      const nextImg = data.imageUrl || data.fileUrl || null;
+      if (
+        imageUrl &&
+        imageUrl !== nextImg &&
+        unsavedUploadsRef.current.has(imageUrl)
+      ) {
+        unsavedUploadsRef.current.delete(imageUrl);
+        cleanupUnsavedUploadUrls([imageUrl]);
+      }
+      if (nextImg && nextImg !== editingNotice?.imageUrl) {
+        unsavedUploadsRef.current.add(nextImg);
+      }
+      setImageUrl(nextImg);
       toast.success("画像を添付しました");
     } catch (err) {
       setErrorMessage(
@@ -374,14 +437,18 @@ export function CreateOrEditNoticeModal(props: {
     try {
       setIsUploadingPdf(true);
       setErrorMessage(null);
+      const effectiveTeamId = teamId || "demo-team";
       const formData = new FormData();
       formData.append("file", rawFile);
-      formData.append("teamId", teamId || "demo-team");
+      formData.append("teamId", effectiveTeamId);
 
-      const res = await fetch("/api/liff/notices/upload", {
-        method: "POST",
-        body: formData,
-      });
+      const res = await fetch(
+        `/api/liff/notices/upload?teamId=${encodeURIComponent(effectiveTeamId)}`,
+        {
+          method: "POST",
+          body: formData,
+        }
+      );
       const data = (await res.json()) as {
         success: boolean;
         pdfUrl?: string;
@@ -392,7 +459,19 @@ export function CreateOrEditNoticeModal(props: {
       if (!res.ok || !data.success) {
         throw new Error(data.error || "PDFのアップロードに失敗しました");
       }
-      setPdfUrl(data.pdfUrl || data.fileUrl || null);
+      const nextPdf = data.pdfUrl || data.fileUrl || null;
+      if (
+        pdfUrl &&
+        pdfUrl !== nextPdf &&
+        unsavedUploadsRef.current.has(pdfUrl)
+      ) {
+        unsavedUploadsRef.current.delete(pdfUrl);
+        cleanupUnsavedUploadUrls([pdfUrl]);
+      }
+      if (nextPdf && nextPdf !== editingNotice?.pdfUrl) {
+        unsavedUploadsRef.current.add(nextPdf);
+      }
+      setPdfUrl(nextPdf);
       setPdfName(data.fileName || rawFile.name || "添付資料.pdf");
       toast.success("PDF資料を添付しました");
     } catch (err) {
@@ -451,6 +530,13 @@ export function CreateOrEditNoticeModal(props: {
         pdfUrl,
         pdfName: pdfUrl ? pdfName || "添付資料.pdf" : null,
       });
+      if (imageUrl) unsavedUploadsRef.current.delete(imageUrl);
+      if (pdfUrl) unsavedUploadsRef.current.delete(pdfUrl);
+      if (unsavedUploadsRef.current.size > 0) {
+        const discarded = Array.from(unsavedUploadsRef.current);
+        unsavedUploadsRef.current.clear();
+        cleanupUnsavedUploadUrls(discarded);
+      }
     } catch (err) {
       setErrorMessage(
         err instanceof Error ? err.message : "お知らせの保存に失敗しました"
@@ -464,6 +550,11 @@ export function CreateOrEditNoticeModal(props: {
     if (!editingNotice || !onDelete) return;
     try {
       setIsDeleting(true);
+      if (unsavedUploadsRef.current.size > 0) {
+        const pending = Array.from(unsavedUploadsRef.current);
+        unsavedUploadsRef.current.clear();
+        cleanupUnsavedUploadUrls(pending);
+      }
       await onDelete(editingNotice.id);
     } catch (err) {
       setErrorMessage(
@@ -477,7 +568,7 @@ export function CreateOrEditNoticeModal(props: {
   return createPortal(
     <div
       className="fixed inset-0 z-[9999] bg-black/60 flex items-end sm:items-center justify-center p-0 sm:p-4"
-      onClick={onClose}
+      onClick={handleCloseModal}
     >
       <div
         className="w-full sm:max-w-lg max-h-[90dvh] rounded-t-2xl sm:rounded-2xl border border-border bg-card shadow-xl overflow-hidden flex flex-col animate-in slide-in-from-bottom-4 duration-200"
@@ -501,7 +592,7 @@ export function CreateOrEditNoticeModal(props: {
 
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleCloseModal}
             className="w-8 h-8 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white flex items-center justify-center shrink-0 cursor-pointer"
             aria-label="閉じる"
           >
@@ -894,7 +985,13 @@ export function CreateOrEditNoticeModal(props: {
                 </div>
                 <button
                   type="button"
-                  onClick={() => setImageUrl(null)}
+                  onClick={() => {
+                    if (imageUrl && unsavedUploadsRef.current.has(imageUrl)) {
+                      unsavedUploadsRef.current.delete(imageUrl);
+                      cleanupUnsavedUploadUrls([imageUrl]);
+                    }
+                    setImageUrl(null);
+                  }}
                   className="px-2.5 py-1 rounded-lg bg-rose-500/12 text-rose-600 text-[11px] font-black shrink-0 cursor-pointer"
                 >
                   削除
@@ -913,6 +1010,10 @@ export function CreateOrEditNoticeModal(props: {
                 <button
                   type="button"
                   onClick={() => {
+                    if (pdfUrl && unsavedUploadsRef.current.has(pdfUrl)) {
+                      unsavedUploadsRef.current.delete(pdfUrl);
+                      cleanupUnsavedUploadUrls([pdfUrl]);
+                    }
                     setPdfUrl(null);
                     setPdfName(null);
                   }}
@@ -969,7 +1070,7 @@ export function CreateOrEditNoticeModal(props: {
         <div className="px-4 pt-3 pb-[max(env(safe-area-inset-bottom),20px)] sm:pb-3.5 border-t border-border bg-card flex items-center gap-2 shrink-0">
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleCloseModal}
             className="h-11 px-4 rounded-xl border border-border bg-muted/50 hover:bg-muted text-xs font-black text-foreground cursor-pointer"
           >
             キャンセル

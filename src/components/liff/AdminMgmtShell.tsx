@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { LiffHeader } from "@/components/liff/LiffHeader";
 import { LiffPageHeader } from "@/components/liff/LiffPageHeader";
+import { LiffDataLoadErrorCard } from "@/components/liff/LiffDataLoadErrorCard";
 import { warmupLiffEndpointForHref } from "@/lib/liff/api-cache";
 import { navigateToLiffRoot } from "@/lib/liff/navigation";
 
@@ -89,6 +90,9 @@ interface AdminMgmtShellProps {
   hasData: boolean;
   canManage: boolean;
   isDemo?: boolean;
+  loadError?: string | null;
+  onRetry?: () => void;
+  isRetrying?: boolean;
   onRefresh?: () => void;
   isRefreshing?: boolean;
   headerRight?: React.ReactNode;
@@ -103,6 +107,9 @@ export function AdminMgmtShell({
   hasData,
   canManage,
   isDemo,
+  loadError,
+  onRetry,
+  isRetrying,
   onRefresh,
   isRefreshing,
   headerRight,
@@ -110,6 +117,8 @@ export function AdminMgmtShell({
 }: AdminMgmtShellProps) {
   const pathname = usePathname();
   const router = useRouter();
+  const effectiveRetry = onRetry || onRefresh;
+  const effectiveRetrying = Boolean(isRetrying ?? isRefreshing);
 
   return (
     <div className="flex flex-col flex-1">
@@ -123,7 +132,7 @@ export function AdminMgmtShell({
           showBack
           rightElement={
             <div className="flex items-center gap-1.5">
-              {canManage && !isLoading ? headerRight : null}
+              {canManage && !isLoading && hasData ? headerRight : null}
               {onRefresh && (
                 <button
                   type="button"
@@ -186,7 +195,14 @@ export function AdminMgmtShell({
           </div>
         )}
 
-        {isLoading && !hasData ? (
+        {loadError && !hasData ? (
+          <LiffDataLoadErrorCard
+            title="管理データを読み込めませんでした"
+            description={loadError}
+            onRetry={effectiveRetry || (() => {})}
+            isRetrying={effectiveRetrying}
+          />
+        ) : (isLoading || isRefreshing) && !hasData ? (
           <div className="py-16 rounded-2xl border border-border bg-card flex flex-col items-center justify-center gap-2.5 text-muted-foreground shadow-xs">
             <Loader2 className="w-6 h-6 animate-spin text-primary" />
             <span className="text-xs font-bold">管理データを読み込み中...</span>
@@ -201,18 +217,14 @@ export function AdminMgmtShell({
             </div>
             <div className="p-5 space-y-3 text-center">
               <p className="text-xs font-bold text-foreground leading-relaxed">
-                この画面はチームの{" "}
+                この画面は{" "}
                 <span className="font-black text-primary">
-                  監督・代表（manager）
-                </span>{" "}
-                または{" "}
-                <span className="font-black text-primary">
-                  IT管理者（admin）
-                </span>{" "}
-                権限をお持ちのメンバーのみ操作できます。
+                  「チーム管理」権限
+                </span>
+                が付与された役職（監督・代表・IT管理者 等）のメンバーのみ操作できます。
               </p>
               <p className="text-[11px] font-bold text-muted-foreground">
-                権限の付与が必要な場合は、現在の監督・代表またはIT管理者へご依頼ください。
+                権限の付与が必要な場合は、「チーム管理」権限をお持ちのメンバー（監督・代表・IT管理者 等）へご依頼ください。
               </p>
               <div className="pt-1">
                 <button

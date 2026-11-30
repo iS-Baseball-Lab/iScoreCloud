@@ -195,9 +195,7 @@ export function loadLiffScoreSettings(teamId?: string | null): LiffScoreSettings
       if (teamScopedRaw) {
         return parseLiffScoreSettingsJson(teamScopedRaw);
       }
-      if (resolvedTeamId === "demo-team") {
-        return { ...DEFAULT_LIFF_SCORE_SETTINGS };
-      }
+      return { ...DEFAULT_LIFF_SCORE_SETTINGS };
     }
 
     const rawScope = localStorage.getItem(KEY_DEFAULT_SCOPE);
@@ -310,24 +308,28 @@ export function saveLiffScoreSettings(
           `${TEAM_SCORE_SETTINGS_STORAGE_PREFIX}${resolvedTeamId}`,
           JSON.stringify(merged)
         );
-      }
-      localStorage.setItem(KEY_DEFAULT_SCOPE, merged.defaultImportScope);
-      localStorage.setItem(
-        KEY_DEFAULT_ENHANCE,
-        String(merged.defaultEnhancePencil)
-      );
-      localStorage.setItem(KEY_DEFAULT_INNINGS, String(merged.defaultInnings));
-      localStorage.setItem(KEY_DEFAULT_MATCH_TYPE, merged.defaultMatchType);
-      localStorage.setItem(KEY_MERCY_RULE, merged.mercyRule);
-      localStorage.setItem(KEY_POSITION_NOTATION, merged.positionNotation);
-      localStorage.setItem(KEY_DH_DEFAULT, String(merged.dhDefault));
-      if (merged.pitchCountLimit === null) {
-        localStorage.removeItem(KEY_PITCH_COUNT_LIMIT);
       } else {
+        localStorage.setItem(KEY_DEFAULT_SCOPE, merged.defaultImportScope);
         localStorage.setItem(
-          KEY_PITCH_COUNT_LIMIT,
-          String(merged.pitchCountLimit)
+          KEY_DEFAULT_ENHANCE,
+          String(merged.defaultEnhancePencil)
         );
+        localStorage.setItem(
+          KEY_DEFAULT_INNINGS,
+          String(merged.defaultInnings)
+        );
+        localStorage.setItem(KEY_DEFAULT_MATCH_TYPE, merged.defaultMatchType);
+        localStorage.setItem(KEY_MERCY_RULE, merged.mercyRule);
+        localStorage.setItem(KEY_POSITION_NOTATION, merged.positionNotation);
+        localStorage.setItem(KEY_DH_DEFAULT, String(merged.dhDefault));
+        if (merged.pitchCountLimit === null) {
+          localStorage.removeItem(KEY_PITCH_COUNT_LIMIT);
+        } else {
+          localStorage.setItem(
+            KEY_PITCH_COUNT_LIMIT,
+            String(merged.pitchCountLimit)
+          );
+        }
       }
       window.dispatchEvent(new CustomEvent(LIFF_SCORE_SETTINGS_CHANGE_EVENT));
     } catch {

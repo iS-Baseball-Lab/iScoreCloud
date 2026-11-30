@@ -1,7 +1,7 @@
 // filepath: src/app/liff/admin/family/page.tsx
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { toast } from "sonner";
 import {
@@ -29,9 +29,18 @@ import {
   peekLiffApiCache,
 } from "@/lib/liff/api-cache";
 
+function readStoredTeamIdFallback(): string {
+  if (typeof window === "undefined") return "demo-team";
+  try {
+    return localStorage.getItem("iscore_selectedTeamId") || "demo-team";
+  } catch {
+    return "demo-team";
+  }
+}
+
 export default function LiffAdminFamilyPage() {
   const { currentTeam, profile, isDemo } = useLiff();
-  const teamId = currentTeam?.id || "demo-team";
+  const teamId = currentTeam?.id || readStoredTeamIdFallback();
   const endpointUrl = `/api/liff/admin/mgmt/family?teamId=${encodeURIComponent(
     teamId
   )}`;
@@ -44,6 +53,11 @@ export default function LiffAdminFamilyPage() {
   const [data, setData] = useState<AdminFamilyResponse | null>(initialCached);
   const [isLoading, setIsLoading] = useState<boolean>(!initialCached);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  const dataRef = useRef<AdminFamilyResponse | null>(data);
+  dataRef.current = data;
+  const loadedEndpointRef = useRef<string>(initialCached ? endpointUrl : "");
 
   const [activeTab, setActiveTab] = useState<"relations" | "duty">("relations");
   const [searchQuery, setSearchQuery] = useState("");
@@ -77,17 +91,29 @@ export default function LiffAdminFamilyPage() {
 
   const loadFamilyData = useCallback(
     async (bypassCache = false) => {
+      const isSameEndpoint =
+        loadedEndpointRef.current === endpointUrl && Boolean(dataRef.current);
+      const syncHit = !bypassCache
+        ? peekLiffApiCache<AdminFamilyResponse>(endpointUrl)
+        : null;
+
       if (bypassCache) {
         setIsRefreshing(true);
+      } else if (syncHit) {
+        setData(syncHit);
+        dataRef.current = syncHit;
+        loadedEndpointRef.current = endpointUrl;
+        syncDutyDraft(syncHit);
+        setLoadError(null);
+        setIsLoading(false);
       } else {
-        const syncHit = peekLiffApiCache<AdminFamilyResponse>(endpointUrl);
-        if (syncHit) {
-          setData(syncHit);
-          syncDutyDraft(syncHit);
-          setIsLoading(false);
-        } else {
-          setIsLoading(true);
+        if (!isSameEndpoint) {
+          setData(null);
+          dataRef.current = null;
+          setDutyDraft({});
         }
+        setLoadError(null);
+        setIsLoading(true);
       }
 
       try {
@@ -100,12 +126,25 @@ export default function LiffAdminFamilyPage() {
         const json = (await res.json()) as AdminFamilyResponse;
         if (res.ok && json.success) {
           setData(json);
+          dataRef.current = json;
+          loadedEndpointRef.current = endpointUrl;
           syncDutyDraft(json);
-        } else if (json.error) {
-          toast.error(json.error);
+          setLoadError(null);
+        } else {
+          const msg = json.error || "家族・当番データの取得に失敗しました";
+          if (!dataRef.current && !syncHit) {
+            setLoadError(msg);
+          } else {
+            toast.error(msg);
+          }
         }
       } catch {
-        toast.error("家族・当番データの取得に失敗しました");
+        const msg = "家族・当番データの取得に失敗しました";
+        if (!dataRef.current && !syncHit) {
+          setLoadError(msg);
+        } else {
+          toast.error(msg);
+        }
       } finally {
         setIsLoading(false);
         setIsRefreshing(false);
@@ -343,6 +382,9 @@ export default function LiffAdminFamilyPage() {
       hasData={Boolean(data)}
       canManage={canManage}
       isDemo={data?.isDemo}
+      loadError={loadError}
+      onRetry={() => void loadFamilyData(true)}
+      isRetrying={isRefreshing}
       onRefresh={() => void loadFamilyData(true)}
       isRefreshing={isRefreshing}
     >

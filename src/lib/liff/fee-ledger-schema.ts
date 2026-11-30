@@ -1000,8 +1000,8 @@ export function buildFeeEventLineShareText(
 function escapeCsvCell(raw: string | number | null | undefined): string {
   const str = String(raw ?? "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
   // CSV 数式インジェクション防御
-  const guarded = /^[=+\-@]/.test(str) ? `'${str}` : str;
-  if (/[",\n]/.test(guarded)) {
+  const guarded = /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+  if (/[",\r\n]/.test(guarded)) {
     return `"${guarded.replace(/"/g, '""')}"`;
   }
   return guarded;

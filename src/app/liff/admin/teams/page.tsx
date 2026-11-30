@@ -1,7 +1,7 @@
 // filepath: src/app/liff/admin/teams/page.tsx
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
@@ -61,6 +61,15 @@ const TEAM_TYPE_OPTIONS = [
   { value: "practice", label: "練習試合・イベント限定編成" },
 ] as const;
 
+function readStoredTeamIdFallback(): string {
+  if (typeof window === "undefined") return "demo-team";
+  try {
+    return localStorage.getItem("iscore_selectedTeamId") || "demo-team";
+  } catch {
+    return "demo-team";
+  }
+}
+
 export default function LiffAdminTeamsPage() {
   const router = useRouter();
   const pathname = usePathname();
@@ -74,7 +83,7 @@ export default function LiffAdminTeamsPage() {
     refreshTeams,
   } = useLiff();
 
-  const teamId = currentTeam?.id || "demo-team";
+  const teamId = currentTeam?.id || readStoredTeamIdFallback();
   const endpointUrl = `/api/liff/admin/mgmt/teams?teamId=${encodeURIComponent(
     teamId
   )}`;
@@ -87,23 +96,54 @@ export default function LiffAdminTeamsPage() {
   const [data, setData] = useState<AdminTeamsResponse | null>(initialCached);
   const [isLoading, setIsLoading] = useState<boolean>(!initialCached);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [isSavingCurrent, setIsSavingCurrent] = useState(false);
 
+  const dataRef = useRef<AdminTeamsResponse | null>(data);
+  dataRef.current = data;
+  const loadedEndpointRef = useRef<string>(initialCached ? endpointUrl : "");
+
   // クラブ基本情報フォーム
-  const [orgName, setOrgName] = useState("");
-  const [orgShortName, setOrgShortName] = useState("");
-  const [category, setCategory] = useState("gakudou");
-  const [foundedYearInput, setFoundedYearInput] = useState("");
-  const [description, setDescription] = useState("");
+  const [orgName, setOrgName] = useState(
+    () => initialCached?.organization.name || ""
+  );
+  const [orgShortName, setOrgShortName] = useState(
+    () => initialCached?.organization.shortName || ""
+  );
+  const [category, setCategory] = useState(
+    () => initialCached?.organization.category || "gakudou"
+  );
+  const [foundedYearInput, setFoundedYearInput] = useState(() =>
+    initialCached?.organization.foundedYear
+      ? String(initialCached.organization.foundedYear)
+      : ""
+  );
+  const [description, setDescription] = useState(
+    () => initialCached?.organization.description || ""
+  );
 
   // 現在選択中の編成フォーム
-  const [squadName, setSquadName] = useState("");
-  const [yearInput, setYearInput] = useState(String(new Date().getFullYear()));
-  const [managerName, setManagerName] = useState("");
-  const [captainId, setCaptainId] = useState("__none__");
-  const [homeGround, setHomeGround] = useState("");
-  const [tier, setTier] = useState("A");
-  const [teamType, setTeamType] = useState<"regular" | "practice">("regular");
+  const [squadName, setSquadName] = useState(
+    () => initialCached?.currentSquad.name || ""
+  );
+  const [yearInput, setYearInput] = useState(() =>
+    String(initialCached?.currentSquad.year || new Date().getFullYear())
+  );
+  const [managerName, setManagerName] = useState(
+    () => initialCached?.currentSquad.managerName || ""
+  );
+  const [captainId, setCaptainId] = useState(
+    () => initialCached?.currentSquad.captainId || "__none__"
+  );
+  const [homeGround, setHomeGround] = useState(
+    () => initialCached?.currentSquad.homeGround || ""
+  );
+  const [tier, setTier] = useState(
+    () => initialCached?.currentSquad.tier || "A"
+  );
+  const [teamType, setTeamType] = useState<"regular" | "practice">(() =>
+    initialCached?.currentSquad.teamType === "practice" ? "practice" : "regular"
+  );
 
   // モーダル: 同一クラブ内の新規編成追加
   const [isAddSquadOpen, setIsAddSquadOpen] = useState(false);
@@ -159,25 +199,46 @@ export default function LiffAdminTeamsPage() {
     );
   }, []);
 
-  useEffect(() => {
-    if (initialCached) {
-      hydrateFormFromResponse(initialCached);
-    }
-  }, [initialCached, hydrateFormFromResponse]);
+  const resetFormState = useCallback(() => {
+    setOrgName("");
+    setOrgShortName("");
+    setCategory("gakudou");
+    setFoundedYearInput("");
+    setDescription("");
+    setSquadName("");
+    setYearInput(String(new Date().getFullYear()));
+    setManagerName("");
+    setCaptainId("__none__");
+    setHomeGround("");
+    setTier("A");
+    setTeamType("regular");
+  }, []);
 
   const loadTeamsData = useCallback(
     async (bypassCache = false) => {
+      const isSameEndpoint =
+        loadedEndpointRef.current === endpointUrl && Boolean(dataRef.current);
+      const syncHit = !bypassCache
+        ? peekLiffApiCache<AdminTeamsResponse>(endpointUrl)
+        : null;
+
       if (bypassCache) {
         setIsRefreshing(true);
+      } else if (syncHit) {
+        setData(syncHit);
+        dataRef.current = syncHit;
+        loadedEndpointRef.current = endpointUrl;
+        hydrateFormFromResponse(syncHit);
+        setLoadError(null);
+        setIsLoading(false);
       } else {
-        const syncHit = peekLiffApiCache<AdminTeamsResponse>(endpointUrl);
-        if (syncHit) {
-          setData(syncHit);
-          hydrateFormFromResponse(syncHit);
-          setIsLoading(false);
-        } else {
-          setIsLoading(true);
+        if (!isSameEndpoint) {
+          setData(null);
+          dataRef.current = null;
+          resetFormState();
         }
+        setLoadError(null);
+        setIsLoading(true);
       }
 
       try {
@@ -190,18 +251,31 @@ export default function LiffAdminTeamsPage() {
         const json = (await res.json()) as AdminTeamsResponse;
         if (res.ok && json.success) {
           setData(json);
+          dataRef.current = json;
+          loadedEndpointRef.current = endpointUrl;
           hydrateFormFromResponse(json);
-        } else if (json.error) {
-          toast.error(json.error);
+          setLoadError(null);
+        } else {
+          const msg = json.error || "チーム管理データの取得に失敗しました";
+          if (!dataRef.current && !syncHit) {
+            setLoadError(msg);
+          } else {
+            toast.error(msg);
+          }
         }
       } catch {
-        toast.error("チーム管理データの取得に失敗しました");
+        const msg = "チーム管理データの取得に失敗しました";
+        if (!dataRef.current && !syncHit) {
+          setLoadError(msg);
+        } else {
+          toast.error(msg);
+        }
       } finally {
         setIsLoading(false);
         setIsRefreshing(false);
       }
     },
-    [endpointUrl, hydrateFormFromResponse]
+    [endpointUrl, hydrateFormFromResponse, resetFormState]
   );
 
   useEffect(() => {
@@ -440,6 +514,9 @@ export default function LiffAdminTeamsPage() {
       hasData={Boolean(data)}
       canManage={canManage}
       isDemo={data?.isDemo}
+      loadError={loadError}
+      onRetry={() => void loadTeamsData(true)}
+      isRetrying={isRefreshing}
       onRefresh={() => void loadTeamsData(true)}
       isRefreshing={isRefreshing}
     >
@@ -490,7 +567,7 @@ export default function LiffAdminTeamsPage() {
                   type="text"
                   value={orgName}
                   onChange={(e) => setOrgName(e.target.value)}
-                  placeholder="例: 青葉ベースボールクラブ"
+                  placeholder="例: 〇〇ベースボールクラブ"
                   className="w-full h-10 px-3 rounded-xl border border-border bg-background text-foreground text-xs font-bold"
                 />
               </div>
@@ -503,7 +580,7 @@ export default function LiffAdminTeamsPage() {
                   type="text"
                   value={orgShortName}
                   onChange={(e) => setOrgShortName(e.target.value)}
-                  placeholder="例: 青葉BBC"
+                  placeholder="例: 〇〇BBC"
                   maxLength={12}
                   className="w-full h-10 px-3 rounded-xl border border-border bg-background text-foreground text-xs font-bold"
                 />

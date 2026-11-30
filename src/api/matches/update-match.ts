@@ -2,9 +2,14 @@
 import { Hono } from 'hono';
 import { drizzle } from 'drizzle-orm/d1';
 import { and, eq } from 'drizzle-orm';
-import { matches, tournaments } from '@/db/schema/match';
+import { matches, tournaments, venues } from '@/db/schema/match';
 import { ensureMatchLineupColumns } from '@/lib/db-helper';
-import { buildTeamTenantWhere, resolveTeamTenantIds } from '@/lib/tenant-scope';
+import { resolveCallerTeamAccess } from '@/lib/team-access';
+import {
+  buildTeamTenantWhere,
+  canCallerAccessTenantEntity,
+  resolveTeamTenantIds,
+} from '@/lib/tenant-scope';
 import type { WorkerEnv } from '@/types/api';
 import type { MatchDayOps } from '@/types/match';
 
@@ -19,7 +24,7 @@ interface UpdateMatchRequest {
   tournamentName?: string; // 💡 Hono側ではtournamentIdとして処理すべきですが、現状の仕様に合わせてマッピング
   battingOrder?: 'first' | 'second';
   benchSide?: '1B' | '3B' | 'unknown'; // 🌟 ベンチ位置
-  innings?: 6 | 7 | 9;                 // 🌟 イニング数
+  innings?: 5 | 6 | 7 | 9;             // 🌟 イニング数
   location?: string;                   // 🌟 フロントからはlocationとして来る想定（DBはsurfaceDetails）
   venueId?: string;                    // 🌟 追加：球場ID
   status?: 'scheduled' | 'live' | 'finished' | 'rainout';
@@ -42,6 +47,69 @@ app.patch('/:id', async (c) => {
     // 💡 徹底的に null 変換するヘルパー
     const n = (val: string | undefined | null) => (val === "" || val === undefined || val === null ? null : val);
 
+    const [matchRow, access] = await Promise.all([
+      db
+        .select({ teamId: matches.teamId })
+        .from(matches)
+        .where(eq(matches.id, matchId))
+        .get(),
+      resolveCallerTeamAccess(c),
+    ]);
+
+    if (!matchRow) {
+      return c.json({ success: false, error: '対象の試合が見つかりません' }, 404);
+    }
+
+    const isScoreMutation =
+      body.myScore !== undefined ||
+      body.opponentScore !== undefined ||
+      body.myInningScores !== undefined ||
+      body.opponentInningScores !== undefined;
+    if (
+      isScoreMutation &&
+      matchRow.teamId !== 'demo-team' &&
+      !access.canEditScoreForTeam(matchRow.teamId) &&
+      !access.canManagePlayersForTeam(matchRow.teamId) &&
+      !access.canManageTeamId(matchRow.teamId)
+    ) {
+      return c.json({ success: false, error: 'スコア記録・編集の権限がありません' }, 403);
+    }
+
+    const tenant =
+      body.tournamentName !== undefined || body.venueId !== undefined
+        ? await resolveTeamTenantIds(db, matchRow.teamId)
+        : null;
+
+    // 💡 venueId が送られてきた場合、呼び出し元および対象試合チームのテナント所属を厳密に検証
+    let validatedVenueId: string | null | undefined = undefined;
+    if (body.venueId !== undefined) {
+      const cleanVenueId = n(body.venueId)?.trim() || null;
+      if (!cleanVenueId) {
+        validatedVenueId = null;
+      } else {
+        const venueRow = await db
+          .select({
+            id: venues.id,
+            organizationId: venues.organizationId,
+            teamId: venues.teamId,
+          })
+          .from(venues)
+          .where(eq(venues.id, cleanVenueId))
+          .get();
+        if (!venueRow || !canCallerAccessTenantEntity(venueRow, access)) {
+          return c.json({ success: false, error: '指定された球場へのアクセス権限がありません' }, 403);
+        }
+        if (
+          !access.isSystemAdmin &&
+          venueRow.teamId !== matchRow.teamId &&
+          (!tenant?.organizationId || venueRow.organizationId !== tenant.organizationId)
+        ) {
+          return c.json({ success: false, error: '指定された球場はこのチームに属していません' }, 403);
+        }
+        validatedVenueId = venueRow.id;
+      }
+    }
+
     // 💡 大会名（tournamentName）が送られてきた場合、対象試合の所属クラブ・チーム内で解決・新規生成する
     let tournamentId: string | null | undefined = undefined;
     if (body.tournamentName !== undefined) {
@@ -49,14 +117,6 @@ app.patch('/:id', async (c) => {
       if (!tName) {
         tournamentId = null;
       } else {
-        const matchRow = await db
-          .select({ teamId: matches.teamId })
-          .from(matches)
-          .where(eq(matches.id, matchId))
-          .get();
-        const tenant = matchRow?.teamId
-          ? await resolveTeamTenantIds(db, matchRow.teamId)
-          : null;
         const tenantWhere = buildTeamTenantWhere(
           { organizationId: tournaments.organizationId, teamId: tournaments.teamId },
           tenant
@@ -107,7 +167,7 @@ app.patch('/:id', async (c) => {
       benchSide: body.benchSide,
       innings: body.innings,
       surfaceDetails: body.location !== undefined ? n(body.location) : undefined,
-      venueId: body.venueId !== undefined ? n(body.venueId) : undefined,
+      venueId: validatedVenueId,
       status: body.status,
       myScore: body.myScore,
       opponentScore: body.opponentScore,
@@ -152,6 +212,26 @@ app.patch('/:id/finish', async (c) => {
   const matchId = c.req.param('id');
 
   try {
+    const [matchRow, access] = await Promise.all([
+      db
+        .select({ teamId: matches.teamId })
+        .from(matches)
+        .where(eq(matches.id, matchId))
+        .get(),
+      resolveCallerTeamAccess(c),
+    ]);
+    if (!matchRow) {
+      return c.json({ success: false, error: '対象の試合が見つかりません' }, 404);
+    }
+    if (
+      matchRow.teamId !== 'demo-team' &&
+      !access.canEditScoreForTeam(matchRow.teamId) &&
+      !access.canManagePlayersForTeam(matchRow.teamId) &&
+      !access.canManageTeamId(matchRow.teamId)
+    ) {
+      return c.json({ success: false, error: 'スコア記録・編集の権限がありません' }, 403);
+    }
+
     const body = (await c.req.json()) as FinishMatchRequest;
 
     await db.update(matches)

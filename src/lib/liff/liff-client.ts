@@ -411,7 +411,12 @@ export function buildShareableLiffPageUrl(options: {
 
   const config = getCachedLineMiniAppConfig();
   const origin = resolveShareAppOrigin();
-  const rawPath = (options.pathname || "/liff").trim() || "/liff";
+  const rawPathFull = (options.pathname || "/liff").trim() || "/liff";
+  const qSplitIdx = rawPathFull.indexOf("?");
+  const rawPath =
+    qSplitIdx >= 0 ? rawPathFull.slice(0, qSplitIdx) || "/liff" : rawPathFull;
+  const embeddedQuery = qSplitIdx >= 0 ? rawPathFull.slice(qSplitIdx + 1) : "";
+
   const subPath =
     rawPath === "/liff"
       ? ""
@@ -432,6 +437,19 @@ export function buildShareableLiffPageUrl(options: {
       });
     } catch {
       // ignore query parse errors
+    }
+  }
+
+  if (embeddedQuery) {
+    try {
+      const embeddedParams = new URLSearchParams(embeddedQuery);
+      embeddedParams.forEach((val, key) => {
+        if (!TRANSIENT_LIFF_QUERY_KEYS.has(key) && val.trim()) {
+          cleanSearch.set(key, val.trim());
+        }
+      });
+    } catch {
+      // ignore malformed embedded query
     }
   }
 

@@ -84,7 +84,8 @@ function resolveSurfaceLabel(raw: string | null): string | null {
 
 function resolveGroundMapHref(ground: TeamGroundSummaryItem): string | null {
   if (ground.mapUrl && ground.mapUrl.trim()) {
-    return ground.mapUrl.trim();
+    const safeMapUrl = sanitizeSafeExternalHref(ground.mapUrl.trim(), "");
+    if (safeMapUrl) return safeMapUrl;
   }
   const query = (ground.address || ground.name || "").trim();
   if (!query) return null;
@@ -233,14 +234,23 @@ export default function LiffTeamInfoPage() {
     void loadTeamInfo(false);
   }, [endpointUrl, loadTeamInfo]);
 
+  const isDemoMode = Boolean(
+    providerDemo || data?.isDemo || activeTeamId === "demo-team"
+  );
+
   useEffect(() => {
     const handleResumeOrOnline = () => {
+      if (isDemoMode) return;
       if (loadError || !hasDataRef.current) {
         void loadTeamInfo(true);
+      } else {
+        void loadTeamInfo(false);
       }
     };
     const handleCacheInvalidated = () => {
-      void loadTeamInfo(true);
+      if (!isDemoMode) {
+        void loadTeamInfo(true);
+      }
     };
     window.addEventListener(LIFF_WEBVIEW_RESUMED_EVENT, handleResumeOrOnline);
     window.addEventListener("online", handleResumeOrOnline);
@@ -259,16 +269,12 @@ export default function LiffTeamInfoPage() {
         handleCacheInvalidated
       );
     };
-  }, [loadError, loadTeamInfo]);
+  }, [isDemoMode, loadError, loadTeamInfo]);
 
   const openEditModal = useCallback((tab: TeamInfoEditTab) => {
     setEditInitialTab(tab);
     setIsEditModalOpen(true);
   }, []);
-
-  const isDemoMode = Boolean(
-    providerDemo || data?.isDemo || activeTeamId === "demo-team"
-  );
   const canEdit = Boolean(
     data?.canEdit ?? canManagePlayersCurrentTeam(currentTeam, isDemoMode)
   );
@@ -1100,38 +1106,66 @@ export default function LiffTeamInfoPage() {
                   {data.officialLinks.length > 0 ? (
                     <div className="space-y-2">
                       {data.officialLinks.map((lnk) => {
-                        const subLinks = lnk.subLinks ?? [];
+                        const safeMainHref = sanitizeSafeExternalHref(
+                          lnk.url,
+                          ""
+                        );
+                        const validSubLinks = (lnk.subLinks ?? [])
+                          .map((sub) => ({
+                            ...sub,
+                            safeHref: sanitizeSafeExternalHref(sub.url, ""),
+                          }))
+                          .filter((sub) => Boolean(sub.safeHref));
+                        if (!safeMainHref && validSubLinks.length === 0) {
+                          return null;
+                        }
                         return (
                           <div
                             key={lnk.id}
                             className="rounded-xl border border-border bg-background overflow-hidden"
                           >
-                            <a
-                              href={sanitizeSafeExternalHref(lnk.url)}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="flex items-center gap-2.5 p-2.5 hover:bg-muted/40 transition-colors group"
-                            >
-                              {renderOfficialLinkBadge(lnk)}
-                              <div className="min-w-0 flex-1">
-                                <p className="text-xs font-black text-foreground truncate group-hover:text-primary transition-colors">
-                                  {lnk.title}
-                                </p>
-                                {lnk.description && (
-                                  <p className="text-[10.5px] font-medium text-muted-foreground truncate">
-                                    {lnk.description}
+                            {safeMainHref ? (
+                              <a
+                                href={safeMainHref}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="flex items-center gap-2.5 p-2.5 hover:bg-muted/40 transition-colors group"
+                              >
+                                {renderOfficialLinkBadge(lnk)}
+                                <div className="min-w-0 flex-1">
+                                  <p className="text-xs font-black text-foreground truncate group-hover:text-primary transition-colors">
+                                    {lnk.title}
                                   </p>
-                                )}
+                                  {lnk.description && (
+                                    <p className="text-[10.5px] font-medium text-muted-foreground truncate">
+                                      {lnk.description}
+                                    </p>
+                                  )}
+                                </div>
+                                <ExternalLink className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
+                              </a>
+                            ) : (
+                              <div className="flex items-center gap-2.5 p-2.5">
+                                {renderOfficialLinkBadge(lnk)}
+                                <div className="min-w-0 flex-1">
+                                  <p className="text-xs font-black text-foreground truncate">
+                                    {lnk.title}
+                                  </p>
+                                  {lnk.description && (
+                                    <p className="text-[10.5px] font-medium text-muted-foreground truncate">
+                                      {lnk.description}
+                                    </p>
+                                  )}
+                                </div>
                               </div>
-                              <ExternalLink className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
-                            </a>
+                            )}
 
-                            {subLinks.length > 0 && (
+                            {validSubLinks.length > 0 && (
                               <div className="border-t border-border bg-muted/25 px-2.5 py-2 space-y-1">
-                                {subLinks.map((sub) => (
+                                {validSubLinks.map((sub) => (
                                   <a
                                     key={sub.id}
-                                    href={sanitizeSafeExternalHref(sub.url)}
+                                    href={sub.safeHref}
                                     target="_blank"
                                     rel="noopener noreferrer"
                                     className="flex items-center gap-2 px-2 py-1.5 rounded-lg border border-border bg-card hover:border-primary/40 transition-colors group"

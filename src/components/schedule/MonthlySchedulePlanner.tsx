@@ -1,7 +1,7 @@
 // filepath: src/components/schedule/MonthlySchedulePlanner.tsx
 "use client";
 
-import React, { useState, useEffect, useMemo, useCallback } from "react";
+import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import Link from "next/link";
 import { 
   Calendar as CalendarIcon, 
@@ -18,6 +18,7 @@ import {
   Settings,
 } from "lucide-react";
 import { LiffSelect, type LiffSelectOption } from "@/components/liff/LiffSelect";
+import { LiffDataLoadErrorCard } from "@/components/liff/LiffDataLoadErrorCard";
 import { LiffLocationPicker, useTeamGrounds } from "@/components/liff/LiffLocationPicker";
 import { buildCalendarMonthGridDays } from "@/lib/liff/calendar-month-bg";
 import { getJapaneseHolidayName } from "@/lib/liff/japanese-holidays";
@@ -142,6 +143,127 @@ interface MonthlySchedulePlannerProps {
   onSaved?: () => void;
 }
 
+const PLANNER_WEEK_DAYS = ["日", "月", "火", "水", "木", "金", "土"];
+
+function formatPlannerDateString(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, "0");
+  const d = String(date.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+function formatPlannerDayLabel(date: Date): string {
+  const m = date.getMonth() + 1;
+  const d = date.getDate();
+  const w = PLANNER_WEEK_DAYS[date.getDay()];
+  return `${m}/${d}(${w})`;
+}
+
+function mapRawEventsToDayItems(
+  rawList: RawEventRecord[],
+  effectiveDefaults: TeamScheduleDefaultTimes
+): ScheduleDayItem[] {
+  return rawList
+    .map((ev) => {
+      let dateStr = "";
+      if (typeof ev.startAt === "string" && ev.startAt.includes("T")) {
+        dateStr = ev.startAt.split("T")[0];
+      } else {
+        const startD = new Date(ev.startAt);
+        dateStr = formatPlannerDateString(startD);
+      }
+
+      const [y, m, d] = dateStr.split("-").map(Number);
+      const dateObj = new Date(y, m - 1, d);
+      const dayLabel = formatPlannerDayLabel(dateObj);
+
+      const dateDefaults = resolveDefaultScheduleTimesForDate(effectiveDefaults, dateStr);
+      const rawStart = extractRawTimeHHMM(ev.startAt) || dateDefaults.amStart;
+      const rawEnd = extractRawTimeHHMM(ev.endAt);
+      const rawPmStart = extractRawTimeHHMM(ev.pmStartAt);
+      const rawPmEnd = extractRawTimeHHMM(ev.pmEndAt);
+      const hasPm =
+        ev.pmType === "off"
+          ? false
+          : Boolean(
+              ev.pmStartAt ||
+                ev.pmEndAt ||
+                ev.pmLocation ||
+                (ev.pmType && ev.pmType !== "off")
+            );
+
+      const amEnd = hasPm
+        ? rawEnd && (!rawPmStart || rawEnd <= rawPmStart)
+          ? rawEnd
+          : dateDefaults.amEnd
+        : rawEnd || dateDefaults.amEnd;
+
+      const pmStart = rawPmStart || dateDefaults.pmStart;
+      const pmEnd = hasPm
+        ? rawPmEnd || (rawEnd && rawEnd > pmStart ? rawEnd : dateDefaults.pmEnd)
+        : dateDefaults.pmEnd;
+
+      const resolvedEventType = (
+        ev.eventType === "match" ||
+        ev.eventType === "camp" ||
+        ev.eventType === "meeting"
+          ? ev.eventType
+          : "practice"
+      ) as "practice" | "match" | "camp" | "meeting";
+
+      const resolvedAmType: ScheduleDayItem["amType"] =
+        ev.amType === "practice" ||
+        ev.amType === "match" ||
+        ev.amType === "camp" ||
+        ev.amType === "meeting" ||
+        ev.amType === "off"
+          ? ev.amType
+          : resolvedEventType;
+
+      const resolvedPmType: ScheduleDayItem["pmType"] =
+        ev.pmType === "practice" ||
+        ev.pmType === "match" ||
+        ev.pmType === "camp" ||
+        ev.pmType === "meeting" ||
+        ev.pmType === "off"
+          ? ev.pmType
+          : hasPm
+          ? resolvedEventType
+          : "off";
+
+      return {
+        id: ev.id,
+        dateStr,
+        dayLabel,
+        title: ev.title || "活動予定",
+        targetGroup: ev.targetGroup || "全体",
+        eventType: resolvedEventType,
+        location: ev.location || "確認中",
+        amType: resolvedAmType,
+        amTime: `${rawStart}〜${amEnd}`,
+        amLocation: ev.location || "確認中",
+        pmType: resolvedPmType,
+        pmTime: `${pmStart}〜${pmEnd}`,
+        pmLocation: ev.pmLocation || ev.location || "確認中",
+        dutyGroup: ev.dutyGroup && ev.dutyGroup !== "なし" ? ev.dutyGroup : "",
+        needsLunch:
+          ev.needsLunch === true ||
+          ev.needsLunch === 1 ||
+          ev.needsLunch === "1" ||
+          ev.needsLunch === "true",
+        needsSnack:
+          ev.needsSnack === true ||
+          ev.needsSnack === 1 ||
+          ev.needsSnack === "1" ||
+          ev.needsSnack === "true",
+        memo: ev.description || "",
+        importantNotice: ev.importantNotice || "",
+        activityGroups: ev.activityGroups,
+      };
+    })
+    .sort((a, b) => a.dateStr.localeCompare(b.dateStr));
+}
+
 export function MonthlySchedulePlanner({
   teamId = "team_1",
   teamName: _teamName = "チーム",
@@ -160,20 +282,56 @@ export function MonthlySchedulePlanner({
     onDateChange?.(next);
   };
 
-  const [selectedDayItems, setSelectedDayItems] = useState<ScheduleDayItem[]>([]);
+  const activeTeamId = teamId || "team_1";
+
+  const initialHydration = useMemo(() => {
+    if (typeof window === "undefined") {
+      return {
+        defaults: loadCachedTeamScheduleDefaultTimes(activeTeamId),
+        items: [] as ScheduleDayItem[],
+        hasCachedEvents: false,
+      };
+    }
+    const cachedTimesHit = peekLiffApiCache<ScheduleDefaultTimesApiResponse>(
+      `/api/liff/schedule-default-times?teamId=${encodeURIComponent(activeTeamId)}`
+    );
+    const defaults =
+      cachedTimesHit?.success && cachedTimesHit.scheduleDefaultTimes
+        ? normalizeTeamScheduleDefaultTimes(cachedTimesHit.scheduleDefaultTimes)
+        : loadCachedTeamScheduleDefaultTimes(activeTeamId);
+    const cachedEventsHit = peekLiffApiCache<EventsListApiResponse>(
+      `/api/events/${activeTeamId}`
+    );
+    const hasCachedEvents = Boolean(
+      cachedEventsHit?.success && Array.isArray(cachedEventsHit.data)
+    );
+    const items =
+      cachedEventsHit?.success && Array.isArray(cachedEventsHit.data)
+        ? mapRawEventsToDayItems(cachedEventsHit.data, defaults)
+        : [];
+    return { defaults, items, hasCachedEvents };
+  }, [activeTeamId]);
+
+  const [selectedDayItems, setSelectedDayItems] = useState<ScheduleDayItem[]>(
+    () => initialHydration.items
+  );
   const [deletedEventIds, setDeletedEventIds] = useState<string[]>([]);
-  const [, setIsLoadingEvents] = useState<boolean>(true);
+  const [isLoadingEvents, setIsLoadingEvents] = useState<boolean>(
+    () => !initialHydration.hasCachedEvents
+  );
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const hasLoadedEventsRef = useRef<boolean>(initialHydration.hasCachedEvents);
+  const prevTeamIdRef = useRef<string>(activeTeamId);
 
   const initialScheduleSettings = useMemo(() => {
     if (typeof window === "undefined") return null;
-    const activeTeamId = teamId || "team_1";
     const hit = peekLiffApiCache<TeamScheduleSettingsApiResponse>(
       `/api/liff/team-schedule-settings?teamId=${encodeURIComponent(activeTeamId)}`
     );
     return hit?.settings ?? null;
-  }, [teamId]);
+  }, [activeTeamId]);
 
   const [fetchedTargetGroups, setFetchedTargetGroups] = useState<string[]>(
     () => initialScheduleSettings?.targetGroups ?? DEFAULT_PLANNER_TARGET_GROUPS
@@ -193,7 +351,6 @@ export function MonthlySchedulePlanner({
     ) {
       return;
     }
-    const activeTeamId = teamId || "team_1";
     let cancelled = false;
     const applySettings = (payload?: TeamScheduleSettingsApiResponse | null) => {
       if (cancelled || !payload?.settings) return;
@@ -217,7 +374,7 @@ export function MonthlySchedulePlanner({
     return () => {
       cancelled = true;
     };
-  }, [teamId, propTargetGroups, propDutyGroups, propUseDutyGroups]);
+  }, [activeTeamId, propTargetGroups, propDutyGroups, propUseDutyGroups]);
 
   const effectiveTargetGroups = useMemo(() => {
     const base =
@@ -241,10 +398,10 @@ export function MonthlySchedulePlanner({
     [effectiveTargetGroups]
   );
 
-  const [scheduleDefaults, setScheduleDefaults] = useState<TeamScheduleDefaultTimes>(() =>
-    loadCachedTeamScheduleDefaultTimes(teamId)
+  const [scheduleDefaults, setScheduleDefaults] = useState<TeamScheduleDefaultTimes>(
+    () => initialHydration.defaults
   );
-  const { grounds } = useTeamGrounds(teamId);
+  const { grounds } = useTeamGrounds(activeTeamId);
 
   const recentLocations = useMemo(() => {
     const list: string[] = [];
@@ -258,166 +415,138 @@ export function MonthlySchedulePlanner({
 
   const currentYear = currentDate.getFullYear();
   const currentMonth = currentDate.getMonth(); // 0-indexed
-  const weekDays = ["日", "月", "火", "水", "木", "金", "土"];
+  const weekDays = PLANNER_WEEK_DAYS;
 
   // 日付文字列生成（YYYY-MM-DD）
-  const formatDateString = (date: Date) => {
-    const y = date.getFullYear();
-    const m = String(date.getMonth() + 1).padStart(2, "0");
-    const d = String(date.getDate()).padStart(2, "0");
-    return `${y}-${m}-${d}`;
-  };
+  const formatDateString = formatPlannerDateString;
 
   // 曜日付きラベル生成（8/30(日)）
-  const formatDayLabel = (date: Date) => {
-    const m = date.getMonth() + 1;
-    const d = date.getDate();
-    const w = weekDays[date.getDay()];
-    return `${m}/${d}(${w})`;
-  };
+  const formatDayLabel = formatPlannerDayLabel;
+
+  // チーム切替時: 旧チームの活動日を即座にクリアまたは次チームのキャッシュを即時反映
+  useEffect(() => {
+    if (prevTeamIdRef.current === activeTeamId) return;
+    prevTeamIdRef.current = activeTeamId;
+    setDeletedEventIds([]);
+    setLoadError(null);
+
+    const cachedTimesHit = peekLiffApiCache<ScheduleDefaultTimesApiResponse>(
+      `/api/liff/schedule-default-times?teamId=${encodeURIComponent(activeTeamId)}`
+    );
+    const nextDefaults =
+      cachedTimesHit?.success && cachedTimesHit.scheduleDefaultTimes
+        ? normalizeTeamScheduleDefaultTimes(cachedTimesHit.scheduleDefaultTimes)
+        : loadCachedTeamScheduleDefaultTimes(activeTeamId);
+    setScheduleDefaults(nextDefaults);
+
+    const cachedSettingsHit = peekLiffApiCache<TeamScheduleSettingsApiResponse>(
+      `/api/liff/team-schedule-settings?teamId=${encodeURIComponent(activeTeamId)}`
+    );
+    if (cachedSettingsHit?.settings) {
+      if (Array.isArray(cachedSettingsHit.settings.targetGroups) && cachedSettingsHit.settings.targetGroups.length > 0) {
+        setFetchedTargetGroups(cachedSettingsHit.settings.targetGroups);
+      }
+      if (Array.isArray(cachedSettingsHit.settings.dutyGroups)) {
+        setFetchedDutyGroups(cachedSettingsHit.settings.dutyGroups);
+      }
+      if (typeof cachedSettingsHit.settings.useDutyGroups === "boolean") {
+        setFetchedUseDutyGroups(cachedSettingsHit.settings.useDutyGroups);
+      }
+    } else {
+      setFetchedTargetGroups(DEFAULT_PLANNER_TARGET_GROUPS);
+      setFetchedDutyGroups([]);
+      setFetchedUseDutyGroups(false);
+    }
+
+    const cachedEventsHit = peekLiffApiCache<EventsListApiResponse>(
+      `/api/events/${activeTeamId}`
+    );
+    if (cachedEventsHit?.success && Array.isArray(cachedEventsHit.data)) {
+      setSelectedDayItems(mapRawEventsToDayItems(cachedEventsHit.data, nextDefaults));
+      hasLoadedEventsRef.current = true;
+      setIsLoadingEvents(false);
+    } else {
+      setSelectedDayItems([]);
+      hasLoadedEventsRef.current = false;
+      setIsLoadingEvents(true);
+    }
+  }, [activeTeamId]);
 
   // 🌟 DBから保存済みイベント一覧 ＆ チーム初期時間設定をロード
-  const fetchEvents = useCallback(async (defaultsForLoad?: TeamScheduleDefaultTimes) => {
-    setIsLoadingEvents(true);
-    try {
-      const activeTeamId = teamId || "team_1";
-      const effectiveDefaults = defaultsForLoad || loadCachedTeamScheduleDefaultTimes(activeTeamId);
+  const fetchEvents = useCallback(
+    async (defaultsForLoad?: TeamScheduleDefaultTimes, forceRefresh = false) => {
+      const effectiveDefaults =
+        defaultsForLoad || loadCachedTeamScheduleDefaultTimes(activeTeamId);
+      const endpoint = `/api/events/${activeTeamId}`;
 
-      const res = await fetch(`/api/events/${activeTeamId}`);
-      if (res.ok) {
-        const json = (await res.json()) as EventsListApiResponse;
-        if (json.success && Array.isArray(json.data) && json.data.length > 0) {
-          const loadedItems: ScheduleDayItem[] = json.data.map((ev) => {
-            let dateStr = "";
-            if (typeof ev.startAt === "string" && ev.startAt.includes("T")) {
-              dateStr = ev.startAt.split("T")[0];
-            } else {
-              const startD = new Date(ev.startAt);
-              dateStr = formatDateString(startD);
-            }
-
-            const [y, m, d] = dateStr.split("-").map(Number);
-            const dateObj = new Date(y, m - 1, d);
-            const dayLabel = formatDayLabel(dateObj);
-
-            const dateDefaults = resolveDefaultScheduleTimesForDate(effectiveDefaults, dateStr);
-            const rawStart = extractRawTimeHHMM(ev.startAt) || dateDefaults.amStart;
-            const rawEnd = extractRawTimeHHMM(ev.endAt);
-            const rawPmStart = extractRawTimeHHMM(ev.pmStartAt);
-            const rawPmEnd = extractRawTimeHHMM(ev.pmEndAt);
-            const hasPm =
-              ev.pmType === "off"
-                ? false
-                : Boolean(
-                    ev.pmStartAt ||
-                      ev.pmEndAt ||
-                      ev.pmLocation ||
-                      (ev.pmType && ev.pmType !== "off")
-                  );
-
-            const amEnd = hasPm
-              ? rawEnd && (!rawPmStart || rawEnd <= rawPmStart)
-                ? rawEnd
-                : dateDefaults.amEnd
-              : rawEnd || dateDefaults.amEnd;
-
-            const pmStart = rawPmStart || dateDefaults.pmStart;
-            const pmEnd = hasPm
-              ? rawPmEnd || (rawEnd && rawEnd > pmStart ? rawEnd : dateDefaults.pmEnd)
-              : dateDefaults.pmEnd;
-
-            const resolvedEventType = (
-              ev.eventType === "match" ||
-              ev.eventType === "camp" ||
-              ev.eventType === "meeting"
-                ? ev.eventType
-                : "practice"
-            ) as "practice" | "match" | "camp" | "meeting";
-
-            const resolvedAmType: ScheduleDayItem["amType"] =
-              ev.amType === "practice" ||
-              ev.amType === "match" ||
-              ev.amType === "camp" ||
-              ev.amType === "meeting" ||
-              ev.amType === "off"
-                ? ev.amType
-                : resolvedEventType;
-
-            const resolvedPmType: ScheduleDayItem["pmType"] =
-              ev.pmType === "practice" ||
-              ev.pmType === "match" ||
-              ev.pmType === "camp" ||
-              ev.pmType === "meeting" ||
-              ev.pmType === "off"
-                ? ev.pmType
-                : hasPm
-                ? resolvedEventType
-                : "off";
-
-            return {
-              id: ev.id,
-              dateStr,
-              dayLabel,
-              title: ev.title || "活動予定",
-              targetGroup: ev.targetGroup || "全体",
-              eventType: resolvedEventType,
-              location: ev.location || "確認中",
-              amType: resolvedAmType,
-              amTime: `${rawStart}〜${amEnd}`,
-              amLocation: ev.location || "確認中",
-              pmType: resolvedPmType,
-              pmTime: `${pmStart}〜${pmEnd}`,
-              pmLocation: ev.pmLocation || ev.location || "確認中",
-              dutyGroup: ev.dutyGroup && ev.dutyGroup !== "なし" ? ev.dutyGroup : "",
-              needsLunch:
-                ev.needsLunch === true ||
-                ev.needsLunch === 1 ||
-                ev.needsLunch === "1" ||
-                ev.needsLunch === "true",
-              needsSnack:
-                ev.needsSnack === true ||
-                ev.needsSnack === 1 ||
-                ev.needsSnack === "1" ||
-                ev.needsSnack === "true",
-              memo: ev.description || "",
-              importantNotice: ev.importantNotice || "",
-              activityGroups: ev.activityGroups,
-            };
-          });
-
-          setSelectedDayItems(loadedItems.sort((a, b) => a.dateStr.localeCompare(b.dateStr)));
-          return;
-        }
-        setSelectedDayItems([]);
+      const cached = !forceRefresh ? peekLiffApiCache<EventsListApiResponse>(endpoint) : null;
+      if (cached?.success && Array.isArray(cached.data)) {
+        setSelectedDayItems(mapRawEventsToDayItems(cached.data, effectiveDefaults));
+        hasLoadedEventsRef.current = true;
+        setLoadError(null);
+        setIsLoadingEvents(false);
+      } else if (!hasLoadedEventsRef.current) {
+        setIsLoadingEvents(true);
       }
-    } catch (err) {
-      console.error("[Fetch Events Error]:", err);
-    } finally {
-      setIsLoadingEvents(false);
-    }
-  }, [teamId]);
+      setLoadError(null);
+
+      try {
+        const json = await fetchLiffJsonSWR<EventsListApiResponse>(endpoint, {
+          forceRefresh,
+          onRevalidate: (fresh) => {
+            if (fresh.success && Array.isArray(fresh.data)) {
+              setSelectedDayItems(mapRawEventsToDayItems(fresh.data, effectiveDefaults));
+              hasLoadedEventsRef.current = true;
+              setLoadError(null);
+            }
+          },
+        });
+        if (json.success && Array.isArray(json.data)) {
+          setSelectedDayItems(mapRawEventsToDayItems(json.data, effectiveDefaults));
+          hasLoadedEventsRef.current = true;
+          setLoadError(null);
+        } else if (!hasLoadedEventsRef.current) {
+          setSelectedDayItems([]);
+          hasLoadedEventsRef.current = true;
+        }
+      } catch (err) {
+        console.error("[Fetch Events Error]:", err);
+        if (!hasLoadedEventsRef.current) {
+          setLoadError("活動日データの読み込みに失敗しました");
+        }
+      } finally {
+        setIsLoadingEvents(false);
+      }
+    },
+    [activeTeamId]
+  );
 
   useEffect(() => {
-    const activeTeamId = teamId || "team_1";
     const cachedDefaults = loadCachedTeamScheduleDefaultTimes(activeTeamId);
-    setScheduleDefaults(cachedDefaults);
+    setScheduleDefaults((prev) => prev || cachedDefaults);
 
     let cancelled = false;
     void (async () => {
       let latestDefaults = cachedDefaults;
       if (activeTeamId !== "demo-team") {
         try {
-          const cfgRes = await fetch(
-            `/api/liff/schedule-default-times?teamId=${encodeURIComponent(activeTeamId)}`
+          const cfgJson = await fetchLiffJsonSWR<ScheduleDefaultTimesApiResponse>(
+            `/api/liff/schedule-default-times?teamId=${encodeURIComponent(activeTeamId)}`,
+            {
+              onRevalidate: (fresh) => {
+                if (!cancelled && fresh.success && fresh.scheduleDefaultTimes) {
+                  const normalized = normalizeTeamScheduleDefaultTimes(fresh.scheduleDefaultTimes);
+                  setScheduleDefaults(normalized);
+                  saveCachedTeamScheduleDefaultTimes(activeTeamId, normalized);
+                }
+              },
+            }
           );
-          if (cfgRes.ok) {
-            const cfgJson = (await cfgRes.json()) as ScheduleDefaultTimesApiResponse;
-            if (cfgJson.success && cfgJson.scheduleDefaultTimes) {
-              latestDefaults = normalizeTeamScheduleDefaultTimes(cfgJson.scheduleDefaultTimes);
-              if (!cancelled) {
-                setScheduleDefaults(latestDefaults);
-                saveCachedTeamScheduleDefaultTimes(activeTeamId, latestDefaults);
-              }
+          if (cfgJson.success && cfgJson.scheduleDefaultTimes) {
+            latestDefaults = normalizeTeamScheduleDefaultTimes(cfgJson.scheduleDefaultTimes);
+            if (!cancelled) {
+              setScheduleDefaults(latestDefaults);
+              saveCachedTeamScheduleDefaultTimes(activeTeamId, latestDefaults);
             }
           }
         } catch (err) {
@@ -432,7 +561,7 @@ export function MonthlySchedulePlanner({
     return () => {
       cancelled = true;
     };
-  }, [teamId, fetchEvents]);
+  }, [activeTeamId, fetchEvents]);
 
   // 月切り替え
   const handlePrevMonth = () => {
@@ -719,7 +848,7 @@ export function MonthlySchedulePlanner({
       if (res.ok) {
         invalidateLiffApiCache();
         setDeletedEventIds([]);
-        await fetchEvents(scheduleDefaults);
+        await fetchEvents(scheduleDefaults, true);
         showToast("✅ 活動日を一括保存しました！予定 & 出欠表に反映されます。");
         if (onSaved) onSaved();
       } else {
@@ -740,6 +869,14 @@ export function MonthlySchedulePlanner({
         <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[200] px-4 py-2.5 rounded-2xl bg-foreground text-background text-xs font-black shadow-xl animate-in fade-in slide-in-from-top-2 duration-200">
           {toastMessage}
         </div>
+      )}
+
+      {!isLoadingEvents && loadError && selectedDayItems.length === 0 && (
+        <LiffDataLoadErrorCard
+          title="活動日データの取得に失敗しました"
+          description="通信状況をご確認のうえ、再読み込みをお試しください。"
+          onRetry={() => void fetchEvents(scheduleDefaults, true)}
+        />
       )}
 
       {/* 🌟 1. ヘッダー：クイック操作 ＆ 一括保存 */}

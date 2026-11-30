@@ -78,7 +78,26 @@ function sanitizeSafeOptionalUrl(raw: unknown): string {
   const extracted = normalizeRawMapUrlInput(raw);
   if (!extracted) return "";
   const candidate = extracted.slice(0, 2000);
-  return validateSafeHttpUrl(candidate) ? candidate : "";
+  return validateSafeHttpUrl(candidate, { allowEmpty: false }).ok
+    ? candidate
+    : "";
+}
+
+function canManageSpecialEvents(
+  access: CallerTeamAccess,
+  teamId: string,
+  createdByUserId?: string | null
+): boolean {
+  const isCreator = Boolean(
+    createdByUserId && access.candidateUserIds.includes(createdByUserId)
+  );
+  return (
+    access.canManageTeamId(teamId) ||
+    access.canManageOpsForTeam(teamId) ||
+    access.canManagePlayersForTeam(teamId) ||
+    access.canEditScheduleForTeam(teamId) ||
+    isCreator
+  );
 }
 
 async function resolveEmbedMapUrlAsync(rawUrl: string | null | undefined): Promise<string> {
@@ -947,6 +966,7 @@ liffSpecialEventsRouter.delete("/:specialEventId", async (c) => {
       return c.json({ success: true, isDemo: true });
     }
 
+    await ensureAllSchemasOnce(c.env.DB);
     const db = drizzle(c.env.DB);
     const existing = await db
       .select()
@@ -962,16 +982,7 @@ liffSpecialEventsRouter.delete("/:specialEventId", async (c) => {
     }
 
     const access = await resolveCallerTeamAccess(c);
-    const isCreator = Boolean(
-      existing.createdByUserId &&
-        access.candidateUserIds.includes(existing.createdByUserId)
-    );
-    if (
-      !access.canEditScheduleForTeam(existing.teamId) &&
-      !access.canManagePlayersForTeam(existing.teamId) &&
-      !access.canManageTeamId(existing.teamId) &&
-      !isCreator
-    ) {
+    if (!canManageSpecialEvents(access, existing.teamId, existing.createdByUserId)) {
       return c.json(
         {
           success: false,
@@ -981,14 +992,19 @@ liffSpecialEventsRouter.delete("/:specialEventId", async (c) => {
       );
     }
 
-    await db
-      .delete(teamSpecialEvents)
-      .where(
-        and(
-          eq(teamSpecialEvents.id, specialEventId),
-          eq(teamSpecialEvents.teamId, existing.teamId)
-        )
-      );
+    await db.batch([
+      db
+        .delete(teamSpecialEventResponses)
+        .where(eq(teamSpecialEventResponses.specialEventId, specialEventId)),
+      db
+        .delete(teamSpecialEvents)
+        .where(
+          and(
+            eq(teamSpecialEvents.id, specialEventId),
+            eq(teamSpecialEvents.teamId, existing.teamId)
+          )
+        ),
+    ]);
 
     return c.json({ success: true });
   } catch (err: unknown) {
@@ -1039,6 +1055,7 @@ liffSpecialEventsRouter.post("/:specialEventId/respond", async (c) => {
       });
     }
 
+    await ensureAllSchemasOnce(c.env.DB);
     const db = drizzle(c.env.DB);
     const existingEvent = await db
       .select()
@@ -1058,22 +1075,96 @@ liffSpecialEventsRouter.post("/:specialEventId/respond", async (c) => {
       return c.json({ success: false, error: "回答権限がありません" }, 403);
     }
 
-    if (existingEvent.status !== "open") {
-      const canOverrideClosed =
-        access.canEditScheduleForTeam(existingEvent.teamId) ||
-        access.canManagePlayersForTeam(existingEvent.teamId) ||
-        access.canManageTeamId(existingEvent.teamId) ||
-        Boolean(
-          existingEvent.createdByUserId &&
-            access.candidateUserIds.includes(existingEvent.createdByUserId)
-        );
-      if (!canOverrideClosed) {
+    const isEventManager = canManageSpecialEvents(
+      access,
+      existingEvent.teamId,
+      existingEvent.createdByUserId
+    );
+
+    if (existingEvent.status !== "open" && !isEventManager) {
+      return c.json(
+        {
+          success: false,
+          error: "このイベントは受付を締め切っています（変更は幹事へご連絡ください）",
+        },
+        400
+      );
+    }
+
+    const updaterName = resolveCallerDisplayName(access, body.updatedByName);
+
+    if (!isEventManager) {
+      const todayKey = getTodayJstDateKey();
+      const [playerRows, memberRows, relationRows, condPeriodRows] =
+        await db.batch([
+          db
+            .select({
+              id: players.id,
+              name: players.name,
+              nameKana: players.nameKana,
+              uniformNumber: players.uniformNumber,
+              userId: players.userId,
+              isActive: players.isActive,
+              conditionStatus: players.conditionStatus,
+            })
+            .from(players)
+            .where(eq(players.teamId, existingEvent.teamId)),
+          db
+            .select({
+              id: teamMembers.id,
+              userId: teamMembers.userId,
+              name: teamMembers.name,
+              nameKana: teamMembers.nameKana,
+              memberType: teamMembers.memberType,
+              role: teamMembers.role,
+              subRoles: teamMembers.subRoles,
+              status: teamMembers.status,
+            })
+            .from(teamMembers)
+            .where(eq(teamMembers.teamId, existingEvent.teamId)),
+          db
+            .select({
+              parentId: parentChildRelations.parentId,
+              childId: parentChildRelations.childId,
+            })
+            .from(parentChildRelations)
+            .where(eq(parentChildRelations.teamId, existingEvent.teamId)),
+          db
+            .select({
+              id: playerConditionPeriods.id,
+              playerId: playerConditionPeriods.playerId,
+              status: playerConditionPeriods.status,
+              startDate: playerConditionPeriods.startDate,
+              endDate: playerConditionPeriods.endDate,
+            })
+            .from(playerConditionPeriods)
+            .where(eq(playerConditionPeriods.teamId, existingEvent.teamId)),
+        ]);
+
+      const condMap = buildConditionMapFromRows(condPeriodRows);
+      const enrichedPlayers = playerRows.map((p) => ({
+        ...p,
+        conditionPeriods: condMap.get(p.id) || [],
+      }));
+
+      const roster = buildTeamHouseholdUnits({
+        players: enrichedPlayers,
+        teamMembers: memberRows,
+        relations: relationRows,
+        candidateUserIds: access.candidateUserIds,
+        callerUserName: updaterName,
+        dateKey: existingEvent.eventDate || todayKey,
+        todayKey,
+        includeStaff: existingEvent.includeStaff !== false,
+      });
+
+      if (!roster.myHouseholdKey || householdKey !== roster.myHouseholdKey) {
         return c.json(
           {
             success: false,
-            error: "このイベントは受付を締め切っています（変更は幹事へご連絡ください）",
+            error: "他のご家庭の回答を代理入力する権限がありません",
           },
-          400
+          403
         );
       }
     }
@@ -1099,7 +1190,6 @@ liffSpecialEventsRouter.post("/:specialEventId/respond", async (c) => {
     const dateVotes = normalizeDateVotesList(body.dateVotes);
     const surveyAnswers = normalizeSurveyAnswersMap(body.surveyAnswers);
     const comment = (body.comment || "").trim().slice(0, 500);
-    const updaterName = resolveCallerDisplayName(access, body.updatedByName);
     const now = new Date();
     const responseId = `sper_${crypto.randomUUID().replace(/-/g, "")}`;
 

@@ -4,6 +4,7 @@ import {
   applyUrlToggleToEditedText,
   composeTextWithOptionalUrl,
 } from "@/components/liff/LineTextShareModal";
+import { buildShareableLiffPageUrl } from "@/lib/liff/liff-client";
 
 describe("LineTextShareModal text/URL helpers", () => {
   const sampleUrl = "https://liff.line.me/2000000000-abcdef/schedule?teamId=team-1";
@@ -36,5 +37,15 @@ describe("LineTextShareModal text/URL helpers", () => {
       false
     );
     expect(withoutUrl).toBe(edited);
+  });
+
+  it("merges embedded ?query in pathname cleanly with teamId without producing double '?'", () => {
+    const built = buildShareableLiffPageUrl({
+      pathname: "/liff/events?id=ev-123",
+      teamId: "team-abc",
+      inheritCurrentSearch: false,
+    });
+    expect(built).toContain("/events?id=ev-123&teamId=team-abc");
+    expect((built.match(/\?/g) || []).length).toBe(1);
   });
 });

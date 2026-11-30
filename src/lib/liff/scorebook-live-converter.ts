@@ -5,6 +5,7 @@ import {
 } from "@/lib/liff/scorebook-fielding";
 import {
   reconcileSheetExcessOutsDeterministically,
+  resolveEffectiveBattingCycleLength,
   syncSheetAtBatsWithStructure,
 } from "@/lib/liff/scorebook-validator";
 import {
@@ -651,10 +652,11 @@ function classifyLivePlayEntry(
   }
   if (explicitCode === "sac_fly" || /犠飛|犠牲フライ/.test(text)) {
     const dir = /^[7-9]$/.test(posDigit) ? posDigit : posDigit || "8";
+    const isFoul = /邪|ファウル/.test(text);
     return {
       resultCode: "sac_fly",
       resultLabel: text || "犠飛",
-      battedDirection: `F${dir}`,
+      battedDirection: isFoul ? `${dir}SF` : dir,
       isHit: false,
       isError: false,
       outsInPlay: Math.max(1, outsDelta),
@@ -721,17 +723,43 @@ function classifyLivePlayEntry(
     explicitCode === "double_play" ||
     /併殺|ゲッツー/.test(text)
   ) {
-    const isAerial = /ライナー|フライ|飛/.test(text);
-    const p = posDigit || "6";
-    const dpDir = isAerial
-      ? `L${p}`
-      : p === "4"
-      ? "4-6-3"
-      : p === "5"
-      ? "5-4-3"
-      : p === "1"
-      ? "1-6-3"
-      : "6-4-3";
+    const isLiner = /ライナー|直/.test(text);
+    const isFoul = /邪|ファウル/.test(text);
+    const isAerial = isLiner || isFoul || /フライ|飛/.test(text);
+    const p = posDigit || (isAerial && !isLiner ? "8" : "6");
+    let dpDir: string;
+    if (isAerial) {
+      const isOutfield = p === "7" || p === "8" || p === "9";
+      const throwTarget = runnersBefore.includes(3)
+        ? "2"
+        : runnersBefore.includes(1)
+        ? p === "3"
+          ? "6"
+          : "3"
+        : runnersBefore.includes(2)
+        ? p === "6"
+          ? "4"
+          : "6"
+        : isOutfield
+        ? "2"
+        : p === "3"
+        ? "6"
+        : "3";
+      dpDir = isLiner
+        ? `${p}L-${throwTarget}`
+        : isFoul
+        ? `${p}F-${throwTarget}`
+        : `${p}-${throwTarget}`;
+    } else {
+      dpDir =
+        p === "4"
+          ? "4-6-3"
+          : p === "5"
+          ? "5-4-3"
+          : p === "1"
+          ? "1-6-3"
+          : "6-4-3";
+    }
     return {
       resultCode: "double_play",
       resultLabel: text || "併殺打",
@@ -771,7 +799,7 @@ function classifyLivePlayEntry(
     const isLiner = /ライナー|直/.test(text);
     const isFoul = /邪|ファウル/.test(text);
     const p = posDigit || "8";
-    const dirToken = isLiner ? `L${p}` : isFoul ? `FF${p}` : `F${p}`;
+    const dirToken = isLiner ? `${p}L` : isFoul ? `${p}F` : p;
     return {
       resultCode: "flyout",
       resultLabel: text || (isLiner ? "ライナー" : "飛球"),
@@ -1311,7 +1339,9 @@ export function convertLiveReportToScorebookDraft(params: {
     const isMyBatting = isMyTop ? targetIsTop : !targetIsTop;
     const sideBatters = isMyBatting ? myBatters : oppBatters;
     const defendingPitchers = isMyBatting ? oppPitchers : myPitchers;
-    const lineupLen = Math.max(9, sideBatters.length);
+    const lineupLen = resolveEffectiveBattingCycleLength({
+      batters: sideBatters,
+    });
 
     const sideHalves = doc.halfInnings
       .filter((h) => h.isBottom === !targetIsTop)

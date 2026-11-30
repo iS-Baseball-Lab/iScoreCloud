@@ -1803,7 +1803,7 @@ export function Step1MatchAndImages({
         ) : (
           <div className="p-3 rounded-2xl bg-muted border border-border space-y-2.5">
             <p className="text-[11px] font-bold text-muted-foreground leading-relaxed">
-              現在は標準の早稲田式・成美堂式ルールで解析します。お使いのスコアブック記載例を
+              現在は一般的な4分割スコア記号ルールで解析します。お使いのスコアブック記載例を
               <strong className="text-foreground font-black">
                 「スコア設定」に1度登録しておけば、毎回添付する手間なく自動適用
               </strong>

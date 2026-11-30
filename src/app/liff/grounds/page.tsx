@@ -10,7 +10,13 @@ import {
   type LiffSelectOption,
 } from "@/components/liff/LiffSelect";
 import { useLiff, useLiffPermissions } from "@/components/liff/LiffProvider";
-import { invalidateLiffApiCache, peekLiffApiCache } from "@/lib/liff/api-cache";
+import { LiffDataLoadErrorCard } from "@/components/liff/LiffDataLoadErrorCard";
+import {
+  fetchLiffJsonSWR,
+  invalidateLiffApiCache,
+  peekLiffApiCache,
+} from "@/lib/liff/api-cache";
+import { openExternalUrlInDefaultBrowser } from "@/lib/liff/external-link";
 import {
   buildGoogleMapsEmbedFromUrl,
   extractDirectionsTargetFromUrl,
@@ -342,7 +348,7 @@ export default function LiffGroundsPage() {
       venues?: VenueInfo[];
       canCreate?: boolean;
       canUseAiLookup?: boolean;
-    }>(`/api/liff/grounds?teamId=${tid}`);
+    }>(`/api/liff/grounds?teamId=${encodeURIComponent(tid)}`);
   }, [currentTeam?.id]);
 
   const [venues, setVenues] = useState<VenueInfo[]>(
@@ -369,6 +375,11 @@ export default function LiffGroundsPage() {
   const [isLoading, setIsLoading] = useState<boolean>(
     () => !initialCachedGrounds?.venues
   );
+  const [loadError, setLoadError] = useState<boolean>(false);
+  const hasGroundsDataRef = useRef<boolean>(
+    Boolean(initialCachedGrounds?.venues)
+  );
+  const prevTeamIdRef = useRef<string | undefined>(currentTeam?.id);
   const [selectedCategory, setSelectedCategory] = useState<string>("all");
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -417,64 +428,118 @@ export default function LiffGroundsPage() {
     setMounted(true);
   }, []);
 
-  useEffect(() => {
-    setServerCanCreate(null);
-    setServerCanUseAi(null);
-    setIsModalOpen(false);
-    setEditingVenue(null);
-    setDeleteTarget(null);
-    setAiCandidate(null);
-  }, [currentTeam?.id]);
+  const applyGroundsPayload = useCallback(
+    (data: {
+      success?: boolean;
+      venues?: VenueInfo[];
+      canCreate?: boolean;
+      canUseAiLookup?: boolean;
+    }) => {
+      hasGroundsDataRef.current = true;
+      setLoadError(false);
+      if (Array.isArray(data.venues)) {
+        setVenues(data.venues);
+      }
+      if (typeof data.canCreate === "boolean") {
+        setServerCanCreate(data.canCreate);
+      }
+      if (typeof data.canUseAiLookup === "boolean") {
+        setServerCanUseAi(data.canUseAiLookup);
+      }
+    },
+    []
+  );
 
-  const loadGrounds = useCallback(async () => {
-    try {
-      const teamId = currentTeam?.id || "demo-team";
-      const url = `/api/liff/grounds?teamId=${teamId}`;
-      const cached = peekLiffApiCache<{
+  useEffect(() => {
+    const nextTeamId = currentTeam?.id;
+    if (!nextTeamId) return;
+    if (prevTeamIdRef.current && prevTeamIdRef.current !== nextTeamId) {
+      setIsModalOpen(false);
+      setEditingVenue(null);
+      setDeleteTarget(null);
+      setAiCandidate(null);
+      const nextCached = peekLiffApiCache<{
         success: boolean;
         venues?: VenueInfo[];
         canCreate?: boolean;
         canUseAiLookup?: boolean;
-      }>(url);
-      if (cached?.venues) {
-        setVenues(cached.venues);
-        if (typeof cached.canCreate === "boolean") {
-          setServerCanCreate(cached.canCreate);
-        }
-        if (typeof cached.canUseAiLookup === "boolean") {
-          setServerCanUseAi(cached.canUseAiLookup);
-        }
+      }>(`/api/liff/grounds?teamId=${encodeURIComponent(nextTeamId)}`);
+      if (nextCached && Array.isArray(nextCached.venues)) {
+        applyGroundsPayload(nextCached);
         setIsLoading(false);
       } else {
+        hasGroundsDataRef.current = false;
+        setVenues([]);
+        setServerCanCreate(null);
+        setServerCanUseAi(null);
+        setLoadError(false);
         setIsLoading(true);
       }
-      const res = await fetch(url);
-      if (res.ok) {
-        const data = (await res.json()) as {
+    }
+    prevTeamIdRef.current = nextTeamId;
+  }, [applyGroundsPayload, currentTeam?.id]);
+
+  const loadGrounds = useCallback(
+    async (bypassCache = false) => {
+      try {
+        const teamId =
+          currentTeam?.id ||
+          (typeof window !== "undefined"
+            ? localStorage.getItem("iscore_selectedTeamId") || "demo-team"
+            : "demo-team");
+        const url = `/api/liff/grounds?teamId=${encodeURIComponent(teamId)}`;
+        const cached = !bypassCache
+          ? peekLiffApiCache<{
+              success: boolean;
+              venues?: VenueInfo[];
+              canCreate?: boolean;
+              canUseAiLookup?: boolean;
+            }>(url)
+          : null;
+        if (cached && Array.isArray(cached.venues)) {
+          applyGroundsPayload(cached);
+          setIsLoading(false);
+        } else if (!hasGroundsDataRef.current) {
+          setIsLoading(true);
+        }
+        const data = await fetchLiffJsonSWR<{
           success: boolean;
           venues?: VenueInfo[];
           canCreate?: boolean;
           canUseAiLookup?: boolean;
-        };
-        if (Array.isArray(data.venues)) {
-          setVenues(data.venues);
+        }>(url, {
+          forceRefresh: bypassCache,
+          onRevalidate: (fresh) => {
+            if (fresh && fresh.success !== false && Array.isArray(fresh.venues)) {
+              applyGroundsPayload(fresh);
+            }
+          },
+        });
+        if (!data || data.success === false || !Array.isArray(data.venues)) {
+          if (!hasGroundsDataRef.current) {
+            setLoadError(true);
+          } else if (bypassCache) {
+            toast.error("球場・施設一覧の再取得に失敗しました");
+          }
+          return;
         }
-        if (typeof data.canCreate === "boolean") {
-          setServerCanCreate(data.canCreate);
+        applyGroundsPayload(data);
+      } catch (err) {
+        console.error("Failed to fetch grounds:", err);
+        if (!hasGroundsDataRef.current) {
+          setLoadError(true);
+        } else if (bypassCache) {
+          toast.error("球場・施設一覧の再取得に失敗しました");
         }
-        if (typeof data.canUseAiLookup === "boolean") {
-          setServerCanUseAi(data.canUseAiLookup);
-        }
+      } finally {
+        setIsLoading(false);
       }
-    } catch (err) {
-      console.error("Failed to fetch grounds:", err);
-    } finally {
-      setIsLoading(false);
-    }
-  }, [currentTeam?.id]);
+    },
+    [applyGroundsPayload, currentTeam?.id]
+  );
 
   useEffect(() => {
-    loadGrounds();
+    void loadGrounds();
   }, [loadGrounds]);
 
   const getCurrentFieldValue = useCallback(
@@ -831,10 +896,14 @@ export default function LiffGroundsPage() {
         toast.success("新しい球場・施設を登録しました");
       }
 
-      invalidateLiffApiCache();
+      invalidateLiffApiCache("/api/liff/grounds");
+      invalidateLiffApiCache("/api/liff/hub");
+      invalidateLiffApiCache("/api/liff/team-info");
+      invalidateLiffApiCache("/api/liff/matches");
+      invalidateLiffApiCache("/api/matches/");
       setIsModalOpen(false);
       setAiCandidate(null);
-      await loadGrounds();
+      await loadGrounds(true);
     } catch (err: unknown) {
       console.error(err);
       toast.error(err instanceof Error ? err.message : "保存に失敗しました");
@@ -861,10 +930,14 @@ export default function LiffGroundsPage() {
       const data = (await res.json()) as { success: boolean; error?: string };
       if (!data.success) throw new Error(data.error || "削除に失敗しました");
 
-      invalidateLiffApiCache();
+      invalidateLiffApiCache("/api/liff/grounds");
+      invalidateLiffApiCache("/api/liff/hub");
+      invalidateLiffApiCache("/api/liff/team-info");
+      invalidateLiffApiCache("/api/liff/matches");
+      invalidateLiffApiCache("/api/matches/");
       toast.success("球場・施設を削除しました");
       setDeleteTarget(null);
-      await loadGrounds();
+      await loadGrounds(true);
     } catch (err: unknown) {
       console.error(err);
       toast.error(err instanceof Error ? err.message : "削除に失敗しました");
@@ -883,6 +956,13 @@ export default function LiffGroundsPage() {
       setCopiedId((prev) => (prev === id ? null : prev));
     }, 2000);
   };
+
+  const handleOpenExternalMapLink = useCallback((rawUrl: string) => {
+    const check = validateSafeHttpUrl(rawUrl, { allowEmpty: false });
+    if (check.ok && check.url) {
+      openExternalUrlInDefaultBrowser(check.url);
+    }
+  }, []);
 
   // 各カテゴリの件数集計
   const categoryCounts = useMemo(() => {
@@ -1039,6 +1119,12 @@ export default function LiffGroundsPage() {
             <Loader2 className="w-6 h-6 animate-spin text-primary" />
             <span className="text-xs font-bold">球場・施設情報を読み込み中...</span>
           </div>
+        ) : loadError && venues.length === 0 ? (
+          <LiffDataLoadErrorCard
+            title="球場・施設データを読み込めませんでした"
+            onRetry={() => void loadGrounds(true)}
+            isRetrying={isLoading}
+          />
         ) : filteredVenues.length === 0 ? (
           <div className="rounded-2xl border border-border bg-card shadow-xs overflow-hidden p-8 text-center space-y-3">
             <div className="w-12 h-12 rounded-2xl bg-teal-500/12 flex items-center justify-center mx-auto text-teal-600 dark:text-teal-400">
@@ -1201,25 +1287,23 @@ export default function LiffGroundsPage() {
 
                     {/* 🗺️ ナビ・地図起動フッターバー */}
                     <div className="pt-2 border-t border-border flex items-center justify-end gap-2">
-                      <a
-                        href={navUrls.externalMapUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="flex items-center gap-1 px-3 py-1.5 rounded-xl bg-[#1A73E8] text-white hover:bg-[#1557B0] text-xs font-black active:scale-95 shadow-xs transition-all"
+                      <button
+                        type="button"
+                        onClick={() => handleOpenExternalMapLink(navUrls.externalMapUrl)}
+                        className="flex items-center gap-1 px-3 py-1.5 rounded-xl bg-[#1A73E8] text-white hover:bg-[#1557B0] text-xs font-black active:scale-95 shadow-xs transition-all cursor-pointer"
                       >
                         <Navigation className="w-3.5 h-3.5" />
                         <span>Google Map</span>
-                      </a>
-                      <a
-                        href={navUrls.directionsUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="flex items-center gap-1 px-3 py-1.5 rounded-xl bg-primary/12 text-primary border border-primary/25 hover:bg-primary/18 text-xs font-black active:scale-95 transition-all"
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleOpenExternalMapLink(navUrls.directionsUrl)}
+                        className="flex items-center gap-1 px-3 py-1.5 rounded-xl bg-primary/12 text-primary border border-primary/25 hover:bg-primary/18 text-xs font-black active:scale-95 transition-all cursor-pointer"
                         title="ナビ案内を開始"
                       >
                         <Compass className="w-3.5 h-3.5" />
                         <span>ルート案内</span>
-                      </a>
+                      </button>
                     </div>
                   </div>
                 </div>
@@ -1249,7 +1333,7 @@ export default function LiffGroundsPage() {
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl border border-border bg-card shadow-xl overflow-hidden max-h-[90dvh] flex flex-col animate-in slide-in-from-bottom-4 sm:zoom-in-95 duration-200"
+            className="w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl border border-border bg-card shadow-xl overflow-hidden max-h-[88dvh] flex flex-col animate-in slide-in-from-bottom-4 sm:zoom-in-95 duration-200"
           >
             <div className="bg-[#0f172a] text-slate-50 border-b-[3px] border-teal-500 px-4 py-3 flex items-center justify-between shrink-0">
               <div className="flex items-center gap-2.5">
@@ -1596,6 +1680,11 @@ export default function LiffGroundsPage() {
                           </span>
                           <div className="flex flex-wrap gap-1.5">
                             {aiCandidate.sources.map((src) => {
+                              const urlCheck = validateSafeHttpUrl(src.url, {
+                                allowEmpty: false,
+                              });
+                              if (!urlCheck.ok || !urlCheck.url) return null;
+                              const safeSourceUrl = urlCheck.url;
                               const badgeClass =
                                 src.kind === "maps"
                                   ? "border-[#1A73E8]/35 bg-[#1A73E8]/10 text-[#1A73E8] hover:bg-[#1A73E8]/15"
@@ -1605,19 +1694,20 @@ export default function LiffGroundsPage() {
                               const prefixLabel =
                                 src.kind === "official" ? "🏛️ 公式: " : "";
                               return (
-                                <a
-                                  key={src.url}
-                                  href={src.url}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[10px] font-bold max-w-full truncate transition-colors ${badgeClass}`}
+                                <button
+                                  key={safeSourceUrl}
+                                  type="button"
+                                  onClick={() =>
+                                    openExternalUrlInDefaultBrowser(safeSourceUrl)
+                                  }
+                                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[10px] font-bold max-w-full truncate transition-colors cursor-pointer ${badgeClass}`}
                                 >
                                   <ExternalLink className="w-3 h-3 shrink-0" />
                                   <span className="truncate">
                                     {prefixLabel}
                                     {src.title}
                                   </span>
-                                </a>
+                                </button>
                               );
                             })}
                           </div>
@@ -1802,12 +1892,17 @@ export default function LiffGroundsPage() {
       {/* 🗑️ 削除確認モーダル */}
       {/* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */}
       {mounted && deleteTarget && createPortal(
-        <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-slate-950/60 animate-in fade-in duration-200">
+        <div
+          onClick={() => {
+            if (!isSubmitting) setDeleteTarget(null);
+          }}
+          className="fixed inset-0 z-[9999] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/60 animate-in fade-in duration-200"
+        >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-sm rounded-2xl border border-border bg-card shadow-xl overflow-hidden animate-in zoom-in-95 duration-200"
+            className="w-full sm:max-w-sm rounded-t-2xl sm:rounded-2xl border border-border bg-card shadow-xl overflow-hidden max-h-[88dvh] flex flex-col animate-in slide-in-from-bottom-4 sm:zoom-in-95 duration-200"
           >
-            <div className="bg-[#0f172a] text-slate-50 border-b-[3px] border-rose-500 px-4 py-3 flex items-center justify-between">
+            <div className="bg-[#0f172a] text-slate-50 border-b-[3px] border-rose-500 px-4 py-3 flex items-center justify-between shrink-0">
               <div className="flex items-center gap-2.5">
                 <span className="w-8 h-8 rounded-xl bg-rose-500/20 text-rose-300 border border-rose-400/30 flex items-center justify-center shrink-0">
                   <AlertCircle className="w-4 h-4" />
@@ -1831,7 +1926,7 @@ export default function LiffGroundsPage() {
               </button>
             </div>
 
-            <div className="p-5 space-y-4">
+            <div className="p-5 space-y-4 overflow-y-auto flex-1 overscroll-contain">
               <div className="p-3 rounded-2xl bg-muted border border-border text-xs font-bold text-foreground">
                 {deleteTarget.name}
               </div>
@@ -1839,35 +1934,35 @@ export default function LiffGroundsPage() {
               <p className="text-xs text-muted-foreground leading-relaxed">
                 この球場・施設を一覧から削除してもよろしいですか？
               </p>
+            </div>
 
-              <div className="flex items-center justify-end gap-2 pt-2 border-t border-border">
-                <button
-                  type="button"
-                  onClick={() => setDeleteTarget(null)}
-                  disabled={isSubmitting}
-                  className="px-4 py-2 rounded-xl border border-border bg-card hover:bg-muted text-xs font-bold transition-colors cursor-pointer"
-                >
-                  キャンセル
-                </button>
-                <button
-                  type="button"
-                  onClick={handleDeleteVenue}
-                  disabled={isSubmitting}
-                  className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-black shadow-xs active:scale-95 transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                >
-                  {isSubmitting ? (
-                    <>
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      <span>削除中...</span>
-                    </>
-                  ) : (
-                    <>
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>削除する</span>
-                    </>
-                  )}
-                </button>
-              </div>
+            <div className="px-4 sm:px-5 pt-3 pb-[max(env(safe-area-inset-bottom),20px)] sm:pb-3.5 border-t border-border bg-card flex items-center justify-end gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setDeleteTarget(null)}
+                disabled={isSubmitting}
+                className="px-4 py-2.5 rounded-xl border border-border bg-card hover:bg-muted text-xs font-bold transition-colors cursor-pointer"
+              >
+                キャンセル
+              </button>
+              <button
+                type="button"
+                onClick={handleDeleteVenue}
+                disabled={isSubmitting}
+                className="px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-black shadow-xs active:scale-95 transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                {isSubmitting ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>削除中...</span>
+                  </>
+                ) : (
+                  <>
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>削除する</span>
+                  </>
+                )}
+              </button>
             </div>
           </div>
         </div>,

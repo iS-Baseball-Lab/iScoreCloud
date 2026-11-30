@@ -3,9 +3,10 @@ import { Hono } from 'hono';
 import { drizzle } from 'drizzle-orm/d1';
 import { eq, and } from 'drizzle-orm';
 import { teamEquipments, eventEquipments } from '@/db/schema/equipment';
-import { teamMembers } from '@/db/schema/team';
+import { teamMembers, teams } from '@/db/schema/team';
 import { events } from '@/db/schema/attendance';
 import { eventCarpools } from '@/db/schema/carpool';
+import { parseEquipmentSetsJson } from '@/lib/liff/equipment-sets-schema';
 import { resolveCallerTeamAccess } from '@/lib/team-access';
 import type { WorkerEnv } from '@/types/api';
 
@@ -58,7 +59,7 @@ app.post('/', async (c) => {
     }
 
     const access = await resolveCallerTeamAccess(c);
-    if (!access.canMutateTeamData(teamId)) {
+    if (!access.canManageTeamId(teamId)) {
       return c.json({ success: false, error: "このチームの道具マスタを編集する権限がありません。" }, 403);
     }
 
@@ -116,12 +117,33 @@ app.delete('/:id', async (c) => {
     }
 
     const access = await resolveCallerTeamAccess(c);
-    if (!access.canMutateTeamData(existing.teamId)) {
+    if (!access.canManageTeamId(existing.teamId)) {
       return c.json({ success: false, error: "このチームの道具マスタを削除する権限がありません。" }, 403);
     }
 
-    await db.delete(teamEquipments)
-      .where(and(eq(teamEquipments.id, id), eq(teamEquipments.teamId, existing.teamId)));
+    const teamRow = await db
+      .select({ equipmentSetsJson: teams.equipmentSetsJson })
+      .from(teams)
+      .where(eq(teams.id, existing.teamId))
+      .get();
+
+    await db.batch([
+      db.delete(eventEquipments).where(eq(eventEquipments.equipmentId, id)),
+      db.delete(teamEquipments)
+        .where(and(eq(teamEquipments.id, id), eq(teamEquipments.teamId, existing.teamId))),
+    ]);
+
+    if (teamRow?.equipmentSetsJson) {
+      const existingSets = parseEquipmentSetsJson(teamRow.equipmentSetsJson);
+      const cleanedSets = existingSets.map((s) => ({
+        ...s,
+        equipmentIds: s.equipmentIds.filter((eqId) => eqId !== id),
+      }));
+      await db
+        .update(teams)
+        .set({ equipmentSetsJson: JSON.stringify(cleanedSets) })
+        .where(eq(teams.id, existing.teamId));
+    }
 
     return c.json({ success: true });
   } catch (err: unknown) {

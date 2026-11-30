@@ -5,6 +5,7 @@ import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import {
   matches,
   organizations,
+  playerConditionPeriods,
   players,
   teamLinks,
   teamMembers,
@@ -14,6 +15,12 @@ import {
   venues,
 } from "@/db/schema";
 import { ensureAllSchemasOnce } from "@/lib/db-helper";
+import {
+  getTodayJstDateKey,
+  isNonActiveConditionStatus,
+  resolveEffectivePlayerConditionOnDate,
+  type PlayerConditionPeriod,
+} from "@/lib/liff/player-condition";
 import {
   GRADE_AGE_PRESETS_ADULT,
   GRADE_AGE_PRESETS_YOUTH,
@@ -36,7 +43,6 @@ import {
 import { parseSubLinksJson } from "@/lib/liff/team-links-schema";
 import {
   canManageSystem,
-  canManageTeam,
   parseTeamRoleDefinitions,
   resolveRoleLabel,
   ROLES,
@@ -400,6 +406,7 @@ liffTeamInfoRouter.get("/", async (c) => {
     const [
       siblingRows,
       teamPlayerRows,
+      conditionPeriodRows,
       memberRows,
       roleSettingRows,
       venueRows,
@@ -443,6 +450,18 @@ liffTeamInfoRouter.get("/", async (c) => {
         })
         .from(players)
         .where(eq(players.teamId, rawTeamId))
+        .all(),
+      db
+        .select({
+          id: playerConditionPeriods.id,
+          playerId: playerConditionPeriods.playerId,
+          status: playerConditionPeriods.status,
+          startDate: playerConditionPeriods.startDate,
+          endDate: playerConditionPeriods.endDate,
+          updatedAt: playerConditionPeriods.updatedAt,
+        })
+        .from(playerConditionPeriods)
+        .where(eq(playerConditionPeriods.teamId, rawTeamId))
         .all(),
       db
         .select({
@@ -554,10 +573,38 @@ liffTeamInfoRouter.get("/", async (c) => {
     const activePlayers = teamPlayerRows.filter((p) => p.isActive !== false);
     squadPlayerCounts.set(rawTeamId, activePlayers.length);
 
+    const periodsByPlayer = new Map<string, PlayerConditionPeriod[]>();
+    for (const cp of conditionPeriodRows) {
+      if (!isNonActiveConditionStatus(cp.status)) continue;
+      const list = periodsByPlayer.get(cp.playerId) || [];
+      const updatedSec =
+        cp.updatedAt instanceof Date
+          ? Math.floor(cp.updatedAt.getTime() / 1000)
+          : typeof cp.updatedAt === "number"
+          ? cp.updatedAt
+          : 0;
+      list.push({
+        id: cp.id,
+        playerId: cp.playerId,
+        status: cp.status,
+        startDate: cp.startDate,
+        endDate: cp.endDate || null,
+        updatedAt: updatedSec,
+      });
+      periodsByPlayer.set(cp.playerId, list);
+    }
+    const todayKey = getTodayJstDateKey();
+
     let onLeavePlayerCount = 0;
     const gradeMap = new Map<string, number>();
     for (const p of activePlayers) {
-      if ((p.conditionStatus || "").toLowerCase() === "on_leave") {
+      const resolvedCond = resolveEffectivePlayerConditionOnDate({
+        conditionPeriods: periodsByPlayer.get(p.id) || [],
+        fallbackStatus: p.conditionStatus,
+        dateKey: todayKey,
+        todayKey,
+      });
+      if (resolvedCond.status === "on_leave") {
         onLeavePlayerCount += 1;
       }
       const details = parsePlayerProfileDetails(p.profileDetails);
@@ -838,8 +885,8 @@ liffTeamInfoRouter.put("/", async (c) => {
       access.isSystemAdmin ||
       access.canManageTeamId(rawTeamId) ||
       access.canManagePlayersForTeam(rawTeamId) ||
-      canManageSystem(myRole, subRoles) ||
-      canManageTeam(myRole, subRoles);
+      access.canManageOpsForTeam(rawTeamId) ||
+      canManageSystem(myRole, subRoles);
 
     if (!canEdit) {
       return c.json(

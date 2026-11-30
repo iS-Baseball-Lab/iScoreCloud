@@ -758,8 +758,8 @@ function buildChartColumns(
         isInningEndCell: true,
         segments: fcResidualSegs,
         atBatSeed: {
-          resultCode: "fc",
-          battedDirection: "6-",
+          resultCode: "groundout",
+          battedDirection: "6-4B",
         },
       }),
     },

@@ -1,6 +1,17 @@
 // filepath: src/api/teams/players.ts
 import { Hono, type Context } from "hono";
+import { drizzle } from "drizzle-orm/d1";
+import { and, eq } from "drizzle-orm";
+import {
+  eventCarpoolRiders,
+  teamFeeRecords,
+  teamUmpireProfiles,
+} from "@/db/schema";
 import { ensurePlayerProfileColumns } from "@/lib/db-helper";
+import {
+  computeLiveReportPitchCounts,
+  sanitizeLiveReportDocument,
+} from "@/lib/liff/live-report-v2";
 import {
   comparePlayersByConditionAndUniform,
   getTodayJstDateKey,
@@ -17,6 +28,7 @@ import {
   cleanupPreJoinMatchAttendance,
   loadTeamPlayerConditionPeriodsMap,
 } from "@/lib/player-roster-cleanup";
+import { deleteR2UrlsSafely } from "@/lib/r2-cleanup";
 import { resolveCallerTeamAccess } from "@/lib/team-access";
 import type { WorkerEnv } from "@/types/api";
 
@@ -59,7 +71,9 @@ export async function computeRecentPitchWorkloadByPlayerId(
   Map<
     string,
     {
+      todayPitches: number;
       yesterdayPitches: number;
+      twoDaysAgoPitches: number;
       last7DaysPitches: number;
       lastPitchedDate: string | null;
       lastPitchedPitches: number;
@@ -69,7 +83,9 @@ export async function computeRecentPitchWorkloadByPlayerId(
   const result = new Map<
     string,
     {
+      todayPitches: number;
       yesterdayPitches: number;
+      twoDaysAgoPitches: number;
       last7DaysPitches: number;
       lastPitchedDate: string | null;
       lastPitchedPitches: number;
@@ -91,8 +107,10 @@ export async function computeRecentPitchWorkloadByPlayerId(
 
     const refMs = parseIsoDayMs(referenceDateKey);
     if (refMs === null) return result;
-    const yesterdayMs = refMs - 86_400_000;
-    const window7StartMs = refMs - 7 * 86_400_000;
+    const DAY_MS = 86_400_000;
+    const yesterdayMs = refMs - DAY_MS;
+    const twoDaysAgoMs = refMs - 2 * DAY_MS;
+    const window7StartMs = refMs - 7 * DAY_MS;
 
     const matchRowsRes = await d1
       .prepare(
@@ -125,55 +143,77 @@ export async function computeRecentPitchWorkloadByPlayerId(
     if (candidateMatches.length === 0) return result;
 
     const matchIds = candidateMatches.map((m) => m.id);
-    const placeholders = matchIds.map(() => "?").join(",");
+    const abRowsAll: Array<{
+      atBatId: string;
+      matchId: string;
+      pitcherId: string;
+      pitchCount: number;
+    }> = [];
+    const snapRowsAll: Array<{
+      matchId: string;
+      topJson: string | null;
+      bottomJson: string | null;
+    }> = [];
+    const liveRowsAll: Array<{
+      matchId: string;
+      reportJson: string | null;
+    }> = [];
 
-    const [abRes, snapRes, liveRes] = await Promise.all([
-      d1
-        .prepare(
-          `SELECT
-             ab.id AS atBatId,
-             ab.match_id AS matchId,
-             ab.pitcher_id AS pitcherId,
-             COUNT(CASE
-               WHEN p.id IS NOT NULL
-                AND p.result NOT LIKE 'pickoff%'
-                AND p.result != 'balk'
-               THEN 1
-             END) AS pitchCount
-           FROM at_bats ab
-           LEFT JOIN pitches p ON p.at_bat_id = ab.id
-           WHERE ab.match_id IN (${placeholders})
-             AND ab.pitcher_id IS NOT NULL
-           GROUP BY ab.id, ab.match_id, ab.pitcher_id`
-        )
-        .bind(...matchIds)
-        .all<{
-          atBatId: string;
-          matchId: string;
-          pitcherId: string;
-          pitchCount: number;
-        }>(),
-      d1
-        .prepare(
-          `SELECT match_id AS matchId, top_at_bats_json AS topJson, bottom_at_bats_json AS bottomJson
-           FROM match_scorebook_snapshots
-           WHERE match_id IN (${placeholders})`
-        )
-        .bind(...matchIds)
-        .all<{
-          matchId: string;
-          topJson: string | null;
-          bottomJson: string | null;
-        }>(),
-      d1
-        .prepare(
-          `SELECT match_id AS matchId, report_json AS reportJson
-           FROM match_live_reports
-           WHERE match_id IN (${placeholders})`
-        )
-        .bind(...matchIds)
-        .all<{ matchId: string; reportJson: string | null }>(),
-    ]);
+    const CHUNK_SIZE = 80;
+    for (let i = 0; i < matchIds.length; i += CHUNK_SIZE) {
+      const slice = matchIds.slice(i, i + CHUNK_SIZE);
+      const placeholders = slice.map(() => "?").join(",");
+      const [abRes, snapRes, liveRes] = await Promise.all([
+        d1
+          .prepare(
+            `SELECT
+               ab.id AS atBatId,
+               ab.match_id AS matchId,
+               ab.pitcher_id AS pitcherId,
+               COUNT(CASE
+                 WHEN p.id IS NOT NULL
+                  AND p.result NOT LIKE 'pickoff%'
+                  AND p.result != 'balk'
+                 THEN 1
+               END) AS pitchCount
+             FROM at_bats ab
+             LEFT JOIN pitches p ON p.at_bat_id = ab.id
+             WHERE ab.match_id IN (${placeholders})
+               AND ab.pitcher_id IS NOT NULL
+             GROUP BY ab.id, ab.match_id, ab.pitcher_id`
+          )
+          .bind(...slice)
+          .all<{
+            atBatId: string;
+            matchId: string;
+            pitcherId: string;
+            pitchCount: number;
+          }>(),
+        d1
+          .prepare(
+            `SELECT match_id AS matchId, top_at_bats_json AS topJson, bottom_at_bats_json AS bottomJson
+             FROM match_scorebook_snapshots
+             WHERE match_id IN (${placeholders})`
+          )
+          .bind(...slice)
+          .all<{
+            matchId: string;
+            topJson: string | null;
+            bottomJson: string | null;
+          }>(),
+        d1
+          .prepare(
+            `SELECT match_id AS matchId, report_json AS reportJson
+             FROM match_live_reports
+             WHERE match_id IN (${placeholders})`
+          )
+          .bind(...slice)
+          .all<{ matchId: string; reportJson: string | null }>(),
+      ]);
+      abRowsAll.push(...(abRes.results || []));
+      snapRowsAll.push(...(snapRes.results || []));
+      liveRowsAll.push(...(liveRes.results || []));
+    }
 
     // matchId -> Map<playerId, pitches>
     const perMatchPitchMap = new Map<string, Map<string, number>>();
@@ -188,17 +228,15 @@ export async function computeRecentPitchWorkloadByPlayerId(
     };
 
     const matchesWithDbAtBats = new Set<string>();
-    for (const row of abRes.results || []) {
+    for (const row of abRowsAll) {
       matchesWithDbAtBats.add(row.matchId);
       addMatchPitches(row.matchId, row.pitcherId, Number(row.pitchCount) || 0);
     }
 
     // DBの pitches 行が未保存（0件）の試合について snapshot 配列やライブ速報JSONから補完
-    const snapByMatchId = new Map(
-      (snapRes.results || []).map((s) => [s.matchId, s])
-    );
+    const snapByMatchId = new Map(snapRowsAll.map((s) => [s.matchId, s]));
     const liveByMatchId = new Map(
-      (liveRes.results || []).map((l) => [l.matchId, l.reportJson])
+      liveRowsAll.map((l) => [l.matchId, l.reportJson])
     );
 
     for (const m of candidateMatches) {
@@ -214,14 +252,31 @@ export async function computeRecentPitchWorkloadByPlayerId(
         if (rawJson) {
           try {
             const parsed = JSON.parse(rawJson) as Array<{
+              pitcherPlayerId?: string | null;
               pitcherId?: string | null;
+              midAtBatPriorPitcher?: {
+                playerId?: string | null;
+                ballsBeforeChange?: number;
+                strikesBeforeChange?: number;
+                pitchesThrownInAtBat?: number;
+              } | null;
+              midAtBatPriorPitcherId?: string | null;
+              priorPitcherPitchCount?: number;
               balls?: number;
               strikes?: number;
               pitches?: Array<{ result?: string } | string>;
             }>;
             if (Array.isArray(parsed)) {
               for (const ab of parsed) {
-                if (!ab?.pitcherId) continue;
+                if (!ab) continue;
+                const resolvedPitcherId =
+                  ab.pitcherPlayerId || ab.pitcherId || null;
+                const priorPitcherId =
+                  ab.midAtBatPriorPitcher?.playerId ||
+                  ab.midAtBatPriorPitcherId ||
+                  null;
+                if (!resolvedPitcherId && !priorPitcherId) continue;
+
                 const arrCount = Array.isArray(ab.pitches)
                   ? ab.pitches.filter((p) => {
                       const r = typeof p === "string" ? p : p?.result || "";
@@ -231,8 +286,32 @@ export async function computeRecentPitchWorkloadByPlayerId(
                 const fallbackCnt =
                   arrCount > 0
                     ? arrCount
-                    : Math.max(0, Number(ab.balls || 0) + Number(ab.strikes || 0));
-                addMatchPitches(m.id, ab.pitcherId, fallbackCnt);
+                    : Math.max(
+                        0,
+                        Number(ab.balls || 0) + Number(ab.strikes || 0)
+                      );
+
+                if (priorPitcherId && priorPitcherId !== resolvedPitcherId) {
+                  const rawPriorCnt = ab.midAtBatPriorPitcher
+                    ? ab.midAtBatPriorPitcher.pitchesThrownInAtBat ??
+                      Number(ab.midAtBatPriorPitcher.ballsBeforeChange || 0) +
+                        Number(ab.midAtBatPriorPitcher.strikesBeforeChange || 0)
+                    : Number(ab.priorPitcherPitchCount || 0);
+                  const priorCnt = Math.min(
+                    fallbackCnt,
+                    Math.max(0, Math.trunc(rawPriorCnt || 0))
+                  );
+                  addMatchPitches(m.id, priorPitcherId, priorCnt);
+                  if (resolvedPitcherId) {
+                    addMatchPitches(
+                      m.id,
+                      resolvedPitcherId,
+                      Math.max(0, fallbackCnt - priorCnt)
+                    );
+                  }
+                } else if (resolvedPitcherId) {
+                  addMatchPitches(m.id, resolvedPitcherId, fallbackCnt);
+                }
               }
             }
           } catch {}
@@ -247,39 +326,60 @@ export async function computeRecentPitchWorkloadByPlayerId(
       const liveRaw = liveByMatchId.get(m.id);
       if (liveRaw) {
         try {
-          const doc = JSON.parse(liveRaw) as {
-            halfInnings?: Array<{
-              entries?: Array<{
-                pitcherPlayerId?: string | null;
-                pitchCount?: number;
-                pitches?: string[];
-              }>;
-            }>;
-            pitcherPitchAdjustments?: Record<string, number>;
-          };
-          for (const hi of doc.halfInnings || []) {
-            for (const ent of hi.entries || []) {
-              if (!ent?.pitcherPlayerId) continue;
-              const cnt =
-                typeof ent.pitchCount === "number" && ent.pitchCount > 0
-                  ? ent.pitchCount
-                  : Array.isArray(ent.pitches)
-                  ? ent.pitches.length
-                  : 0;
-              addMatchPitches(m.id, ent.pitcherPlayerId, cnt);
+          const parsedRaw: unknown = JSON.parse(liveRaw);
+          const sanitizedDoc = sanitizeLiveReportDocument(parsedRaw);
+          if (sanitizedDoc) {
+            const summary = computeLiveReportPitchCounts(sanitizedDoc);
+            for (const mp of summary.myPitchers) {
+              if (mp.playerId && mp.pitches > 0) {
+                addMatchPitches(m.id, mp.playerId, mp.pitches);
+              }
             }
-          }
-          if (
-            doc.pitcherPitchAdjustments &&
-            typeof doc.pitcherPitchAdjustments === "object"
-          ) {
-            for (const [key, adj] of Object.entries(doc.pitcherPitchAdjustments)) {
-              if (key.startsWith("id:") && typeof adj === "number" && adj !== 0) {
-                const pid = key.slice(3);
-                const mMap = perMatchPitchMap.get(m.id) || new Map<string, number>();
-                const nextVal = Math.max(0, (mMap.get(pid) || 0) + Math.trunc(adj));
-                mMap.set(pid, nextVal);
-                perMatchPitchMap.set(m.id, mMap);
+          } else if (parsedRaw && typeof parsedRaw === "object") {
+            const doc = parsedRaw as {
+              halfInnings?: Array<{
+                entries?: Array<{
+                  pitcherPlayerId?: string | null;
+                  pitchCount?: number;
+                  pitches?: string[];
+                }>;
+              }>;
+              pitcherPitchAdjustments?: Record<string, number>;
+            };
+            for (const hi of doc.halfInnings || []) {
+              for (const ent of hi.entries || []) {
+                if (!ent?.pitcherPlayerId) continue;
+                const cnt =
+                  typeof ent.pitchCount === "number" && ent.pitchCount > 0
+                    ? ent.pitchCount
+                    : Array.isArray(ent.pitches)
+                    ? ent.pitches.length
+                    : 0;
+                addMatchPitches(m.id, ent.pitcherPlayerId, cnt);
+              }
+            }
+            if (
+              doc.pitcherPitchAdjustments &&
+              typeof doc.pitcherPitchAdjustments === "object"
+            ) {
+              for (const [key, adj] of Object.entries(
+                doc.pitcherPitchAdjustments
+              )) {
+                if (
+                  key.startsWith("id:") &&
+                  typeof adj === "number" &&
+                  adj !== 0
+                ) {
+                  const pid = key.slice(3);
+                  const mMap =
+                    perMatchPitchMap.get(m.id) || new Map<string, number>();
+                  const nextVal = Math.max(
+                    0,
+                    (mMap.get(pid) || 0) + Math.trunc(adj)
+                  );
+                  mMap.set(pid, nextVal);
+                  perMatchPitchMap.set(m.id, mMap);
+                }
               }
             }
           }
@@ -297,18 +397,26 @@ export async function computeRecentPitchWorkloadByPlayerId(
       for (const [pid, count] of mMap.entries()) {
         if (count <= 0) continue;
         const cur = result.get(pid) || {
+          todayPitches: 0,
           yesterdayPitches: 0,
+          twoDaysAgoPitches: 0,
           last7DaysPitches: 0,
           lastPitchedDate: null,
           lastPitchedPitches: 0,
         };
+        if (m.dayMs === refMs) {
+          cur.todayPitches += count;
+        }
         if (m.dayMs === yesterdayMs) {
           cur.yesterdayPitches += count;
         }
-        if (m.dayMs >= window7StartMs && m.dayMs < refMs) {
+        if (m.dayMs === twoDaysAgoMs) {
+          cur.twoDaysAgoPitches += count;
+        }
+        if (m.dayMs >= window7StartMs && m.dayMs <= refMs) {
           cur.last7DaysPitches += count;
         }
-        if (m.dayMs < refMs) {
+        if (m.dayMs <= refMs) {
           if (!cur.lastPitchedDate || m.dateKey > cur.lastPitchedDate) {
             cur.lastPitchedDate = m.dateKey;
             cur.lastPitchedPitches = count;
@@ -401,7 +509,9 @@ app.get("/:teamId/players", async (c) => {
           conditionStatus: effectiveToday.status as PlayerConditionStatus,
           conditionNote: canViewNotes ? resolvedNote || null : null,
           conditionPeriods: maskConditionPeriodsForViewer(rawPeriods, canViewNotes),
+          todayPitches: workload?.todayPitches || 0,
           yesterdayPitches: workload?.yesterdayPitches || 0,
+          twoDaysAgoPitches: workload?.twoDaysAgoPitches || 0,
           last7DaysPitches: workload?.last7DaysPitches || 0,
           lastPitchedDate: workload?.lastPitchedDate || null,
           lastPitchedPitches: workload?.lastPitchedPitches || 0,
@@ -655,19 +765,39 @@ app.delete("/:teamId/players/:playerId", async (c) => {
       );
     }
 
-    if (c.env.BUCKET) {
-      if (existing.profileImageUrl?.startsWith("/api/images/players/")) {
-        await c.env.BUCKET.delete(
-          existing.profileImageUrl.slice("/api/images/".length)
-        ).catch(() => {});
-      }
-      const details = parsePlayerProfileDetails(existing.profileDetails);
-      if (details.actionImageUrl?.startsWith("/api/images/players/")) {
-        await c.env.BUCKET.delete(
-          details.actionImageUrl.slice("/api/images/".length)
-        ).catch(() => {});
-      }
-    }
+    const details = parsePlayerProfileDetails(existing.profileDetails);
+    await deleteR2UrlsSafely(c.env.BUCKET, [
+      existing.profileImageUrl,
+      details.actionImageUrl,
+    ]);
+
+    const db = drizzle(c.env.DB);
+    await Promise.all([
+      db
+        .delete(eventCarpoolRiders)
+        .where(eq(eventCarpoolRiders.playerId, playerId))
+        .catch(() => {}),
+      db
+        .delete(teamUmpireProfiles)
+        .where(
+          and(
+            eq(teamUmpireProfiles.teamId, teamId),
+            eq(teamUmpireProfiles.memberId, `player:${playerId}`)
+          )
+        )
+        .catch(() => {}),
+      db
+        .delete(teamFeeRecords)
+        .where(
+          and(
+            eq(teamFeeRecords.teamId, teamId),
+            eq(teamFeeRecords.targetType, "player"),
+            eq(teamFeeRecords.targetId, playerId),
+            eq(teamFeeRecords.status, "unpaid")
+          )
+        )
+        .catch(() => {}),
+    ]);
 
     await c.env.DB.batch([
       c.env.DB.prepare(

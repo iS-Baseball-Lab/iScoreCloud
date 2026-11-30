@@ -1,9 +1,11 @@
 // filepath: src/api/matches.ts
 import { ensureMatchLineupColumns } from "@/lib/db-helper";
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { drizzle } from "drizzle-orm/d1";
+import type { BatchItem } from "drizzle-orm/batch";
 import { MatchService } from "@/services/match.service";
 import { eq, sql, desc, asc, and, inArray } from "drizzle-orm";
+import { galleryAlbums } from "@/db/schema/gallery";
 import {
   matchUndoHistories,
   atBats,
@@ -13,8 +15,9 @@ import {
   matchScorebookSnapshots,
   matchLiveReports,
 } from "@/db/schema/score";
-import { matches, matchLineups } from "@/db/schema/match";
+import { matches, matchLineups, venues } from "@/db/schema/match";
 import { players } from "@/db/schema/team";
+import { matchUmpirePlans } from "@/db/schema/umpire";
 import {
   classifyAtBatResultToken,
   classifyDroppedThirdStrikeReach,
@@ -31,6 +34,7 @@ import {
   type HalfInningAtBatPitchingInput,
   type MatchDefenseInningChronologyInput,
 } from "@/lib/liff/baseball-official-rules";
+import { parsePlayerProfileDetails } from "@/lib/liff/player-profile-schema";
 import {
   normalizeLegacyForceOutAtBat,
   repairPlayLogForceOutDescription,
@@ -40,6 +44,12 @@ import {
   sanitizeLiveReportDocument,
 } from "@/lib/liff/live-report-v2";
 import { simulateSheetRunners } from "@/lib/liff/scorebook-runners";
+import { deleteR2UrlsSafely } from "@/lib/r2-cleanup";
+import { resolveCallerTeamAccess } from "@/lib/team-access";
+import {
+  canCallerAccessTenantEntity,
+  resolveTeamTenantIds,
+} from "@/lib/tenant-scope";
 import type { WorkerEnv } from "@/types/api";
 import type {
   OfficialPitcherDecision,
@@ -49,6 +59,96 @@ import type {
 import scorebookRouter from "./matches/scorebook";
 
 const app = new Hono<{ Bindings: WorkerEnv }>();
+
+async function verifyCallerCanEditMatchScore(
+  c: Context<{ Bindings: WorkerEnv }>,
+  db: ReturnType<typeof drizzle>,
+  matchId: string
+): Promise<
+  | { ok: true; teamId: string }
+  | { ok: false; status: 403 | 404; error: string }
+> {
+  if (matchId.startsWith("demo-")) {
+    return { ok: true, teamId: "demo-team" };
+  }
+  const [matchRow, access] = await Promise.all([
+    db
+      .select({ teamId: matches.teamId })
+      .from(matches)
+      .where(eq(matches.id, matchId))
+      .get(),
+    resolveCallerTeamAccess(c),
+  ]);
+  if (!matchRow) {
+    return { ok: false, status: 404, error: "試合が見つかりません" };
+  }
+  if (
+    matchRow.teamId !== "demo-team" &&
+    !access.canEditScoreForTeam(matchRow.teamId) &&
+    !access.canManagePlayersForTeam(matchRow.teamId) &&
+    !access.canManageTeamId(matchRow.teamId)
+  ) {
+    return {
+      ok: false,
+      status: 403,
+      error: "スコアブック・試合記録の編集権限がありません",
+    };
+  }
+  return { ok: true, teamId: matchRow.teamId };
+}
+
+async function verifyVenueBelongsToMatchTeam(
+  c: Context<{ Bindings: WorkerEnv }>,
+  db: ReturnType<typeof drizzle>,
+  teamId: string,
+  rawVenueId: string | null | undefined
+): Promise<{ ok: true } | { ok: false; status: 403; error: string }> {
+  const cleanVenueId = (rawVenueId || "").trim();
+  if (!cleanVenueId || teamId === "demo-team") {
+    return { ok: true };
+  }
+  const [access, venueRow, tenant] = await Promise.all([
+    resolveCallerTeamAccess(c),
+    db
+      .select({
+        id: venues.id,
+        organizationId: venues.organizationId,
+        teamId: venues.teamId,
+      })
+      .from(venues)
+      .where(eq(venues.id, cleanVenueId))
+      .get(),
+    resolveTeamTenantIds(db, teamId),
+  ]);
+  if (!venueRow || !canCallerAccessTenantEntity(venueRow, access)) {
+    return {
+      ok: false,
+      status: 403,
+      error: "指定された球場へのアクセス権限がありません",
+    };
+  }
+  if (
+    !access.isSystemAdmin &&
+    venueRow.teamId !== teamId &&
+    (!tenant?.organizationId || venueRow.organizationId !== tenant.organizationId)
+  ) {
+    return {
+      ok: false,
+      status: 403,
+      error: "指定された球場はこのチームに属していません",
+    };
+  }
+  return { ok: true };
+}
+
+app.use("/:id/scorebook/*", async (c, next) => {
+  const db = drizzle(c.env.DB);
+  const check = await verifyCallerCanEditMatchScore(c, db, c.req.param("id"));
+  if (!check.ok) {
+    return c.json({ success: false, error: check.error }, check.status);
+  }
+  await next();
+});
 
 app.route("/", scorebookRouter);
 
@@ -136,9 +236,17 @@ app.get("/:id/undo-history", async (c) => {
       .get();
 
     const historyJson = result?.historyJson || "[]";
-    return c.json({ success: true, history: JSON.parse(historyJson) });
+    let parsedHistory: unknown[] = [];
+    try {
+      const parsed: unknown = JSON.parse(historyJson);
+      parsedHistory = Array.isArray(parsed) ? parsed : [];
+    } catch {
+      parsedHistory = [];
+    }
+    return c.json({ success: true, history: parsedHistory });
   } catch (error) {
-    return c.json({ success: true, history: [] });
+    console.error("Failed to fetch undo history:", error);
+    return c.json({ success: false, error: "Failed to fetch undo history" }, 500);
   }
 });
 
@@ -189,7 +297,12 @@ app.get("/:id/logs", async (c) => {
 app.post("/:id/validations/resolve", async (c) => {
   try {
     const db = drizzle(c.env.DB);
-    await db.update(matches).set({ scorebookValidations: "[]" }).where(eq(matches.id, c.req.param("id")));
+    const matchId = c.req.param("id");
+    const check = await verifyCallerCanEditMatchScore(c, db, matchId);
+    if (!check.ok) {
+      return c.json({ success: false, error: check.error }, check.status);
+    }
+    await db.update(matches).set({ scorebookValidations: "[]" }).where(eq(matches.id, matchId));
     return c.json({ success: true });
   } catch (error) {
     return c.json({ success: false, error: "Failed to resolve validations" }, 500);
@@ -232,16 +345,10 @@ async function deleteMatchPersonalRecordsSafely(
       .get();
 
     if (existingSnap && bucket) {
-      const prefix = "/api/images/";
-      for (const url of [
+      await deleteR2UrlsSafely(bucket, [
         existingSnap.topImageUrl,
         existingSnap.bottomImageUrl,
-      ]) {
-        if (url && url.startsWith("/api/images/scorebooks/")) {
-          const r2Key = url.slice(prefix.length);
-          await bucket.delete(r2Key).catch(() => {});
-        }
-      }
+      ]);
     }
     await db
       .delete(matchScorebookSnapshots)
@@ -266,6 +373,11 @@ app.delete("/:id/reset-logs", async (c) => {
   try {
     const db = drizzle(c.env.DB);
     const matchId = c.req.param("id");
+    const check = await verifyCallerCanEditMatchScore(c, db, matchId);
+    if (!check.ok) {
+      return c.json({ success: false, error: check.error }, check.status);
+    }
+
     const clearLineups =
       c.req.query("clearLineups") === "1" ||
       c.req.query("clearLineups") === "true";
@@ -327,6 +439,12 @@ app.delete("/:id/reset-logs", async (c) => {
 app.put("/:id/lineups", async (c) => {
   try {
     const matchId = c.req.param("id");
+    const db = drizzle(c.env.DB);
+    const check = await verifyCallerCanEditMatchScore(c, db, matchId);
+    if (!check.ok) {
+      return c.json({ success: false, error: check.error }, check.status);
+    }
+
     const body = (await c.req.json()) as {
       myLineup?: unknown[];
       opponentLineup?: unknown[];
@@ -334,7 +452,6 @@ app.put("/:id/lineups", async (c) => {
       myAttendance?: Record<string, unknown>;
     };
     await ensureMatchLineupColumns(c.env.DB);
-    const db = drizzle(c.env.DB);
     const myLineupArr = Array.isArray(body.myLineup) ? body.myLineup : [];
     const oppLineupArr = Array.isArray(body.opponentLineup) ? body.opponentLineup : [];
     const myAttObj =
@@ -404,8 +521,20 @@ app.put("/:id/lineups", async (c) => {
 app.post("/", async (c) => {
   try {
     await ensureMatchLineupColumns(c.env.DB);
+    const db = drizzle(c.env.DB);
     const body = await c.req.json();
-    const matchId = await MatchService.createMatch(drizzle(c.env.DB), body);
+    if (body?.venueId && body?.teamId) {
+      const venueCheck = await verifyVenueBelongsToMatchTeam(
+        c,
+        db,
+        String(body.teamId),
+        String(body.venueId)
+      );
+      if (!venueCheck.ok) {
+        return c.json({ success: false, error: venueCheck.error }, venueCheck.status);
+      }
+    }
+    const matchId = await MatchService.createMatch(db, body);
     return c.json({ success: true, matchId });
   } catch (error) {
     return c.json({ success: false, error: "Failed to create match" }, 500);
@@ -415,7 +544,44 @@ app.post("/", async (c) => {
 app.patch("/:id", async (c) => {
   try {
     await ensureMatchLineupColumns(c.env.DB);
-    await MatchService.updateMatch(drizzle(c.env.DB), c.req.param("id"), await c.req.json());
+    const db = drizzle(c.env.DB);
+    const matchId = c.req.param("id");
+    const body = await c.req.json();
+
+    const matchRow = await db
+      .select({ teamId: matches.teamId })
+      .from(matches)
+      .where(eq(matches.id, matchId))
+      .get();
+    if (!matchRow) {
+      return c.json({ success: false, error: "Match not found" }, 404);
+    }
+
+    const isScoreMutation =
+      body?.myScore !== undefined ||
+      body?.opponentScore !== undefined ||
+      body?.myInningScores !== undefined ||
+      body?.opponentInningScores !== undefined;
+    if (isScoreMutation) {
+      const scoreCheck = await verifyCallerCanEditMatchScore(c, db, matchId);
+      if (!scoreCheck.ok) {
+        return c.json({ success: false, error: scoreCheck.error }, scoreCheck.status);
+      }
+    }
+
+    if (body?.venueId) {
+      const venueCheck = await verifyVenueBelongsToMatchTeam(
+        c,
+        db,
+        matchRow.teamId,
+        String(body.venueId)
+      );
+      if (!venueCheck.ok) {
+        return c.json({ success: false, error: venueCheck.error }, venueCheck.status);
+      }
+    }
+
+    await MatchService.updateMatch(db, matchId, body);
     return c.json({ success: true });
   } catch (error) {
     return c.json({ success: false, error: "Failed to update match" }, 500);
@@ -424,7 +590,13 @@ app.patch("/:id", async (c) => {
 
 app.patch("/:id/finish", async (c) => {
   try {
-    await MatchService.finishMatch(drizzle(c.env.DB), c.req.param("id"), await c.req.json());
+    const db = drizzle(c.env.DB);
+    const matchId = c.req.param("id");
+    const check = await verifyCallerCanEditMatchScore(c, db, matchId);
+    if (!check.ok) {
+      return c.json({ success: false, error: check.error }, check.status);
+    }
+    await MatchService.finishMatch(db, matchId, await c.req.json());
     return c.json({ success: true });
   } catch (error) {
     return c.json({ success: false, error: "Failed to save scores" }, 500);
@@ -436,6 +608,11 @@ app.post("/:id/reset", async (c) => {
   const matchId = c.req.param("id");
 
   try {
+    const check = await verifyCallerCanEditMatchScore(c, db, matchId);
+    if (!check.ok) {
+      return c.json({ success: false, error: check.error }, check.status);
+    }
+
     // 外部キー制約を遵守して関連テーブルを一括クリア＆ matches レコードを 0 リセット
     await deleteMatchPersonalRecordsSafely(db, c.env.BUCKET, matchId);
     await db
@@ -480,7 +657,11 @@ app.get("/logs/:logId", async (c) => {
     // 🌟 新機能：atBatの取得と、チームのrosterの取得
     let atBat = null;
     if (log.atBatId) {
-      atBat = await db.select().from(atBats).where(eq(atBats.id, log.atBatId)).get();
+      atBat = await db
+        .select()
+        .from(atBats)
+        .where(and(eq(atBats.id, log.atBatId), eq(atBats.matchId, log.matchId)))
+        .get();
     }
 
     // フォールバック: atBatIdが未保存の既存データの場合、作成日時が完全に一致する打席データを探す
@@ -498,16 +679,30 @@ app.get("/logs/:logId", async (c) => {
       }
     }
 
-    // Roster 取得のためにチームIDを引く
-    const match = await db
-      .select({ teamId: matches.teamId })
-      .from(matches)
-      .where(eq(matches.id, log.matchId))
-      .get();
-    let roster: any[] = [];
-    if (match) {
-      roster = await db.select().from(players).where(eq(players.teamId, match.teamId)).all();
-    }
+    // Roster 取得のためにチームIDを引く（conditionNote および hideWeight 指定の体重をマスク）
+    const [match, access] = await Promise.all([
+      db
+        .select({ teamId: matches.teamId })
+        .from(matches)
+        .where(eq(matches.id, log.matchId))
+        .get(),
+      resolveCallerTeamAccess(c),
+    ]);
+    const canManagePlayers = match
+      ? access.canManagePlayersForTeam(match.teamId) ||
+        access.canManageTeamId(match.teamId)
+      : false;
+    const rawRoster = match
+      ? await db.select().from(players).where(eq(players.teamId, match.teamId)).all()
+      : [];
+    const roster = rawRoster.map((p) => {
+      const profileDetails = parsePlayerProfileDetails(p.profileDetails);
+      return {
+        ...p,
+        conditionNote: canManagePlayers ? p.conditionNote : null,
+        weight: profileDetails.hideWeight ? null : p.weight,
+      };
+    });
 
     const formattedLog = {
       id: log.id,
@@ -534,24 +729,73 @@ app.put("/logs/:logId", async (c) => {
   const logId = c.req.param("logId");
 
   try {
-    const body = await c.req.json();
+    const log = await db
+      .select({ id: playLogs.id, matchId: playLogs.matchId })
+      .from(playLogs)
+      .where(eq(playLogs.id, logId))
+      .get();
+    if (!log) {
+      return c.json({ success: false, error: "Play log not found" }, 404);
+    }
+
+    const check = await verifyCallerCanEditMatchScore(c, db, log.matchId);
+    if (!check.ok) {
+      return c.json({ success: false, error: check.error }, check.status);
+    }
+
+    const body = (await c.req.json()) as {
+      description?: string;
+      resultType?: string;
+      atBatId?: string;
+      batterId?: string | null;
+      pitcherId?: string | null;
+    };
+
+    // もし atBatId があって、batterId や pitcherId も送られてきていたら所属チームと同一試合内を検証して更新
+    if (body.atBatId && (body.batterId !== undefined || body.pitcherId !== undefined)) {
+      const cleanBatterId = body.batterId?.trim() || null;
+      const cleanPitcherId = body.pitcherId?.trim() || null;
+      const playerIdsToVerify = Array.from(
+        new Set([cleanBatterId, cleanPitcherId].filter((v): v is string => Boolean(v)))
+      );
+      if (playerIdsToVerify.length > 0 && check.teamId !== "demo-team") {
+        const validPlayers = await db
+          .select({ id: players.id })
+          .from(players)
+          .where(
+            and(
+              eq(players.teamId, check.teamId),
+              inArray(players.id, playerIdsToVerify)
+            )
+          )
+          .all();
+        const validPlayerIdSet = new Set(validPlayers.map((p) => p.id));
+        if (playerIdsToVerify.some((pid) => !validPlayerIdSet.has(pid))) {
+          return c.json(
+            { success: false, error: "指定された打者または投手はこのチームに所属していません" },
+            400
+          );
+        }
+      }
+
+      const updateData: Partial<typeof atBats.$inferInsert> = {};
+      if (body.batterId !== undefined) updateData.batterId = cleanBatterId;
+      if (body.pitcherId !== undefined) updateData.pitcherId = cleanPitcherId;
+
+      await db
+        .update(atBats)
+        .set(updateData)
+        .where(and(eq(atBats.id, body.atBatId), eq(atBats.matchId, log.matchId)));
+    }
+
     await db
       .update(playLogs)
       .set({
-        description: body.description,
+        description: body.description ?? "",
         resultType: body.resultType || "play",
         validationMessage: null, // 編集されたらバリデーションエラーはクリアする
       })
       .where(eq(playLogs.id, logId));
-
-    // もし atBatId があって、batterId や pitcherId も送られてきていたら更新
-    if (body.atBatId && (body.batterId !== undefined || body.pitcherId !== undefined)) {
-      const updateData: any = {};
-      if (body.batterId !== undefined) updateData.batterId = body.batterId || null;
-      if (body.pitcherId !== undefined) updateData.pitcherId = body.pitcherId || null;
-
-      await db.update(atBats).set(updateData).where(eq(atBats.id, body.atBatId));
-    }
 
     return c.json({ success: true });
   } catch (error) {
@@ -565,6 +809,19 @@ app.patch("/logs/:logId/resolve", async (c) => {
   const logId = c.req.param("logId");
 
   try {
+    const log = await db
+      .select({ matchId: playLogs.matchId })
+      .from(playLogs)
+      .where(eq(playLogs.id, logId))
+      .get();
+    if (!log) {
+      return c.json({ success: false, error: "Play log not found" }, 404);
+    }
+    const check = await verifyCallerCanEditMatchScore(c, db, log.matchId);
+    if (!check.ok) {
+      return c.json({ success: false, error: check.error }, check.status);
+    }
+
     await db
       .update(playLogs)
       .set({ validationMessage: null })
@@ -581,6 +838,19 @@ app.delete("/logs/:logId", async (c) => {
   const logId = c.req.param("logId");
 
   try {
+    const log = await db
+      .select({ matchId: playLogs.matchId })
+      .from(playLogs)
+      .where(eq(playLogs.id, logId))
+      .get();
+    if (!log) {
+      return c.json({ success: true });
+    }
+    const check = await verifyCallerCanEditMatchScore(c, db, log.matchId);
+    if (!check.ok) {
+      return c.json({ success: false, error: check.error }, check.status);
+    }
+
     await db.delete(playLogs).where(eq(playLogs.id, logId));
     return c.json({ success: true });
   } catch (error) {
@@ -601,7 +871,22 @@ app.delete("/:id", async (c) => {
     } catch {
       // live reports table optional in older environments
     }
-    await MatchService.deleteMatch(db, matchId);
+    try {
+      await db
+        .delete(matchUmpirePlans)
+        .where(eq(matchUmpirePlans.matchId, matchId));
+    } catch {
+      // umpire plans table optional in older environments
+    }
+    try {
+      await db
+        .update(galleryAlbums)
+        .set({ matchId: null })
+        .where(eq(galleryAlbums.matchId, matchId));
+    } catch {
+      // gallery albums table optional in older environments
+    }
+    await MatchService.deleteMatch(db, matchId, c.env.BUCKET);
     return c.json({ success: true, deletedMatchId: matchId });
   } catch (error) {
     console.error("Failed to delete match completely:", error);
@@ -614,6 +899,11 @@ app.post("/:id/reaggregate", async (c) => {
   const matchId = c.req.param("id");
 
   try {
+    const check = await verifyCallerCanEditMatchScore(c, db, matchId);
+    if (!check.ok) {
+      return c.json({ success: false, error: check.error }, check.status);
+    }
+
     const logs = await db.select().from(playLogs).where(eq(playLogs.matchId, matchId)).all();
 
     // atBatsとplayersをJOINしてbatterNameを取得
@@ -629,10 +919,10 @@ app.post("/:id/reaggregate", async (c) => {
       .where(eq(atBats.matchId, matchId))
       .all();
 
-    const batchQueries: any[] = [];
+    const batchQueries: BatchItem<"sqlite">[] = [];
     const usedBatIds = new Set<string>();
 
-    const debugParsed: any[] = [];
+    const debugParsed: Array<Record<string, unknown>> = [];
 
     for (const log of logs) {
       // ログのテキストから選手名と結果を抽出（"1番 山田: 安打", "undefined番 山田: 安打", "山田: 安打" など全てに対応）
@@ -683,7 +973,13 @@ app.post("/:id/reaggregate", async (c) => {
     }
 
     if (batchQueries.length > 0) {
-      await db.batch(batchQueries as [any, ...any[]]);
+      const CHUNK_SIZE = 80;
+      for (let i = 0; i < batchQueries.length; i += CHUNK_SIZE) {
+        const chunk = batchQueries.slice(i, i + CHUNK_SIZE);
+        await db.batch(
+          chunk as [BatchItem<"sqlite">, ...BatchItem<"sqlite">[]]
+        );
+      }
     }
 
     return c.json({

@@ -133,6 +133,15 @@ interface StagedLegendState {
   isProcessing: boolean;
 }
 
+function readStoredTeamIdFallback(): string {
+  if (typeof window === "undefined") return "demo-team";
+  try {
+    return localStorage.getItem("iscore_selectedTeamId") || "demo-team";
+  } catch {
+    return "demo-team";
+  }
+}
+
 export default function LiffScoreSettingsPage() {
   const { currentTeam, refreshTeams } = useLiff();
   const {
@@ -144,10 +153,34 @@ export default function LiffScoreSettingsPage() {
   } = useLiffPermissions();
   const practiceMatchLabel = usePracticeMatchLabel();
 
-  const [isLoadingTeam, setIsLoadingTeam] = useState(true);
-  const [isDemoContext, setIsDemoContext] = useState(false);
+  const activeTeamId =
+    currentTeam?.id ||
+    getClientQueryParam("teamId") ||
+    readStoredTeamIdFallback() ||
+    "demo-team";
+
+  const initialCachedSettings = React.useMemo(() => {
+    if (typeof window === "undefined") return null;
+    return peekLiffApiCache<ScoreSettingsApiResponse>(
+      `/api/liff/score-settings?teamId=${encodeURIComponent(activeTeamId)}`
+    );
+  }, [activeTeamId]);
+
+  const initialCachedContext = React.useMemo(() => {
+    if (typeof window === "undefined") return null;
+    return peekLiffApiCache<ScoreContextApiResponse>(
+      `/api/liff/scorebook/context?teamId=${encodeURIComponent(activeTeamId)}`
+    );
+  }, [activeTeamId]);
+
+  const [isLoadingTeam, setIsLoadingTeam] = useState<boolean>(
+    () => !initialCachedContext?.success
+  );
+  const [isDemoContext, setIsDemoContext] = useState<boolean>(() =>
+    Boolean(initialCachedContext?.isDemo)
+  );
   const isEffectiveDemo =
-    isDemoContext || isDemoMode || currentTeam?.id === "demo-team";
+    isDemoContext || isDemoMode || activeTeamId === "demo-team";
   const hasOpsPermission = Boolean(canManageOps || canManageTeam);
   const effectiveCanEditRules = hasOpsPermission || isEffectiveDemo;
   const canManageCloudLegend =
@@ -156,8 +189,14 @@ export default function LiffScoreSettingsPage() {
     Boolean(canEditScore || hasOpsPermission) && isLoggedIn && !isEffectiveDemo;
 
   const [serverCanEditScoreSettings, setServerCanEditScoreSettings] =
-    useState<boolean | null>(null);
-  const [orgCategory, setOrgCategory] = useState<string>("other");
+    useState<boolean | null>(() =>
+      typeof initialCachedSettings?.canEdit === "boolean"
+        ? initialCachedSettings.canEdit
+        : null
+    );
+  const [orgCategory, setOrgCategory] = useState<string>(
+    () => initialCachedSettings?.orgCategory || "other"
+  );
   const [isSavingScoreSettings, setIsSavingScoreSettings] = useState(false);
   const [scoreSettingsSavedStamp, setScoreSettingsSavedStamp] =
     useState<boolean>(false);
@@ -168,14 +207,31 @@ export default function LiffScoreSettingsPage() {
     ? serverCanEditScoreSettings
     : hasOpsPermission;
 
-  const [resolvedTeamId, setResolvedTeamId] = useState<string>("");
-  const [resolvedTeamName, setResolvedTeamName] = useState<string>("");
-  const [resolvedOrgName, setResolvedOrgName] = useState<string>("");
-  const [resolvedSquadName, setResolvedSquadName] = useState<string>("");
+  const [resolvedTeamId, setResolvedTeamId] = useState<string>(
+    () => initialCachedContext?.team?.id || (initialCachedContext?.success ? activeTeamId : "")
+  );
+  const [resolvedTeamName, setResolvedTeamName] = useState<string>(
+    () => initialCachedContext?.team?.name || ""
+  );
+  const [resolvedOrgName, setResolvedOrgName] = useState<string>(
+    () => (initialCachedContext?.team?.orgName || initialCachedContext?.team?.name || "").trim()
+  );
+  const [resolvedSquadName, setResolvedSquadName] = useState<string>(
+    () => (initialCachedContext?.team?.squadName || initialCachedContext?.team?.name || "").trim()
+  );
   const [isSavingTeamNameMode, setIsSavingTeamNameMode] = useState(false);
-  const [savedLegendUrl, setSavedLegendUrl] = useState<string | null>(null);
+  const [savedLegendUrl, setSavedLegendUrl] = useState<string | null>(
+    () => initialCachedContext?.team?.scorebookLegendUrl ?? null
+  );
   const [savedTeamSymbolRules, setSavedTeamSymbolRules] =
-    useState<ScorebookSymbolRules | null>(null);
+    useState<ScorebookSymbolRules | null>(() =>
+      initialCachedContext?.team?.scorebookSymbolRules
+        ? sanitizeScorebookSymbolRules(
+            initialCachedContext.team.scorebookSymbolRules,
+            DEFAULT_TEAM_SCOREBOOK_SYMBOL_RULES
+          )
+        : null
+    );
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const [stagedLegend, setStagedLegend] = useState<StagedLegendState | null>(
@@ -185,11 +241,25 @@ export default function LiffScoreSettingsPage() {
   const [confirmClearLegend, setConfirmClearLegend] = useState(false);
   const [isZoomOpen, setIsZoomOpen] = useState(false);
 
-  const [scoreSettings, setScoreSettings] = useState<LiffScoreSettings>(() =>
-    loadLiffScoreSettings(currentTeam?.id)
-  );
+  const [scoreSettings, setScoreSettings] = useState<LiffScoreSettings>(() => {
+    if (initialCachedSettings?.success && initialCachedSettings.settings) {
+      return hydrateLiffScoreSettingsFromServer(
+        activeTeamId,
+        initialCachedSettings.settings
+      );
+    }
+    return loadLiffScoreSettings(activeTeamId);
+  });
   const [activeSymbolRules, setActiveSymbolRules] =
-    useState<ScorebookSymbolRules>(DEFAULT_TEAM_SCOREBOOK_SYMBOL_RULES);
+    useState<ScorebookSymbolRules>(() =>
+      initialCachedContext?.team?.scorebookSymbolRules
+        ? sanitizeScorebookSymbolRules(
+            initialCachedContext.team.scorebookSymbolRules,
+            DEFAULT_TEAM_SCOREBOOK_SYMBOL_RULES
+          )
+        : loadCachedTeamSymbolRules(activeTeamId) ??
+          DEFAULT_TEAM_SCOREBOOK_SYMBOL_RULES
+    );
   const [isChartGeneratorOpen, setIsChartGeneratorOpen] = useState(false);
   const [isCameraModalOpen, setIsCameraModalOpen] = useState(false);
   const [isRulesGuideOpen, setIsRulesGuideOpen] = useState(false);
@@ -197,7 +267,7 @@ export default function LiffScoreSettingsPage() {
 
   // 1. チーム別のスコア規定・球数制限設定をローカル即時復元＋D1からSWR同期
   useEffect(() => {
-    const qTeam = currentTeam?.id || getClientQueryParam("teamId") || "demo-team";
+    const qTeam = activeTeamId;
     setScoreSettings(loadLiffScoreSettings(qTeam));
     setServerCanEditScoreSettings(null);
     setScoreSettingsSavedStamp(false);
@@ -256,22 +326,10 @@ export default function LiffScoreSettingsPage() {
     return () => {
       cancelled = true;
     };
-  }, [currentTeam?.id]);
+  }, [activeTeamId]);
 
-  // 2. チーム登録済みの「スコア記号早見表」URLを取得
-  const fetchTeamLegendContext = useCallback(async () => {
-    try {
-      setIsLoadingTeam(true);
-      setErrorMessage(null);
-      const qTeam = currentTeam?.id || getClientQueryParam("teamId") || "demo-team";
-      const res = await fetch(
-        `/api/liff/scorebook/context?teamId=${encodeURIComponent(qTeam)}`
-      );
-      const data = (await res.json()) as ScoreContextApiResponse;
-      if (!data.success) {
-        throw new Error(data.error || "チーム設定の取得に失敗しました");
-      }
-
+  const applyScoreContextData = useCallback(
+    (qTeam: string, data: ScoreContextApiResponse) => {
       setIsDemoContext(Boolean(data.isDemo));
       if (data.team) {
         const sanitizedTeamRules = data.team.scorebookSymbolRules
@@ -302,7 +360,9 @@ export default function LiffScoreSettingsPage() {
         setResolvedOrgName(orgLabel);
         setResolvedSquadName(squadLabel);
         setResolvedTeamName(
-          resolvedMode === "squad" ? squadLabel || orgLabel : orgLabel || squadLabel
+          resolvedMode === "squad"
+            ? squadLabel || orgLabel
+            : orgLabel || squadLabel
         );
         setSavedLegendUrl(data.team.scorebookLegendUrl);
         setSavedTeamSymbolRules(sanitizedTeamRules);
@@ -316,7 +376,9 @@ export default function LiffScoreSettingsPage() {
           : null;
         const demoMode = loadTeamScoreNameDisplayMode(
           demoKey,
-          demoCached?.scoreTeamNameMode ?? currentTeam?.scoreTeamNameMode ?? "organization"
+          demoCached?.scoreTeamNameMode ??
+            currentTeam?.scoreTeamNameMode ??
+            "organization"
         );
         const fallbackOrg = (
           currentTeam?.orgName ||
@@ -333,34 +395,68 @@ export default function LiffScoreSettingsPage() {
         const initialDemoRules = sanitizeScorebookSymbolRules(
           demoCached
             ? { ...demoCached, scoreTeamNameMode: demoMode }
-            : { ...DEFAULT_TEAM_SCOREBOOK_SYMBOL_RULES, scoreTeamNameMode: demoMode },
+            : {
+                ...DEFAULT_TEAM_SCOREBOOK_SYMBOL_RULES,
+                scoreTeamNameMode: demoMode,
+              },
           DEFAULT_TEAM_SCOREBOOK_SYMBOL_RULES
         );
 
         setResolvedTeamId(qTeam);
         setResolvedOrgName(fallbackOrg);
         setResolvedSquadName(fallbackSquad);
-        setResolvedTeamName(
-          demoMode === "squad" ? fallbackSquad : fallbackOrg
-        );
+        setResolvedTeamName(demoMode === "squad" ? fallbackSquad : fallbackOrg);
         setSavedLegendUrl(null);
         setSavedTeamSymbolRules(demoCached ? initialDemoRules : null);
         setActiveSymbolRules(initialDemoRules);
       }
+    },
+    [
+      currentTeam?.name,
+      currentTeam?.orgName,
+      currentTeam?.scoreTeamNameMode,
+      currentTeam?.shortName,
+      currentTeam?.teamName,
+    ]
+  );
+
+  // 2. チーム登録済みの「スコア記号早見表」URLを取得（3層SWR即時反映＋裏再検証）
+  const fetchTeamLegendContext = useCallback(async () => {
+    const qTeam = activeTeamId;
+    const contextUrl = `/api/liff/scorebook/context?teamId=${encodeURIComponent(qTeam)}`;
+    setErrorMessage(null);
+
+    const cached = peekLiffApiCache<ScoreContextApiResponse>(contextUrl);
+    if (cached?.success) {
+      applyScoreContextData(qTeam, cached);
+      setIsLoadingTeam(false);
+    } else {
+      setIsLoadingTeam(true);
+    }
+
+    try {
+      const data = await fetchLiffJsonSWR<ScoreContextApiResponse>(contextUrl, {
+        onRevalidate: (fresh) => {
+          if (fresh?.success) {
+            applyScoreContextData(qTeam, fresh);
+            setErrorMessage(null);
+          }
+        },
+      });
+      if (!data.success) {
+        throw new Error(data.error || "チーム設定の取得に失敗しました");
+      }
+
+      applyScoreContextData(qTeam, data);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setErrorMessage(msg);
+      if (!cached?.success) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setErrorMessage(msg);
+      }
     } finally {
       setIsLoadingTeam(false);
     }
-  }, [
-    currentTeam?.id,
-    currentTeam?.name,
-    currentTeam?.orgName,
-    currentTeam?.scoreTeamNameMode,
-    currentTeam?.shortName,
-    currentTeam?.teamName,
-  ]);
+  }, [activeTeamId, applyScoreContextData]);
 
   const [mounted, setMounted] = useState(false);
 
@@ -531,6 +627,7 @@ export default function LiffScoreSettingsPage() {
 
       setSavedLegendUrl(data.scorebookLegendUrl ?? null);
       setStagedLegend(null);
+      invalidateLiffApiCache();
       toast.success(
         "スコア記号早見表を保存しました！次回の取り込みから自動適用されます"
       );
@@ -583,6 +680,7 @@ export default function LiffScoreSettingsPage() {
 
         setSavedLegendUrl(data.scorebookLegendUrl ?? null);
         setStagedLegend(null);
+        invalidateLiffApiCache();
         toast.success(
           "作り直した清書マス版「スコア記号早見表」をチーム共通設定として保存しました！"
         );
@@ -616,6 +714,7 @@ export default function LiffScoreSettingsPage() {
 
       setSavedLegendUrl(null);
       setConfirmClearLegend(false);
+      invalidateLiffApiCache();
       toast.success("登録済みのスコア記号早見表を解除しました");
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -636,7 +735,7 @@ export default function LiffScoreSettingsPage() {
       return;
     }
     const targetTeamId =
-      (resolvedTeamId || currentTeam?.id || getClientQueryParam("teamId") || "demo-team").trim();
+      (resolvedTeamId || activeTeamId).trim();
     const updated = saveLiffScoreSettings({ [key]: value }, targetTeamId);
     setScoreSettings(updated);
 
@@ -667,7 +766,7 @@ export default function LiffScoreSettingsPage() {
         );
         setScoreSettings(synced);
       }
-      invalidateLiffApiCache("/api/liff/score-settings");
+      invalidateLiffApiCache();
       setScoreSettingsSavedStamp(true);
       toast.success(`${toastLabel}を保存しました（チーム共通）`);
     } catch (err) {
@@ -795,7 +894,7 @@ export default function LiffScoreSettingsPage() {
         setSavedTeamSymbolRules(synced);
         saveCachedTeamSymbolRules(synced, targetKey);
       }
-      invalidateLiffApiCache("/api/liff/hub");
+      invalidateLiffApiCache();
       void refreshTeams();
       toast.success(
         `スコア表示の自チーム名を「${modeLabel}」に保存しました（チーム共通）`
@@ -1187,6 +1286,8 @@ export default function LiffScoreSettingsPage() {
               </div>
               <button
                 type="button"
+                role="switch"
+                aria-checked={scoreSettings.dhDefault}
                 disabled={!effectiveCanEditScoreSettings || isSavingScoreSettings}
                 onClick={() =>
                   void updateLocalSetting(
@@ -1195,16 +1296,16 @@ export default function LiffScoreSettingsPage() {
                     "DH制初期値"
                   )
                 }
-                className={`w-12 h-6 rounded-full transition-colors relative p-0.5 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
+                className={`inline-flex h-6 w-11 shrink-0 items-center rounded-full border border-transparent p-0.5 transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
                   scoreSettings.dhDefault
                     ? "bg-primary"
-                    : "bg-muted border border-border"
+                    : "bg-muted border-border"
                 }`}
               >
                 <div
-                  className={`w-5 h-5 rounded-full bg-white transition-transform ${
+                  className={`h-5 w-5 rounded-full bg-white transition-transform ${
                     scoreSettings.dhDefault
-                      ? "translate-x-6 shadow-xs"
+                      ? "translate-x-5 shadow-xs"
                       : "translate-x-0"
                   }`}
                 />
@@ -1420,7 +1521,7 @@ export default function LiffScoreSettingsPage() {
                     <span>
                       {stagedLegend.enhancePencil
                         ? "濃さ強調: ON"
-                        : "原本カラー（標準）"}
+                        : "原本高精細カラー"}
                     </span>
                   </button>
                 </div>

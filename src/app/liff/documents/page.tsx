@@ -7,9 +7,15 @@ import dynamic from "next/dynamic";
 import { LiffHeader } from "@/components/liff/LiffHeader";
 import { LiffPageHeader } from "@/components/liff/LiffPageHeader";
 import {
+  LiffDataLoadErrorCard,
+  useLiffAutoRetryOnResume,
+} from "@/components/liff/LiffDataLoadErrorCard";
+import { EmptyState } from "@/components/layout/EmptyState";
+import {
   LiffSelect,
   type LiffSelectOption,
 } from "@/components/liff/LiffSelect";
+import { useLiffConfirmDialog } from "@/components/liff/LiffConfirmDialog";
 import { useLiff, useLiffPermissions } from "@/components/liff/LiffProvider";
 import { invalidateLiffApiCache, peekLiffApiCache } from "@/lib/liff/api-cache";
 import {
@@ -71,6 +77,15 @@ const DOCUMENT_CATEGORY_OPTIONS: ReadonlyArray<LiffSelectOption> = [
   { value: "other", label: "その他" },
 ];
 
+function readStoredTeamIdFallback(): string {
+  if (typeof window === "undefined") return "demo-team";
+  try {
+    return localStorage.getItem("iscore_selectedTeamId") || "demo-team";
+  } catch {
+    return "demo-team";
+  }
+}
+
 function isValidHttpUrl(url: string | null | undefined): boolean {
   return Boolean(url && /^https?:\/\//i.test(url.trim()));
 }
@@ -96,23 +111,39 @@ export default function LiffDocumentsPage() {
   const { currentTeam, profile } = useLiff();
   const { canEditSchedule, canManageTeam, isDemoMode } = useLiffPermissions();
   const effectiveCanEdit = canEditSchedule || canManageTeam || isDemoMode;
+
+  const activeTeamId = currentTeam?.id || readStoredTeamIdFallback() || "demo-team";
+
   const initialCachedDocs = React.useMemo(() => {
     if (typeof window === "undefined") return null;
-    const tid =
-      currentTeam?.id || localStorage.getItem("iscore_selectedTeamId") || "demo-team";
     return peekLiffApiCache<{ success: boolean; documents?: TeamDocument[] }>(
-      `/api/liff/documents?teamId=${tid}`
+      `/api/liff/documents?teamId=${encodeURIComponent(activeTeamId)}`
     );
-  }, [currentTeam?.id]);
+  }, [activeTeamId]);
 
   const [documents, setDocuments] = useState<TeamDocument[]>(
     () => initialCachedDocs?.documents ?? []
   );
-  const [isLoading, setIsLoading] = useState<boolean>(() => !initialCachedDocs);
+  const [hasLoaded, setHasLoaded] = useState<boolean>(
+    () => Array.isArray(initialCachedDocs?.documents)
+  );
+  const [isLoading, setIsLoading] = useState<boolean>(
+    () => !Array.isArray(initialCachedDocs?.documents)
+  );
+  const [loadError, setLoadError] = useState<boolean>(false);
+  const [isRetrying, setIsRetrying] = useState<boolean>(false);
   const [selectedCategory, setSelectedCategory] = useState<string>("all");
   const [selectedScope, setSelectedScope] = useState<"all" | "organization" | "team">("all");
   const [selectedFileType, setSelectedFileType] = useState<string>("all");
   const [searchQuery, setSearchQuery] = useState<string>("");
+
+  const hasLoadedRef = useRef<boolean>(hasLoaded);
+  hasLoadedRef.current = hasLoaded;
+  const docsCountRef = useRef<number>(documents.length);
+  docsCountRef.current = documents.length;
+  const loadedTeamIdRef = useRef<string>(
+    Array.isArray(initialCachedDocs?.documents) ? activeTeamId : ""
+  );
 
   // 新規登録モーダル用ステート
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
@@ -147,40 +178,76 @@ export default function LiffDocumentsPage() {
   const [editSelectedFile, setEditSelectedFile] = useState<File | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const editFileInputRef = useRef<HTMLInputElement>(null);
+  const { requestConfirm, confirmDialogNode } = useLiffConfirmDialog();
 
   useEffect(() => {
     setMounted(true);
   }, []);
 
-  const loadDocuments = useCallback(async () => {
-    try {
-      const teamId = currentTeam?.id || "demo-team";
-      const cached = peekLiffApiCache<{ success: boolean; documents?: TeamDocument[] }>(
-        `/api/liff/documents?teamId=${teamId}`
-      );
-      if (cached?.documents) {
-        setDocuments(cached.documents);
+  const loadDocuments = useCallback(
+    async (options?: { manualRetry?: boolean }) => {
+      const tid = activeTeamId;
+      const url = `/api/liff/documents?teamId=${encodeURIComponent(tid)}`;
+      const isSameTeamLoaded =
+        loadedTeamIdRef.current === tid &&
+        (hasLoadedRef.current || docsCountRef.current > 0);
+      const cached = peekLiffApiCache<{ success: boolean; documents?: TeamDocument[] }>(url);
+      const hasCachedArray = Array.isArray(cached?.documents);
+
+      if (hasCachedArray) {
+        setDocuments(cached!.documents!);
+        loadedTeamIdRef.current = tid;
+        setHasLoaded(true);
         setIsLoading(false);
-      } else {
+        setLoadError(false);
+      } else if (!isSameTeamLoaded) {
+        setDocuments([]);
+        setHasLoaded(false);
+        setLoadError(false);
         setIsLoading(true);
       }
-      const res = await fetch(`/api/liff/documents?teamId=${teamId}`);
-      if (res.ok) {
-        const data = (await res.json()) as { success: boolean; documents?: TeamDocument[] };
-        if (data.documents) {
-          setDocuments(data.documents);
-        }
+
+      if (options?.manualRetry) {
+        setIsRetrying(true);
       }
-    } catch (err) {
-      console.error("Failed to fetch documents:", err);
-    } finally {
-      setIsLoading(false);
-    }
-  }, [currentTeam?.id]);
+
+      try {
+        const res = await fetch(url);
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
+        }
+        const data = (await res.json()) as {
+          success: boolean;
+          documents?: TeamDocument[];
+          error?: string;
+        };
+        if (!data.success || !Array.isArray(data.documents)) {
+          throw new Error(data.error || "資料の取得に失敗しました");
+        }
+        setDocuments(data.documents);
+        loadedTeamIdRef.current = tid;
+        setHasLoaded(true);
+        setLoadError(false);
+      } catch (err) {
+        console.error("Failed to fetch documents:", err);
+        if (!isSameTeamLoaded && !hasCachedArray) {
+          setLoadError(true);
+        }
+      } finally {
+        setIsLoading(false);
+        setIsRetrying(false);
+      }
+    },
+    [activeTeamId]
+  );
 
   useEffect(() => {
-    loadDocuments();
+    void loadDocuments();
   }, [loadDocuments]);
+
+  useLiffAutoRetryOnResume(loadError && !hasLoaded, () => {
+    void loadDocuments({ manualRetry: true });
+  });
 
   // 新規作成ファイル選択
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -278,7 +345,7 @@ export default function LiffDocumentsPage() {
     try {
       setIsSubmitting(true);
       setSubmitError(null);
-      const teamId = currentTeam?.id || "demo-team";
+      const teamId = activeTeamId;
 
       let finalFileUrl = newFileUrl.trim();
       let finalFileType = newFileType;
@@ -302,10 +369,13 @@ export default function LiffDocumentsPage() {
           formData.append("file", selectedFile);
           formData.append("teamId", teamId);
 
-          const uploadRes = await fetch("/api/liff/documents/upload", {
-            method: "POST",
-            body: formData,
-          });
+          const uploadRes = await fetch(
+            `/api/liff/documents/upload?teamId=${encodeURIComponent(teamId)}`,
+            {
+              method: "POST",
+              body: formData,
+            }
+          );
 
           if (uploadRes.ok) {
             const uploadData = (await uploadRes.json()) as {
@@ -372,7 +442,7 @@ export default function LiffDocumentsPage() {
       setNewTitle("");
       setNewFileUrl("");
       setNewDescription("");
-      loadDocuments();
+      void loadDocuments();
     } catch (err: unknown) {
       console.error("Error creating document:", err);
       setSubmitError(err instanceof Error ? err.message : "資料の登録に失敗しました");
@@ -389,7 +459,7 @@ export default function LiffDocumentsPage() {
     try {
       setIsSubmitting(true);
       setSubmitError(null);
-      const teamId = currentTeam?.id || "demo-team";
+      const teamId = activeTeamId;
 
       let finalFileUrl = editFileUrl.trim();
       let finalFileType = editFileType;
@@ -412,10 +482,13 @@ export default function LiffDocumentsPage() {
           formData.append("file", editSelectedFile);
           formData.append("teamId", teamId);
 
-          const uploadRes = await fetch("/api/liff/documents/upload", {
-            method: "POST",
-            body: formData,
-          });
+          const uploadRes = await fetch(
+            `/api/liff/documents/upload?teamId=${encodeURIComponent(teamId)}`,
+            {
+              method: "POST",
+              body: formData,
+            }
+          );
 
           if (uploadRes.ok) {
             const uploadData = (await uploadRes.json()) as {
@@ -467,7 +540,7 @@ export default function LiffDocumentsPage() {
 
       invalidateLiffApiCache("/api/liff/documents");
       setEditingDoc(null);
-      loadDocuments();
+      void loadDocuments();
     } catch (err: unknown) {
       console.error("Error updating document:", err);
       setSubmitError(err instanceof Error ? err.message : "資料の更新に失敗しました");
@@ -479,12 +552,21 @@ export default function LiffDocumentsPage() {
   // 削除処理
   const handleDeleteDocument = async () => {
     if (!editingDoc || !effectiveCanEdit) return;
-    if (!confirm(`「${editingDoc.title}」を削除してもよろしいですか？`)) return;
+    if (
+      !(await requestConfirm({
+        title: "配布資料を削除しますか？",
+        description: `「${editingDoc.title}」を削除します。この操作は元に戻せません。`,
+        confirmLabel: "削除する",
+        tone: "danger",
+      }))
+    ) {
+      return;
+    }
 
     try {
       setIsDeleting(true);
       setSubmitError(null);
-      const teamId = currentTeam?.id || "demo-team";
+      const teamId = activeTeamId;
 
       const res = await fetch(
         `/api/liff/documents/${encodeURIComponent(editingDoc.id)}?teamId=${encodeURIComponent(teamId)}`,
@@ -500,7 +582,7 @@ export default function LiffDocumentsPage() {
 
       invalidateLiffApiCache("/api/liff/documents");
       setEditingDoc(null);
-      loadDocuments();
+      void loadDocuments();
     } catch (err: unknown) {
       console.error("Error deleting document:", err);
       setSubmitError(err instanceof Error ? err.message : "資料の削除に失敗しました");
@@ -734,7 +816,7 @@ export default function LiffDocumentsPage() {
                       setRulesGuideTab("chapter9");
                       setIsRulesGuideOpen(true);
                     }}
-                    className="h-9 px-2 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground text-[11px] font-black flex items-center justify-center gap-1 shadow-2xs active:scale-95 transition-all cursor-pointer"
+                    className="h-9 px-1.5 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground text-[10.5px] sm:text-[11px] font-black whitespace-nowrap flex items-center justify-center gap-1 shadow-2xs active:scale-95 transition-all cursor-pointer"
                   >
                     <BookOpen className="w-3.5 h-3.5 shrink-0" />
                     <span>第9章 記録規則</span>
@@ -745,7 +827,7 @@ export default function LiffDocumentsPage() {
                       setRulesGuideTab("game_rules");
                       setIsRulesGuideOpen(true);
                     }}
-                    className="h-9 px-2 rounded-xl bg-card hover:bg-muted border border-border text-foreground text-[11px] font-black flex items-center justify-center gap-1 active:scale-95 transition-all cursor-pointer"
+                    className="h-9 px-1.5 rounded-xl bg-card hover:bg-muted border border-border text-foreground text-[10.5px] sm:text-[11px] font-black whitespace-nowrap flex items-center justify-center gap-1 active:scale-95 transition-all cursor-pointer"
                   >
                     <span>試合ルール</span>
                   </button>
@@ -755,7 +837,7 @@ export default function LiffDocumentsPage() {
                       setRulesGuideTab("case_qa");
                       setIsRulesGuideOpen(true);
                     }}
-                    className="h-9 px-2 rounded-xl bg-card hover:bg-muted border border-border text-foreground text-[11px] font-black flex items-center justify-center gap-1 active:scale-95 transition-all cursor-pointer"
+                    className="h-9 px-1.5 rounded-xl bg-card hover:bg-muted border border-border text-foreground text-[10.5px] sm:text-[11px] font-black whitespace-nowrap flex items-center justify-center gap-1 active:scale-95 transition-all cursor-pointer"
                   >
                     <span>実例 Q&A・PDF</span>
                   </button>
@@ -789,25 +871,26 @@ export default function LiffDocumentsPage() {
 
           <div className="p-4">
             {/* ローディング */}
-            {isLoading ? (
+            {!hasLoaded && isLoading ? (
               <div className="flex flex-col items-center justify-center py-12 text-muted-foreground space-y-2">
                 <Loader2 className="w-6 h-6 animate-spin text-primary" />
                 <span className="text-xs font-bold">資料を読み込み中...</span>
               </div>
+            ) : !hasLoaded && loadError ? (
+              <LiffDataLoadErrorCard
+                onRetry={() => void loadDocuments({ manualRetry: true })}
+                isRetrying={isRetrying}
+              />
             ) : filteredDocs.length === 0 ? (
-              <div className="flex flex-col items-center justify-center py-12 text-center rounded-2xl border border-border bg-muted/20 p-6 space-y-3">
-                <div className="w-12 h-12 rounded-2xl bg-amber-500/12 text-amber-600 dark:text-amber-400 flex items-center justify-center">
-                  <FileText className="w-6 h-6" />
-                </div>
-                <div className="space-y-1">
-                  <h4 className="text-sm font-black text-foreground">登録されている資料はありません</h4>
-                  <p className="text-xs font-bold text-muted-foreground">
-                    {effectiveCanEdit
-                      ? "上の「追加」ボタンからExcel・PDF・写真を直接アップロードできます。"
-                      : "検索条件を変更するか、資料の公開をお待ちください。"}
-                  </p>
-                </div>
-              </div>
+              <EmptyState
+                icon={FileText}
+                title="登録されている資料はありません"
+                description={
+                  effectiveCanEdit
+                    ? "上の「追加」ボタンからExcel・PDF・写真を直接アップロードできます。"
+                    : "検索条件を変更するか、資料の公開をお待ちください。"
+                }
+              />
             ) : (
               /* 資料カード一覧 */
               <div className="space-y-3">
@@ -1751,6 +1834,7 @@ export default function LiffDocumentsPage() {
           </div>,
           document.body
         )}
+      {confirmDialogNode}
     </div>
   );
 }

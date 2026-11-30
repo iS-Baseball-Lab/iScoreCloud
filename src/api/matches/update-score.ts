@@ -6,11 +6,13 @@
 
 import { Hono } from 'hono';
 import { drizzle } from 'drizzle-orm/d1';
+import type { BatchItem } from 'drizzle-orm/batch';
 import { matches } from '@/db/schema/match';
 import { teams } from '@/db/schema/team';
 import { atBats, playLogs, matchUndoHistories } from '@/db/schema/score';
 import { eq, sql } from 'drizzle-orm';
 import { sendLinePushMessage } from '@/lib/line/push';
+import { resolveCallerTeamAccess } from '@/lib/team-access';
 import { formatMatchLineReport } from '@/lib/utils/format-sns';
 import { checkWalkOff } from '@/lib/utils/score-logic';
 import type { WorkerEnv } from '@/types/api';
@@ -62,6 +64,16 @@ matchesApi.post('/update-score', async (c) => {
       return c.json({ success: false, error: "試合データが見つかりません。" }, 404);
     }
 
+    const access = await resolveCallerTeamAccess(c);
+    if (
+      currentMatch.teamId !== 'demo-team' &&
+      !access.canEditScoreForTeam(currentMatch.teamId) &&
+      !access.canManagePlayersForTeam(currentMatch.teamId) &&
+      !access.canManageTeamId(currentMatch.teamId)
+    ) {
+      return c.json({ success: false, error: "スコア記録・編集の権限がありません。" }, 403);
+    }
+
     // 3. 【美学】サヨナラ勝ち判定
     const isWalkOff = checkWalkOff({
       myScore,
@@ -98,7 +110,7 @@ matchesApi.post('/update-score', async (c) => {
     // 4. トランザクション処理 (matches, at_bats, play_logs のアトミック更新/取り消し)
     const isFinished = newStatus === 'finished';
 
-    const updateFields: any = {
+    const updateFields: Partial<typeof matches.$inferInsert> = {
       currentInning: inning,
       isBottom: !!isBottom,
       status: newStatus,
@@ -126,7 +138,7 @@ matchesApi.post('/update-score', async (c) => {
       updateFields.opponentInningScores = JSON.stringify(opponentInningScores || []);
     }
 
-    const batchPromises = [
+    const batchPromises: BatchItem<'sqlite'>[] = [
       db.update(matches)
         .set(updateFields)
         .where(eq(matches.id, matchId))
@@ -143,7 +155,7 @@ matchesApi.post('/update-score', async (c) => {
             ORDER BY created_at DESC 
             LIMIT 1
           )
-        `) as any
+        `)
       );
 
       // 🌟 さらに打席の取り消しであれば、最新の打席も1件削除
@@ -157,7 +169,7 @@ matchesApi.post('/update-score', async (c) => {
               ORDER BY created_at DESC 
               LIMIT 1
             )
-          `) as any
+          `)
         );
       }
     } else {
@@ -173,7 +185,7 @@ matchesApi.post('/update-score', async (c) => {
             batterId: newAtBat.batterId,
             pitcherId: newAtBat.pitcherId,
             result: newAtBat.result
-          }) as any
+          })
         );
       }
       if (newPlayLog) {
@@ -185,12 +197,14 @@ matchesApi.post('/update-score', async (c) => {
             inningText: newPlayLog.inningText,
             resultType: newPlayLog.resultType,
             description: newPlayLog.description
-          }) as any
+          })
         );
       }
     }
 
-    await db.batch(batchPromises as any);
+    await db.batch(
+      batchPromises as [BatchItem<'sqlite'>, ...BatchItem<'sqlite'>[]]
+    );
 
     // 5. LINE速報の射出（タイミングフィルタリングを実装）
     const teamData = await db.select()

@@ -174,9 +174,75 @@ function extractMatchLineLiveAssignees(matchDayOpsRaw: string | null | undefined
 }
 
 interface CallerReporterContext {
-  identity: LiffMyMatchIdentity;
+  identity: LiffMyMatchIdentity & { userId: string | null };
+  primaryOwnerKey: string;
+  verifiedOwnerKeys: Set<string>;
   canManageOrScore: boolean;
   canMutate: boolean;
+}
+
+function resolveEffectiveOwnerKey(
+  callerCtx: CallerReporterContext,
+  rawClientOwnerKey: string | null | undefined
+): string {
+  const rawTrimmed = (rawClientOwnerKey || "").trim();
+  const uPrefixedCandidate = rawTrimmed.startsWith("u:")
+    ? sanitizeOwnerKey(rawTrimmed.slice(2))
+    : "";
+  const plainCandidate = sanitizeOwnerKey(rawTrimmed);
+
+  if (callerCtx.identity.userId && callerCtx.primaryOwnerKey) {
+    if (plainCandidate && callerCtx.verifiedOwnerKeys.has(plainCandidate)) {
+      return plainCandidate;
+    }
+    if (
+      uPrefixedCandidate &&
+      callerCtx.verifiedOwnerKeys.has(uPrefixedCandidate)
+    ) {
+      return uPrefixedCandidate;
+    }
+    return callerCtx.primaryOwnerKey;
+  }
+
+  return uPrefixedCandidate || plainCandidate;
+}
+
+function doesOwnerKeyMatchCaller(
+  callerCtx: CallerReporterContext,
+  targetOwnerKey: string | null | undefined,
+  effectiveOwnerKey: string
+): boolean {
+  if (!targetOwnerKey) return false;
+  const trimmed = targetOwnerKey.trim();
+  const cleanTarget = trimmed.startsWith("u:")
+    ? sanitizeOwnerKey(trimmed.slice(2))
+    : sanitizeOwnerKey(trimmed);
+  if (!cleanTarget) return false;
+
+  if (callerCtx.identity.userId && callerCtx.primaryOwnerKey) {
+    return callerCtx.verifiedOwnerKeys.has(cleanTarget);
+  }
+  return Boolean(effectiveOwnerKey && cleanTarget === effectiveOwnerKey);
+}
+
+function parsePersonalFreeDraftId(
+  draftId: string,
+  expectedTeamId: string
+): { ownerKey: string; freeId: string } | null {
+  const prefix = `free:${expectedTeamId}:u:`;
+  if (!draftId.startsWith(prefix)) return null;
+  const rest = draftId.slice(prefix.length);
+  const sepIdx = rest.indexOf(":");
+  if (sepIdx <= 0) return null;
+  const ownerKey = rest.slice(0, sepIdx);
+  const freeId = rest.slice(sepIdx + 1);
+  if (
+    !/^[a-zA-Z0-9_-]+$/.test(ownerKey) ||
+    !/^[a-zA-Z0-9_-]+$/.test(freeId)
+  ) {
+    return null;
+  }
+  return { ownerKey, freeId };
 }
 
 async function resolveCallerReporterContext(
@@ -188,6 +254,18 @@ async function resolveCallerReporterContext(
   const canManageOrScore =
     access.canManageTeamId(teamId) || access.canEditScoreForTeam(teamId);
   const canMutate = access.isAuthenticated && access.canMutateTeamData(teamId);
+
+  const verifiedUserId = access.isAuthenticated
+    ? access.primaryUserId || access.candidateUserIds[0] || null
+    : null;
+  const verifiedOwnerKeys = new Set<string>();
+  if (access.isAuthenticated) {
+    for (const cid of [access.primaryUserId, ...access.candidateUserIds]) {
+      const sk = sanitizeOwnerKey(cid);
+      if (sk) verifiedOwnerKeys.add(sk);
+    }
+  }
+  const primaryOwnerKey = verifiedUserId ? sanitizeOwnerKey(verifiedUserId) : "";
 
   const [teamMemberRows, dbUserRows] = await Promise.all([
     db
@@ -255,11 +333,14 @@ async function resolveCallerReporterContext(
 
   return {
     identity: {
+      userId: verifiedUserId,
       memberId: matchedMember?.id || null,
       memberName: matchedMember?.name?.trim() || null,
       displayName,
       childNames: [],
     },
+    primaryOwnerKey,
+    verifiedOwnerKeys,
     canManageOrScore,
     canMutate,
   };
@@ -273,6 +354,11 @@ function isCallerAssignedToLineLive(
   return rawAssignees.some((person) =>
     isAssigneeMatchingIdentity(person, identity)
   );
+}
+
+interface EnrichedLiveReportRosterPlayer extends LiveReportRosterPlayer {
+  todayPitches?: number;
+  twoDaysAgoPitches?: number;
 }
 
 export interface ServerMatchBundlePayload {
@@ -326,7 +412,7 @@ async function loadEnrichedRosterPlayersForTeam(params: {
   referenceDateKey: string;
   excludeMatchId: string;
   canViewConditionNotes: boolean;
-}): Promise<LiveReportRosterPlayer[]> {
+}): Promise<EnrichedLiveReportRosterPlayer[]> {
   const {
     d1,
     db,
@@ -404,7 +490,9 @@ async function loadEnrichedRosterPlayersForTeam(params: {
           : null,
         joinedAt: toEpochSeconds(p.joinedAt),
         createdAt: toEpochSeconds(p.createdAt),
+        todayPitches: wl?.todayPitches || 0,
         yesterdayPitches: wl?.yesterdayPitches || 0,
+        twoDaysAgoPitches: wl?.twoDaysAgoPitches || 0,
         last7DaysPitches: wl?.last7DaysPitches || 0,
         lastPitchedDate: wl?.lastPitchedDate || null,
         lastPitchedPitches: wl?.lastPitchedPitches || 0,
@@ -893,9 +981,10 @@ liffNewsGeneratorRouter.get("/context", async (c) => {
         updatedAt: number;
       }
     >();
-    const personalFreePrefix = safeOwnerKey
-      ? `free:${teamId}:u:${safeOwnerKey}:`
-      : "";
+    const effectiveContextOwnerKey = resolveEffectiveOwnerKey(
+      callerCtx,
+      c.req.query("ownerKey")
+    );
     const personalFreeDrafts: Array<{
       draftId: string;
       freeId: string;
@@ -912,23 +1001,28 @@ liffNewsGeneratorRouter.get("/context", async (c) => {
           updatedAt: dr.updatedAt,
         });
       }
-      if (
-        personalFreePrefix &&
-        dr.id.startsWith(personalFreePrefix) &&
-        dr.reportJson
-      ) {
-        const freeId = dr.id.slice(personalFreePrefix.length);
-        const parsed = sanitizeLiveReportDocument(
-          safeParseJson<unknown>(dr.reportJson, null)
-        );
-        if (freeId && parsed) {
-          personalFreeDrafts.push({
-            draftId: dr.id,
-            freeId,
-            report: parsed,
-            updatedByName: dr.updatedByName ?? null,
-            updatedAt: dr.updatedAt,
-          });
+      if (dr.id.startsWith(`free:${teamId}:u:`) && dr.reportJson) {
+        const parsedFree = parsePersonalFreeDraftId(dr.id, teamId);
+        if (
+          parsedFree &&
+          doesOwnerKeyMatchCaller(
+            callerCtx,
+            parsedFree.ownerKey,
+            effectiveContextOwnerKey
+          )
+        ) {
+          const parsed = sanitizeLiveReportDocument(
+            safeParseJson<unknown>(dr.reportJson, null)
+          );
+          if (parsed) {
+            personalFreeDrafts.push({
+              draftId: dr.id,
+              freeId: parsedFree.freeId,
+              report: parsed,
+              updatedByName: dr.updatedByName ?? null,
+              updatedAt: dr.updatedAt,
+            });
+          }
         }
       }
     }
@@ -1139,6 +1233,35 @@ liffNewsGeneratorRouter.get("/draft", async (c) => {
     await ensureAllSchemasOnce(c.env.DB);
     const db = drizzle(c.env.DB);
 
+    if (draftId.startsWith("free:")) {
+      const parsedFree = parsePersonalFreeDraftId(draftId, teamId);
+      if (!parsedFree) {
+        return c.json(
+          { success: false, error: "他のメンバーの個人用フリー速報にはアクセスできません" },
+          403
+        );
+      }
+      const callerCtx = await resolveCallerReporterContext(c, db, teamId);
+      const effectiveOwnerKey = resolveEffectiveOwnerKey(
+        callerCtx,
+        c.req.query("ownerKey")
+      );
+      if (
+        !doesOwnerKeyMatchCaller(
+          callerCtx,
+          parsedFree.ownerKey,
+          effectiveOwnerKey
+        )
+      ) {
+        return c.json(
+          { success: false, error: "他のメンバーの個人用フリー速報にはアクセスできません" },
+          403
+        );
+      }
+    } else if (!draftId.startsWith("match:")) {
+      return c.json({ success: false, error: "不正な下書きID形式です" }, 400);
+    }
+
     // 軽量バージョンチェック（未変更時は reportJson を読み込まず即座に返却）
     if (sinceUpdatedAt > 0) {
       const metaRow = await db
@@ -1229,20 +1352,27 @@ liffNewsGeneratorRouter.post("/editor-lock", async (c) => {
     const body = (await c.req.json()) as EditorLockRequestBody;
     const teamId = (body.teamId || "").trim();
     const matchId = (body.matchId || "").trim();
-    const safeOwnerKey = sanitizeOwnerKey(body.ownerKey);
+    const clientOwnerKey = sanitizeOwnerKey(body.ownerKey);
     const action = body.action === "release" ? "release" : "claim";
+    const takeover = body.takeover === true;
 
-    if (!teamId || !matchId || !safeOwnerKey) {
+    if (!teamId || !matchId) {
       return c.json(
-        { success: false, error: "teamId, matchId, ownerKey が必要です" },
+        { success: false, error: "teamId と matchId が必要です" },
         400
       );
     }
 
     if (teamId === "demo-team") {
+      if (!clientOwnerKey) {
+        return c.json(
+          { success: false, error: "teamId, matchId, ownerKey が必要です" },
+          400
+        );
+      }
       return c.json({
         success: true,
-        editorOwnerKey: action === "release" ? null : safeOwnerKey,
+        editorOwnerKey: action === "release" ? null : clientOwnerKey,
         updatedByName: body.editorName || null,
         updatedAt: Date.now(),
         cloudDraft: null,
@@ -1272,6 +1402,14 @@ liffNewsGeneratorRouter.post("/editor-lock", async (c) => {
         .get(),
     ]);
 
+    const effectiveOwnerKey = resolveEffectiveOwnerKey(callerCtx, body.ownerKey);
+    if (!effectiveOwnerKey) {
+      return c.json(
+        { success: false, error: "teamId, matchId, ownerKey が必要です" },
+        400
+      );
+    }
+
     if (!matchRow) {
       return c.json({ success: false, error: "対象の試合が見つかりません" }, 404);
     }
@@ -1280,7 +1418,11 @@ liffNewsGeneratorRouter.post("/editor-lock", async (c) => {
       if (
         existingRow &&
         (!existingRow.editorOwnerKey ||
-          existingRow.editorOwnerKey === safeOwnerKey ||
+          doesOwnerKeyMatchCaller(
+            callerCtx,
+            existingRow.editorOwnerKey,
+            effectiveOwnerKey
+          ) ||
           callerCtx.canManageOrScore)
       ) {
         const nextTs = Math.max(Date.now(), existingRow.updatedAt + 1);
@@ -1306,6 +1448,17 @@ liffNewsGeneratorRouter.post("/editor-lock", async (c) => {
     }
 
     // action === "claim"
+    if (!callerCtx.canMutate && !callerCtx.canManageOrScore) {
+      return c.json(
+        {
+          success: false,
+          forbiddenViewerOnly: true,
+          error: "閲覧専用メンバーは閲覧モードとなります",
+        },
+        403
+      );
+    }
+
     const { rawAssignees } = extractMatchLineLiveAssignees(matchRow.matchDayOps);
     const isAssigned = isCallerAssignedToLineLive(
       rawAssignees,
@@ -1314,8 +1467,12 @@ liffNewsGeneratorRouter.post("/editor-lock", async (c) => {
 
     if (
       existingRow?.editorOwnerKey &&
-      existingRow.editorOwnerKey !== safeOwnerKey &&
-      !body.takeover
+      !doesOwnerKeyMatchCaller(
+        callerCtx,
+        existingRow.editorOwnerKey,
+        effectiveOwnerKey
+      ) &&
+      !takeover
     ) {
       return c.json(
         {
@@ -1334,7 +1491,7 @@ liffNewsGeneratorRouter.post("/editor-lock", async (c) => {
       rawAssignees.length > 0 &&
       !isAssigned &&
       !callerCtx.canManageOrScore &&
-      !body.takeover
+      !takeover
     ) {
       return c.json(
         {
@@ -1342,6 +1499,22 @@ liffNewsGeneratorRouter.post("/editor-lock", async (c) => {
           forbiddenViewerOnly: true,
           error:
             "この試合はLINE速報担当が設定されているため、担当以外は閲覧モードとなります",
+        },
+        403
+      );
+    }
+
+    if (
+      rawAssignees.length === 0 &&
+      !callerCtx.canManageOrScore &&
+      !takeover
+    ) {
+      return c.json(
+        {
+          success: false,
+          forbiddenViewerOnly: true,
+          error:
+            "LINE速報担当が未設定のため閲覧モードとなります（入力する場合は担当引き継ぎを選択してください）",
         },
         403
       );
@@ -1359,7 +1532,7 @@ liffNewsGeneratorRouter.post("/editor-lock", async (c) => {
       await db
         .update(matchLiveReports)
         .set({
-          editorOwnerKey: safeOwnerKey,
+          editorOwnerKey: effectiveOwnerKey,
           updatedByName: cleanEditorName,
           updatedAt: nextTs,
         })
@@ -1376,14 +1549,14 @@ liffNewsGeneratorRouter.post("/editor-lock", async (c) => {
 
       return c.json({
         success: true,
-        editorOwnerKey: safeOwnerKey,
+        editorOwnerKey: effectiveOwnerKey,
         updatedByName: cleanEditorName,
         updatedAt: nextTs,
         cloudDraft: parsedDoc
           ? {
               draftId: existingRow.id,
               report: parsedDoc,
-              editorOwnerKey: safeOwnerKey,
+              editorOwnerKey: effectiveOwnerKey,
               updatedByName: cleanEditorName,
               updatedAt: nextTs,
             }
@@ -1393,7 +1566,7 @@ liffNewsGeneratorRouter.post("/editor-lock", async (c) => {
 
     return c.json({
       success: true,
-      editorOwnerKey: safeOwnerKey,
+      editorOwnerKey: effectiveOwnerKey,
       updatedByName: cleanEditorName,
       updatedAt: Date.now(),
       cloudDraft: null,
@@ -1423,7 +1596,8 @@ liffNewsGeneratorRouter.put("/draft", async (c) => {
     const body = (await c.req.json()) as SaveDraftRequestBody;
     const teamId = (body.teamId || "").trim();
     const draftId = (body.draftId || "").trim();
-    const safeOwnerKey = sanitizeOwnerKey(body.ownerKey);
+    const clientOwnerKey = sanitizeOwnerKey(body.ownerKey);
+    const takeoverEditor = body.takeoverEditor === true;
 
     if (!teamId || !draftId) {
       return c.json({ success: false, error: "teamId と draftId が必要です" }, 400);
@@ -1432,7 +1606,7 @@ liffNewsGeneratorRouter.put("/draft", async (c) => {
       return c.json({
         success: true,
         merged: false,
-        editorOwnerKey: safeOwnerKey || null,
+        editorOwnerKey: clientOwnerKey || null,
         updatedAt: Date.now(),
         updatedByName: body.updatedByName || null,
       });
@@ -1446,38 +1620,135 @@ liffNewsGeneratorRouter.put("/draft", async (c) => {
     await ensureAllSchemasOnce(c.env.DB);
     const db = drizzle(c.env.DB);
 
+    const [callerCtx, existingGlobalRow] = await Promise.all([
+      resolveCallerReporterContext(c, db, teamId),
+      db
+        .select()
+        .from(matchLiveReports)
+        .where(eq(matchLiveReports.id, draftId))
+        .get(),
+    ]);
+
+    if (existingGlobalRow && existingGlobalRow.teamId !== teamId) {
+      return c.json(
+        { success: false, error: "他チームの速報データは更新できません" },
+        403
+      );
+    }
+
+    if (!callerCtx.canMutate && !callerCtx.canManageOrScore) {
+      return c.json(
+        {
+          success: false,
+          forbiddenViewerOnly: true,
+          error: "閲覧専用メンバーは保存できません",
+        },
+        403
+      );
+    }
+
+    const effectiveOwnerKey = resolveEffectiveOwnerKey(callerCtx, body.ownerKey);
+    const existingRow = existingGlobalRow;
     const isPersonalFreeDraft = draftId.startsWith("free:");
-    const existingRow = await db
-      .select()
-      .from(matchLiveReports)
-      .where(
-        and(
-          eq(matchLiveReports.id, draftId),
-          eq(matchLiveReports.teamId, teamId)
+
+    let verifiedMatchId: string | null = null;
+    let verifiedMatchRow: {
+      id: string;
+      status: string;
+      myLineup: string | null;
+      matchDayOps: string | null;
+    } | null = null;
+    let isAssigned = false;
+    let takeoverAllowed = false;
+    let callerAlreadyHoldsLock = false;
+
+    if (isPersonalFreeDraft) {
+      if (body.matchId && body.matchId.trim().length > 0) {
+        return c.json(
+          { success: false, error: "フリー作成モードに matchId は指定できません" },
+          400
+        );
+      }
+      if (!draftId.startsWith(`free:${teamId}:u:`)) {
+        return c.json(
+          { success: false, error: "他チームまたは不正なフリー速報IDです" },
+          403
+        );
+      }
+      const parsedFree = parsePersonalFreeDraftId(draftId, teamId);
+      if (!parsedFree) {
+        return c.json(
+          { success: false, error: "不正な個人用フリー速報ID形式です" },
+          400
+        );
+      }
+      if (
+        !doesOwnerKeyMatchCaller(
+          callerCtx,
+          parsedFree.ownerKey,
+          effectiveOwnerKey
         )
-      )
-      .get();
+      ) {
+        return c.json(
+          { success: false, error: "他のメンバーの個人用フリー速報は保存できません" },
+          403
+        );
+      }
+    } else if (draftId.startsWith("match:")) {
+      const draftMatchId = draftId.slice("match:".length).trim();
+      const bodyMatchId =
+        body.matchId && body.matchId.trim().length > 0
+          ? body.matchId.trim()
+          : draftMatchId;
+      if (!draftMatchId || bodyMatchId !== draftMatchId) {
+        return c.json(
+          { success: false, error: "draftId と matchId が一致しません" },
+          400
+        );
+      }
 
-    const matchIdVal =
-      !isPersonalFreeDraft && body.matchId && body.matchId.trim().length > 0
-        ? body.matchId.trim()
-        : draftId.startsWith("match:")
-        ? draftId.slice("match:".length).trim()
-        : null;
-
-    if (!isPersonalFreeDraft) {
-      if (!safeOwnerKey) {
+      if (!effectiveOwnerKey) {
         return c.json(
           { success: false, error: "入力担当キー(ownerKey)が必要です" },
           400
         );
       }
 
+      await ensureMatchLineupColumns(c.env.DB);
+      const foundMatch = await db
+        .select({
+          id: matches.id,
+          status: matches.status,
+          myLineup: matches.myLineup,
+          matchDayOps: matches.matchDayOps,
+        })
+        .from(matches)
+        .where(and(eq(matches.id, draftMatchId), eq(matches.teamId, teamId)))
+        .get();
+
+      if (!foundMatch || draftId !== `match:${foundMatch.id}`) {
+        return c.json(
+          { success: false, error: "対象の試合が見つからないか権限がありません" },
+          403
+        );
+      }
+      verifiedMatchId = foundMatch.id;
+      verifiedMatchRow = foundMatch;
+
+      callerAlreadyHoldsLock = Boolean(
+        existingRow?.editorOwnerKey &&
+          doesOwnerKeyMatchCaller(
+            callerCtx,
+            existingRow.editorOwnerKey,
+            effectiveOwnerKey
+          )
+      );
+
       // 他の担当者がロック保持中の場合は上書き・マージせず 409 で厳格遮断
       if (
         existingRow?.editorOwnerKey &&
-        existingRow.editorOwnerKey !== safeOwnerKey &&
-        !body.takeoverEditor
+        !callerAlreadyHoldsLock &&
+        !takeoverEditor
       ) {
         const remoteDoc = sanitizeLiveReportDocument(
           safeParseJson<unknown>(existingRow.reportJson, null)
@@ -1498,44 +1769,47 @@ liffNewsGeneratorRouter.put("/draft", async (c) => {
         );
       }
 
-      // 初回ロック取得時、試合にLINE速報担当が登録されていれば担当者・管理者か検証（明示引継時を除く）
-      if (
-        matchIdVal &&
-        !existingRow?.editorOwnerKey &&
-        !body.takeoverEditor
-      ) {
-        const [callerCtx, matchRow] = await Promise.all([
-          resolveCallerReporterContext(c, db, teamId),
-          db
-            .select({ matchDayOps: matches.matchDayOps })
-            .from(matches)
-            .where(and(eq(matches.id, matchIdVal), eq(matches.teamId, teamId)))
-            .get(),
-        ]);
-        if (matchRow) {
-          const { rawAssignees } = extractMatchLineLiveAssignees(
-            matchRow.matchDayOps
+      const { rawAssignees } = extractMatchLineLiveAssignees(
+        foundMatch.matchDayOps
+      );
+      isAssigned = isCallerAssignedToLineLive(rawAssignees, callerCtx.identity);
+      takeoverAllowed = Boolean(
+        takeoverEditor && (callerCtx.canMutate || callerCtx.canManageOrScore)
+      );
+
+      if (!callerAlreadyHoldsLock) {
+        if (
+          rawAssignees.length > 0 &&
+          !isAssigned &&
+          !callerCtx.canManageOrScore &&
+          !takeoverAllowed
+        ) {
+          return c.json(
+            {
+              success: false,
+              forbiddenViewerOnly: true,
+              error: "担当以外のメンバーは閲覧モード（参照専用）となります",
+            },
+            403
           );
-          const isAssigned = isCallerAssignedToLineLive(
-            rawAssignees,
-            callerCtx.identity
+        }
+        if (
+          rawAssignees.length === 0 &&
+          !callerCtx.canManageOrScore &&
+          !takeoverAllowed
+        ) {
+          return c.json(
+            {
+              success: false,
+              forbiddenViewerOnly: true,
+              error: "担当以外のメンバーは閲覧モード（参照専用）となります",
+            },
+            403
           );
-          if (
-            rawAssignees.length > 0 &&
-            !isAssigned &&
-            !callerCtx.canManageOrScore
-          ) {
-            return c.json(
-              {
-                success: false,
-                forbiddenViewerOnly: true,
-                error: "担当以外のメンバーは閲覧モード（参照専用）となります",
-              },
-              403
-            );
-          }
         }
       }
+    } else {
+      return c.json({ success: false, error: "不正な draftId 形式です" }, 400);
     }
 
     const now = existingRow
@@ -1546,8 +1820,8 @@ liffNewsGeneratorRouter.put("/draft", async (c) => {
         ? body.updatedByName.trim()
         : existingRow?.updatedByName ?? null;
     const nextEditorOwnerKey = isPersonalFreeDraft
-      ? safeOwnerKey || null
-      : safeOwnerKey;
+      ? effectiveOwnerKey || null
+      : effectiveOwnerKey;
     const reportJsonStr = JSON.stringify(sanitized);
 
     await db
@@ -1555,7 +1829,7 @@ liffNewsGeneratorRouter.put("/draft", async (c) => {
       .values({
         id: draftId,
         teamId,
-        matchId: isPersonalFreeDraft ? null : matchIdVal,
+        matchId: isPersonalFreeDraft ? null : verifiedMatchId,
         reportJson: reportJsonStr,
         editorOwnerKey: nextEditorOwnerKey,
         updatedByName: updatedBy,
@@ -1565,41 +1839,39 @@ liffNewsGeneratorRouter.put("/draft", async (c) => {
         target: matchLiveReports.id,
         set: {
           teamId,
-          matchId: isPersonalFreeDraft ? null : matchIdVal,
+          matchId: isPersonalFreeDraft ? null : verifiedMatchId,
           reportJson: reportJsonStr,
           editorOwnerKey: nextEditorOwnerKey,
           updatedByName: updatedBy,
           updatedAt: now,
         },
+        where: eq(matchLiveReports.teamId, teamId),
       });
 
-    // 試合連動モード時：スタメン・ベンチ・出欠を matches と双方向同期し、公式スコアブック未登録時はスコア・ステータスも自動同期
+    // 試合連動モード時：正当な入力担当ロック保持者（指導者/記録担当・LINE速報担当・明示引継担当）の場合のみ matches へ書き戻し
     // （フリー作成モード isPersonalFreeDraft === true の場合は一切試合テーブルへ紐付け・書き込みしない）
     let syncedMatchScore = false;
     let syncedMatchLineup = false;
-    if (!isPersonalFreeDraft && matchIdVal) {
-      await ensureMatchLineupColumns(c.env.DB);
-      const [matchRow, snapRow, anyAbRow] = await Promise.all([
-        db
-          .select({
-            id: matches.id,
-            status: matches.status,
-            myLineup: matches.myLineup,
-          })
-          .from(matches)
-          .where(and(eq(matches.id, matchIdVal), eq(matches.teamId, teamId)))
-          .get()
-          .catch(() => undefined),
+    const holdsAuthorizedMatchEditorLock =
+      !isPersonalFreeDraft &&
+      Boolean(verifiedMatchId && verifiedMatchRow) &&
+      (callerCtx.canManageOrScore ||
+        isAssigned ||
+        takeoverAllowed ||
+        callerAlreadyHoldsLock);
+
+    if (holdsAuthorizedMatchEditorLock && verifiedMatchId && verifiedMatchRow) {
+      const [snapRow, anyAbRow] = await Promise.all([
         db
           .select({ matchId: matchScorebookSnapshots.matchId })
           .from(matchScorebookSnapshots)
-          .where(eq(matchScorebookSnapshots.matchId, matchIdVal))
+          .where(eq(matchScorebookSnapshots.matchId, verifiedMatchId))
           .get()
           .catch(() => undefined),
         db
           .select({ id: atBats.id })
           .from(atBats)
-          .where(eq(atBats.matchId, matchIdVal))
+          .where(eq(atBats.matchId, verifiedMatchId))
           .limit(1)
           .get()
           .catch(() => undefined),
@@ -1607,12 +1879,11 @@ liffNewsGeneratorRouter.put("/draft", async (c) => {
 
       const hasScorebook = Boolean(snapRow || anyAbRow);
       const existingMyLineupHasData =
-        Boolean(matchRow?.myLineup) &&
-        matchRow?.myLineup !== "[]" &&
-        safeParseJson<unknown[]>(matchRow?.myLineup, []).length > 0;
+        Boolean(verifiedMatchRow.myLineup) &&
+        verifiedMatchRow.myLineup !== "[]" &&
+        safeParseJson<unknown[]>(verifiedMatchRow.myLineup, []).length > 0;
 
       if (
-        matchRow &&
         !snapRow &&
         (hasMeaningfulDocLineupData(sanitized) || existingMyLineupHasData)
       ) {
@@ -1625,7 +1896,7 @@ liffNewsGeneratorRouter.put("/draft", async (c) => {
             opponentBench: JSON.stringify(lineupPayload.opponentBench || []),
             myAttendance: JSON.stringify(lineupPayload.myAttendance),
           })
-          .where(and(eq(matches.id, matchIdVal), eq(matches.teamId, teamId)));
+          .where(and(eq(matches.id, verifiedMatchId), eq(matches.teamId, teamId)));
         syncedMatchLineup = true;
       }
 
@@ -1634,12 +1905,11 @@ liffNewsGeneratorRouter.put("/draft", async (c) => {
       );
 
       if (
-        matchRow &&
-        matchRow.status !== "rainout" &&
+        verifiedMatchRow.status !== "rainout" &&
         !hasScorebook &&
         (hasRecordedScoringOrPlay ||
           sanitized.isGameFinished ||
-          matchRow.status === "live")
+          verifiedMatchRow.status === "live")
       ) {
         const summary = computeScoreboardSummary(sanitized);
         const isMyFirst = sanitized.battingOrder === "first";
@@ -1673,7 +1943,7 @@ liffNewsGeneratorRouter.put("/draft", async (c) => {
             currentInning: Math.max(1, sanitized.activeInning || 1),
             isBottom: Boolean(sanitized.activeIsBottom),
           })
-          .where(and(eq(matches.id, matchIdVal), eq(matches.teamId, teamId)));
+          .where(and(eq(matches.id, verifiedMatchId), eq(matches.teamId, teamId)));
 
         syncedMatchScore = true;
       }
@@ -1698,22 +1968,50 @@ liffNewsGeneratorRouter.put("/draft", async (c) => {
   }
 });
 
-// 5. クラウド下書き削除（リセット用 — 試合連動時は入力担当本人または管理者のみ許可）
+// 5. クラウド下書き削除（リセット用 — 試合連動時はLINE速報担当または指導者/記録担当のみ、フリー作成時は本人専用）
 liffNewsGeneratorRouter.delete("/draft", async (c) => {
   try {
     const teamId = (c.req.query("teamId") || "").trim();
     const draftId = (c.req.query("draftId") || "").trim();
-    const safeOwnerKey = sanitizeOwnerKey(c.req.query("ownerKey"));
     if (!teamId || !draftId || teamId === "demo-team") {
       return c.json({ success: true });
     }
 
     await ensureAllSchemasOnce(c.env.DB);
     const db = drizzle(c.env.DB);
+    const callerCtx = await resolveCallerReporterContext(c, db, teamId);
+    const effectiveOwnerKey = resolveEffectiveOwnerKey(
+      callerCtx,
+      c.req.query("ownerKey")
+    );
 
-    if (!draftId.startsWith("free:")) {
-      const [callerCtx, existingRow] = await Promise.all([
-        resolveCallerReporterContext(c, db, teamId),
+    if (draftId.startsWith("free:")) {
+      const parsedFree = parsePersonalFreeDraftId(draftId, teamId);
+      if (
+        !parsedFree ||
+        !doesOwnerKeyMatchCaller(
+          callerCtx,
+          parsedFree.ownerKey,
+          effectiveOwnerKey
+        )
+      ) {
+        return c.json(
+          { success: false, error: "他のメンバーの個人用フリー速報は削除できません" },
+          403
+        );
+      }
+    } else if (draftId.startsWith("match:")) {
+      const matchIdVal = draftId.slice("match:".length).trim();
+      if (!matchIdVal) {
+        return c.json({ success: false, error: "不正な試合IDです" }, 400);
+      }
+
+      const [matchRow, existingRow] = await Promise.all([
+        db
+          .select({ id: matches.id, matchDayOps: matches.matchDayOps })
+          .from(matches)
+          .where(and(eq(matches.id, matchIdVal), eq(matches.teamId, teamId)))
+          .get(),
         db
           .select({
             id: matchLiveReports.id,
@@ -1730,9 +2028,32 @@ liffNewsGeneratorRouter.delete("/draft", async (c) => {
           .get(),
       ]);
 
+      if (!matchRow) {
+        return c.json({ success: false, error: "対象の試合が見つかりません" }, 404);
+      }
+
+      const { rawAssignees } = extractMatchLineLiveAssignees(
+        matchRow.matchDayOps
+      );
+      const isAssigned = isCallerAssignedToLineLive(
+        rawAssignees,
+        callerCtx.identity
+      );
+
+      if (!callerCtx.canManageOrScore && !isAssigned) {
+        return c.json(
+          { success: false, error: "速報データを初期化する権限がありません" },
+          403
+        );
+      }
+
       if (
         existingRow?.editorOwnerKey &&
-        existingRow.editorOwnerKey !== safeOwnerKey &&
+        !doesOwnerKeyMatchCaller(
+          callerCtx,
+          existingRow.editorOwnerKey,
+          effectiveOwnerKey
+        ) &&
         !callerCtx.canManageOrScore
       ) {
         return c.json(
@@ -1746,6 +2067,8 @@ liffNewsGeneratorRouter.delete("/draft", async (c) => {
           409
         );
       }
+    } else {
+      return c.json({ success: false, error: "不正な下書きID形式です" }, 400);
     }
 
     await db

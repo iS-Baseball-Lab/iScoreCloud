@@ -1465,7 +1465,15 @@ export function UpsertUmpireDispatchModal({
                         <LiffSelect
                           value={selectVal}
                           onChange={(val) => {
-                            if (val.startsWith("id:")) {
+                            if (val === "__UNSET__") {
+                              setAssignments((prev) =>
+                                prev.map((a, i) =>
+                                  i === idx
+                                    ? { ...a, memberId: null, memberName: "" }
+                                    : a
+                                )
+                              );
+                            } else if (val.startsWith("id:")) {
                               const mid = val.slice(3);
                               const found = adultMembers.find((m) => m.id === mid);
                               if (found) {

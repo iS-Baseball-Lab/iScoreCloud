@@ -1661,19 +1661,64 @@ liffCarpoolSimpleRouter.post("/equipment-status", async (c) => {
 
     await ensureAllSchemasOnce(c.env.DB);
     const access = await resolveCallerTeamAccess(c);
-    if (!access.isAuthenticated || !access.canAccessTeam(teamId)) {
+    if (
+      !access.isAuthenticated ||
+      !access.canAccessTeam(teamId) ||
+      !access.canMutateTeamData(teamId)
+    ) {
       return c.json({ success: false, error: "アクセス権限がありません" }, 403);
     }
 
     const db = drizzle(c.env.DB);
-    const evRow = await db
-      .select({ id: events.id })
-      .from(events)
-      .where(and(eq(events.id, eventId), eq(events.teamId, teamId)))
-      .get();
+    const cleanCarpoolId =
+      typeof body.carpoolId === "string" && body.carpoolId.trim()
+        ? body.carpoolId.trim()
+        : null;
+
+    const [evRow, eqMasterRow, cpRow] = await Promise.all([
+      db
+        .select({ id: events.id })
+        .from(events)
+        .where(and(eq(events.id, eventId), eq(events.teamId, teamId)))
+        .get(),
+      db
+        .select({ id: teamEquipments.id })
+        .from(teamEquipments)
+        .where(
+          and(
+            eq(teamEquipments.id, equipmentId),
+            eq(teamEquipments.teamId, teamId)
+          )
+        )
+        .get(),
+      cleanCarpoolId
+        ? db
+            .select({ id: eventCarpools.id })
+            .from(eventCarpools)
+            .where(
+              and(
+                eq(eventCarpools.id, cleanCarpoolId),
+                eq(eventCarpools.eventId, eventId)
+              )
+            )
+            .get()
+        : Promise.resolve({ id: "" }),
+    ]);
 
     if (!evRow) {
       return c.json({ success: false, error: "予定が見つかりません" }, 404);
+    }
+    if (!eqMasterRow) {
+      return c.json(
+        { success: false, error: "指定された道具はこのチームに存在しません" },
+        400
+      );
+    }
+    if (cleanCarpoolId && !cpRow) {
+      return c.json(
+        { success: false, error: "指定された配車枠はこの予定に存在しません" },
+        400
+      );
     }
 
     const existingRow = await db
@@ -1691,6 +1736,7 @@ liffCarpoolSimpleRouter.post("/equipment-status", async (c) => {
       await db
         .update(eventEquipments)
         .set({
+          ...(body.carpoolId !== undefined ? { carpoolId: cleanCarpoolId } : {}),
           status: nextStatus,
           updatedAt: new Date(),
         })
@@ -1700,7 +1746,7 @@ liffCarpoolSimpleRouter.post("/equipment-status", async (c) => {
         id: `eeq_${crypto.randomUUID().replace(/-/g, "")}`,
         eventId,
         equipmentId,
-        carpoolId: body.carpoolId || null,
+        carpoolId: cleanCarpoolId,
         status: nextStatus,
       });
     }

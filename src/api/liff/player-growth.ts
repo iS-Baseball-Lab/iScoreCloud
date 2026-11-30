@@ -29,10 +29,13 @@ import {
 import { normalizeLegacyForceOutAtBat } from "@/lib/liff/scorebook-fielding";
 import {
   calculateOfficialEra,
+  calculateOfficialWhip,
   classifyAtBatResultToken,
   evaluateHalfInningEarnedRunDetails,
   evaluateMatchPitcherDecisions,
   evaluateOfficialStreaks,
+  formatOfficialEra,
+  formatOfficialWhip,
   isMidAtBatStrikeoutChargedToPriorBatter,
   isMidAtBatWalkChargedToPriorPitcher,
   mapSnapshotAdvancesToPitchingEvents,
@@ -1035,7 +1038,9 @@ function buildSectionFromGameLogs(
       pEr += pg.earnedRuns;
 
       const cumEraVal = calculateOfficialEra(pEr, pOuts, eraRegInnings);
-      const cumWhipVal = pOuts > 0 ? ((pHits + pBb) * 3) / pOuts : 0;
+      const cumWhipVal = calculateOfficialWhip(pBb, pHits, pOuts);
+      const cumEraNumeric: number | null =
+        pOuts === 0 && pEr > 0 ? null : Number(cumEraVal.toFixed(2));
       const gameStrikeRate =
         pg.pitchesThrown > 0
           ? Math.round((pg.strikesThrown / pg.pitchesThrown) * 1000) / 10
@@ -1061,9 +1066,9 @@ function buildSectionFromGameLogs(
         walksAndHbp: pg.walks + pg.hbp,
         runs: pg.runs,
         earnedRuns: pg.earnedRuns,
-        cumEra: pOuts > 0 ? cumEraVal.toFixed(2) : "-.--",
-        cumEraNum: Number(cumEraVal.toFixed(2)),
-        cumWhip: pOuts > 0 ? cumWhipVal.toFixed(2) : "-.--",
+        cumEra: formatOfficialEra(pEr, pOuts, eraRegInnings, "0.00"),
+        cumEraNum: cumEraNumeric as number,
+        cumWhip: formatOfficialWhip(pBb, pHits, pOuts, "-.--"),
         cumWhipNum: Number(cumWhipVal.toFixed(2)),
         decision: pg.decision ?? "none",
         completeGame: Boolean(pg.completeGame),
@@ -1071,12 +1076,8 @@ function buildSectionFromGameLogs(
       });
     }
 
-    const finalEra =
-      pOuts > 0
-        ? calculateOfficialEra(pEr, pOuts, eraRegInnings).toFixed(2)
-        : "-.--";
-    const finalWhip =
-      pOuts > 0 ? (((pHits + pBb) * 3) / pOuts).toFixed(2) : "-.--";
+    const finalEra = formatOfficialEra(pEr, pOuts, eraRegInnings, "0.00");
+    const finalWhip = formatOfficialWhip(pBb, pHits, pOuts, "-.--");
     const finalK7 = pOuts > 0 ? ((pK * regOutsFactor) / pOuts).toFixed(2) : "0.00";
     const finalKBb =
       pBb > 0 ? (pK / pBb).toFixed(2) : pK > 0 ? `${pK}.00` : "0.00";
@@ -1853,6 +1854,18 @@ liffPlayerGrowthRouter.get("/", async (c) => {
         : null) ||
       sortedActivePlayers[0] ||
       rawPlayers[0];
+
+    if (
+      !targetPlayer ||
+      (targetPlayer.isActive === false &&
+        !callerAccess.canManagePlayersForTeam(teamId) &&
+        !callerAccess.canManageTeamId(teamId))
+    ) {
+      return c.json(
+        { success: false, error: "対象の選手データが見つかりません" },
+        404
+      );
+    }
 
     const parsedDetailsByPlayerId = new Map<string, PlayerProfileDetails>();
     for (const rp of rawPlayers) {

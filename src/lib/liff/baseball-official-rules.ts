@@ -196,9 +196,43 @@ export function formatOfficialEra(
   zeroOutsFallback: "0.00" | "-.--" = "0.00"
 ): string {
   if (outs <= 0 || !Number.isFinite(outs)) {
-    return zeroOutsFallback;
+    return earnedRuns > 0 ? "-.--" : zeroOutsFallback;
   }
   return calculateOfficialEra(earnedRuns, outs, regulationInnings).toFixed(2);
+}
+
+/**
+ * 公式WHIP（(与四球 + 被安打) × 3 ÷ 投球アウト数）を算出する。
+ */
+export function calculateOfficialWhip(
+  walks: number,
+  hits: number,
+  outs: number
+): number {
+  if (
+    outs <= 0 ||
+    !Number.isFinite(walks) ||
+    !Number.isFinite(hits) ||
+    !Number.isFinite(outs)
+  ) {
+    return 0;
+  }
+  return ((Math.max(0, walks) + Math.max(0, hits)) * 3) / outs;
+}
+
+/**
+ * 公式WHIP文字列（小数第2位）を返す。
+ */
+export function formatOfficialWhip(
+  walks: number,
+  hits: number,
+  outs: number,
+  zeroOutsFallback: "0.00" | "-.--" = "-.--"
+): string {
+  if (outs <= 0 || !Number.isFinite(outs)) {
+    return walks + hits > 0 ? "-.--" : zeroOutsFallback;
+  }
+  return calculateOfficialWhip(walks, hits, outs).toFixed(2);
 }
 
 export interface ClassifiedAtBatResultMeta {
@@ -252,7 +286,9 @@ export function isAerialMultiOutAtBat(
     if (
       /飛|フライ|直|ライナー|邪飛|[⌒︵]/.test(label) ||
       /飛|フライ|直|ライナー|邪飛|[⌒︵]/.test(rc) ||
-      /^(?:[⌒︵])?[1-9][FL](?:-[1-9])+/i.test(dir) ||
+      /^(?:[⌒︵])?[1-9][FL](?:-[1-9]+|$)/i.test(dir) ||
+      /^L[1-9](?:-[1-9]+|-|$)/i.test(dir) ||
+      /^(?:FF|F)[1-9](?:-[1-9]+|-|$)/i.test(dir) ||
       /^[789]-[1-9]/.test(dir)
     ) {
       return true;
@@ -1057,6 +1093,7 @@ export interface PitcherHalfInningCharge {
 
 export interface HalfInningChronologicalRunEvent {
   responsiblePitcherKey: string;
+  moundPitcherKey?: string;
   isEarned: boolean;
   cellAtBatId: string | null;
 }
@@ -3095,6 +3132,7 @@ export function evaluateHalfInningEarnedRunDetails(
         !tok.isUnearnedOrigin && tok.pitcherHypoBase === 4;
       return {
         responsiblePitcherKey: respKey,
+        moundPitcherKey: tok.scoredDuringPitcherKey || respKey,
         isEarned: isPitcherEarned,
         cellAtBatId: tok.cellAtBatId,
       };
@@ -3750,6 +3788,7 @@ export function evaluateMatchPitcherDecisions(
       for (let rIdx = 0; rIdx < runCount; rIdx++) {
         const ev = runsList[rIdx];
         const respKey = ev?.responsiblePitcherKey || currentMoundPitcherKey;
+        const moundKeyAtScore = ev?.moundPitcherKey || currentMoundPitcherKey;
         const prevOpp = simOppScore;
         simOppScore += 1;
 
@@ -3760,7 +3799,7 @@ export function evaluateMatchPitcherDecisions(
           for (const tr of relieverTrackingByKey.values()) {
             if (!tr.enteredGame) continue;
             if (
-              tr.pitcherKey === currentMoundPitcherKey ||
+              tr.pitcherKey === moundKeyAtScore ||
               tr.pitcherKey === respKey
             ) {
               tr.relinquishedLeadDuringOrViaResponsibleRun = true;
@@ -3773,7 +3812,7 @@ export function evaluateMatchPitcherDecisions(
             inning: inn,
             myScoreAtMoment: simMyScore,
             oppScoreAfter: simOppScore,
-            moundPitcherKeyAtScore: currentMoundPitcherKey,
+            moundPitcherKeyAtScore: moundKeyAtScore,
             isEarned: ev?.isEarned,
           };
         }

@@ -32,6 +32,7 @@ import {
   invalidateLiffApiCache,
   peekLiffApiCache,
 } from "@/lib/liff/api-cache";
+import { openExternalUrlInDefaultBrowser } from "@/lib/liff/external-link";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
 
@@ -207,25 +208,77 @@ function applyPlayerCallToLyrics(lyrics: string, callName: string): string {
     .replace(/\{name\}/gi, callName);
 }
 
+function readStoredTeamIdFallback(): string {
+  if (typeof window === "undefined") return "demo-team";
+  try {
+    return localStorage.getItem("iscore_selectedTeamId") || "demo-team";
+  } catch {
+    return "demo-team";
+  }
+}
+
 export default function LiffCheerSongsPage() {
   const { currentTeam } = useLiff();
-  const teamId = currentTeam?.id || "demo-team";
+  const teamId = currentTeam?.id || readStoredTeamIdFallback() || "demo-team";
+
+  const initialCachedBoard = useMemo(() => {
+    if (typeof window === "undefined") return null;
+    return peekLiffApiCache<CheerSongsApiResponse>(
+      `/api/liff/cheer-songs?teamId=${encodeURIComponent(teamId)}`
+    );
+  }, [teamId]);
 
   const [mounted, setMounted] = useState(false);
-  const [mode, setMode] = useState<CheerBoardMode>("lineup");
-  const [hasInitializedMode, setHasInitializedMode] = useState(false);
+  const [mode, setMode] = useState<CheerBoardMode>(() => {
+    if (initialCachedBoard?.success) {
+      return Array.isArray(initialCachedBoard.lineupSources) &&
+        initialCachedBoard.lineupSources.length > 0
+        ? "lineup"
+        : "roster";
+    }
+    return "lineup";
+  });
+  const [hasInitializedMode, setHasInitializedMode] = useState<boolean>(() =>
+    Boolean(initialCachedBoard?.success)
+  );
 
-  const [isLoading, setIsLoading] = useState(true);
-  const [hasLoaded, setHasLoaded] = useState(false);
+  const [isLoading, setIsLoading] = useState<boolean>(
+    () => !initialCachedBoard?.success
+  );
+  const [hasLoaded, setHasLoaded] = useState<boolean>(() =>
+    Boolean(initialCachedBoard?.success)
+  );
   const [loadError, setLoadError] = useState<string | null>(null);
 
-  const [canManageTeamChants, setCanManageTeamChants] = useState(false);
-  const [teamChants, setTeamChants] = useState<TeamCheerChantItem[]>([]);
-  const [players, setPlayers] = useState<CheerSongPlayerItem[]>([]);
-  const [lineupSources, setLineupSources] = useState<CheerLineupSourceOption[]>(
-    []
+  const [canManageTeamChants, setCanManageTeamChants] = useState<boolean>(() =>
+    Boolean(initialCachedBoard?.canManageTeamChants)
   );
-  const [selectedLineupId, setSelectedLineupId] = useState<string>("");
+  const [teamChants, setTeamChants] = useState<TeamCheerChantItem[]>(() =>
+    Array.isArray(initialCachedBoard?.teamChants)
+      ? initialCachedBoard.teamChants
+      : []
+  );
+  const [players, setPlayers] = useState<CheerSongPlayerItem[]>(() =>
+    Array.isArray(initialCachedBoard?.players) ? initialCachedBoard.players : []
+  );
+  const [lineupSources, setLineupSources] = useState<CheerLineupSourceOption[]>(
+    () =>
+      Array.isArray(initialCachedBoard?.lineupSources)
+        ? initialCachedBoard.lineupSources
+        : []
+  );
+  const [selectedLineupId, setSelectedLineupId] = useState<string>(() => {
+    const sources = Array.isArray(initialCachedBoard?.lineupSources)
+      ? initialCachedBoard.lineupSources
+      : [];
+    if (
+      initialCachedBoard?.defaultLineupSourceId &&
+      sources.some((s) => s.id === initialCachedBoard.defaultLineupSourceId)
+    ) {
+      return initialCachedBoard.defaultLineupSourceId;
+    }
+    return sources[0]?.id || "";
+  });
   const [activeBatterIndex, setActiveBatterIndex] = useState<number>(0);
   const [rosterQuery, setRosterQuery] = useState<string>("");
 
@@ -286,20 +339,21 @@ export default function LiffCheerSongsPage() {
   const loadCheerBoard = useCallback(
     async (forceRefresh = false) => {
       const apiUrl = `/api/liff/cheer-songs?teamId=${encodeURIComponent(teamId)}`;
-      setIsLoading(true);
-      if (forceRefresh) {
-        setLoadError(null);
+      const cached = !forceRefresh
+        ? peekLiffApiCache<CheerSongsApiResponse>(apiUrl)
+        : null;
+
+      if (cached?.success) {
+        applyApiPayload(cached, !hasInitializedMode);
+        setIsLoading(false);
+      } else {
+        setIsLoading(true);
+        if (forceRefresh) {
+          setLoadError(null);
+        }
       }
 
       try {
-        if (!forceRefresh) {
-          const cached = peekLiffApiCache<CheerSongsApiResponse>(apiUrl);
-          if (cached?.success) {
-            applyApiPayload(cached, !hasInitializedMode);
-            setIsLoading(false);
-          }
-        }
-
         const res = await fetchLiffJsonSWR<CheerSongsApiResponse>(apiUrl, {
           forceRefresh,
           onRevalidate: (fresh) => {
@@ -317,11 +371,13 @@ export default function LiffCheerSongsPage() {
 
         applyApiPayload(res, !hasInitializedMode);
       } catch (err) {
-        const msg =
-          err instanceof Error
-            ? err.message
-            : "応援歌・コールデータの取得に失敗しました";
-        setLoadError(msg);
+        if (!cached?.success) {
+          const msg =
+            err instanceof Error
+              ? err.message
+              : "応援歌・コールデータの取得に失敗しました";
+          setLoadError(msg);
+        }
       } finally {
         setIsLoading(false);
       }
@@ -330,10 +386,14 @@ export default function LiffCheerSongsPage() {
   );
 
   useEffect(() => {
-    setHasLoaded(false);
-    setHasInitializedMode(false);
+    const apiUrl = `/api/liff/cheer-songs?teamId=${encodeURIComponent(teamId)}`;
+    const syncHit = peekLiffApiCache<CheerSongsApiResponse>(apiUrl);
+    if (!syncHit?.success) {
+      setHasLoaded(false);
+      setHasInitializedMode(false);
+      setSelectedLineupId("");
+    }
     setLoadError(null);
-    setSelectedLineupId("");
     setActiveBatterIndex(0);
     setRosterQuery("");
     void loadCheerBoard(false);
@@ -491,8 +551,7 @@ export default function LiffCheerSongsPage() {
         )
       );
 
-      invalidateLiffApiCache("/api/liff/cheer-songs");
-      invalidateLiffApiCache("/api/liff/players");
+      invalidateLiffApiCache();
       setEditingPlayerDraft(null);
       toast.success(`${editingPlayerDraft.playerName}の応援歌・コールを保存しました`);
     } catch (err) {
@@ -554,7 +613,7 @@ export default function LiffCheerSongsPage() {
       }
 
       setTeamChants(json.teamChants || nextChants);
-      invalidateLiffApiCache("/api/liff/cheer-songs");
+      invalidateLiffApiCache();
       setEditingChantDraft(null);
       setConfirmDeleteChantId(null);
       toast.success(successMsg);
@@ -762,15 +821,14 @@ export default function LiffCheerSongsPage() {
               </p>
 
               {youtubeHref && (
-                <a
-                  href={youtubeHref}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="py-1.5 px-3 rounded-xl bg-[#FF0000] hover:bg-[#CC0000] text-white text-[11px] font-black inline-flex items-center gap-1.5 shadow-2xs active:scale-95 transition-all shrink-0"
+                <button
+                  type="button"
+                  onClick={() => openExternalUrlInDefaultBrowser(youtubeHref)}
+                  className="py-1.5 px-3 rounded-xl bg-[#FF0000] hover:bg-[#CC0000] text-white text-[11px] font-black inline-flex items-center gap-1.5 shadow-2xs active:scale-95 transition-all shrink-0 cursor-pointer"
                 >
                   <ExternalLink className="w-3.5 h-3.5" />
                   <span>YouTubeで原曲を聴く</span>
-                </a>
+                </button>
               )}
             </div>
           </div>
@@ -1048,15 +1106,16 @@ export default function LiffCheerSongsPage() {
                           </p>
                           {ytUrl && (
                             <div className="pt-1 flex justify-end">
-                              <a
-                                href={ytUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="py-1 px-2.5 rounded-lg bg-[#FF0000] hover:bg-[#CC0000] text-white text-[10.5px] font-black inline-flex items-center gap-1 active:scale-95 transition-all"
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openExternalUrlInDefaultBrowser(ytUrl)
+                                }
+                                className="py-1 px-2.5 rounded-lg bg-[#FF0000] hover:bg-[#CC0000] text-white text-[10.5px] font-black inline-flex items-center gap-1 active:scale-95 transition-all cursor-pointer"
                               >
                                 <ExternalLink className="w-3 h-3" />
                                 <span>YouTube</span>
-                              </a>
+                              </button>
                             </div>
                           )}
                         </div>
@@ -1317,15 +1376,16 @@ export default function LiffCheerSongsPage() {
 
                         {youtubeHref && (
                           <div className="flex justify-end">
-                            <a
-                              href={youtubeHref}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="py-2 px-3.5 rounded-xl bg-[#FF0000] hover:bg-[#CC0000] text-white text-xs font-black inline-flex items-center gap-1.5 shadow-2xs active:scale-95 transition-all"
+                            <button
+                              type="button"
+                              onClick={() =>
+                                openExternalUrlInDefaultBrowser(youtubeHref)
+                              }
+                              className="py-2 px-3.5 rounded-xl bg-[#FF0000] hover:bg-[#CC0000] text-white text-xs font-black inline-flex items-center gap-1.5 shadow-2xs active:scale-95 transition-all cursor-pointer"
                             >
                               <ExternalLink className="w-3.5 h-3.5" />
                               <span>YouTubeで原曲・リズムを確認</span>
-                            </a>
+                            </button>
                           </div>
                         )}
 
@@ -1424,7 +1484,7 @@ export default function LiffCheerSongsPage() {
                         nickname: e.target.value,
                       })
                     }
-                    placeholder="例: ショウタ、キャプテン颯太"
+                    placeholder="例: タロウ"
                     className="w-full px-3 py-2 rounded-xl bg-muted/35 border border-border text-xs font-bold text-foreground focus:outline-hidden focus:border-primary"
                   />
                 </div>
@@ -1443,7 +1503,7 @@ export default function LiffCheerSongsPage() {
                         walkUpSong: e.target.value,
                       })
                     }
-                    placeholder="例: 栄光の架橋 / ゆず"
+                    placeholder="例: 曲名 / アーティスト名"
                     className="w-full px-3 py-2 rounded-xl bg-muted/35 border border-border text-xs font-bold text-foreground focus:outline-hidden focus:border-primary"
                   />
                 </div>
@@ -1462,7 +1522,7 @@ export default function LiffCheerSongsPage() {
                         cheerCall: e.target.value,
                       })
                     }
-                    placeholder="例: かっとばせー！ショウタ！"
+                    placeholder="例: かっとばせー！タロウ！"
                     className="w-full px-3 py-2 rounded-xl bg-muted/35 border border-border text-xs font-bold text-foreground focus:outline-hidden focus:border-primary"
                   />
                 </div>
@@ -1481,7 +1541,7 @@ export default function LiffCheerSongsPage() {
                         cheerLyrics: e.target.value,
                       })
                     }
-                    placeholder="例: 鋭いスイング見せろよ翔太　勝利へ導く一撃を"
+                    placeholder="例: 鋭いスイング見せろよ（選手名）　勝利へ導く一撃を"
                     className="w-full px-3 py-2 rounded-xl bg-muted/35 border border-border text-xs font-bold text-foreground focus:outline-hidden focus:border-primary resize-none leading-relaxed"
                   />
                 </div>

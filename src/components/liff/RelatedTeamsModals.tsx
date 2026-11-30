@@ -7,6 +7,7 @@ import {
   LiffSelect,
   type LiffSelectOption,
 } from "@/components/liff/LiffSelect";
+import { useLiffConfirmDialog } from "@/components/liff/LiffConfirmDialog";
 import {
   MAX_LINKS_PER_RELATED_TEAM,
   MAX_RELATED_TEAM_AREA_LENGTH,
@@ -159,6 +160,7 @@ export function CreateOrEditRelatedTeamModal({
   onDelete,
 }: CreateOrEditRelatedTeamModalProps) {
   const [mounted, setMounted] = useState(false);
+  const { requestConfirm, confirmDialogNode } = useLiffConfirmDialog();
   const [name, setName] = useState("");
   const [shortName, setShortName] = useState("");
   const [leagueName, setLeagueName] = useState("");
@@ -586,9 +588,12 @@ export function CreateOrEditRelatedTeamModal({
   const handleConfirmDelete = async () => {
     if (!editingTeam || !onDelete) return;
     if (
-      !confirm(
-        `関連チーム「${editingTeam.name}」を削除してもよろしいですか？（試合記録自体は削除されません）`
-      )
+      !(await requestConfirm({
+        title: "関連チームを削除しますか？",
+        description: `関連チーム「${editingTeam.name}」を削除します。\n（過去の試合記録自体は削除されません）`,
+        confirmLabel: "削除する",
+        tone: "danger",
+      }))
     ) {
       return;
     }
@@ -606,15 +611,17 @@ export function CreateOrEditRelatedTeamModal({
     }
   };
 
-  return createPortal(
+  return (
+    <>
+      {createPortal(
     <div
-      className="fixed inset-0 z-[9999] bg-black/60 flex items-end sm:items-center justify-center sm:p-4"
+      className="fixed inset-0 z-[9999] bg-black/60 flex items-end sm:items-center justify-center p-0 sm:p-4"
       onClick={() => {
         if (!isSubmitting && !isDeleting) onClose();
       }}
     >
       <div
-        className="w-full sm:max-w-lg max-h-[92dvh] bg-card border-t sm:border border-border rounded-t-3xl sm:rounded-3xl shadow-xl flex flex-col overflow-hidden"
+        className="w-full sm:max-w-lg max-h-[90dvh] bg-card border-t sm:border border-border rounded-t-2xl sm:rounded-2xl shadow-xl flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* A-3 Dark Solid Header Cap */}
@@ -645,375 +652,385 @@ export function CreateOrEditRelatedTeamModal({
 
         <form
           onSubmit={(e) => void handleFormSubmit(e)}
-          className="flex-1 overflow-y-auto p-4 space-y-4 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))]"
+          className="flex flex-col flex-1 min-h-0"
         >
-          {submitError && (
-            <div className="p-3 rounded-xl bg-destructive/10 border border-destructive/30 text-destructive text-xs font-bold flex items-start gap-2">
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{submitError}</span>
-            </div>
-          )}
-
-          {/* チーム名 ＆ 個別AI自動補完 */}
-          <div className="space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <label className="text-xs font-black text-foreground">
-                チーム名 <span className="text-destructive">*</span>
-              </label>
-              <button
-                type="button"
-                disabled={isAiLookingUp || !name.trim()}
-                onClick={() => void handleRunSingleAiLookup()}
-                className="px-2.5 py-1 rounded-lg bg-[#0f172a] text-amber-300 border border-slate-700 text-[11px] font-black flex items-center gap-1 hover:bg-slate-800 active:scale-95 transition-all disabled:opacity-50 cursor-pointer"
-              >
-                {isAiLookingUp ? (
-                  <>
-                    <Loader2 className="w-3 h-3 animate-spin" />
-                    <span>Web検索＆疎通確認中...</span>
-                  </>
-                ) : (
-                  <>
-                    <Sparkles className="w-3 h-3" />
-                    <span>AIでHP・SNS・拠点を自動検索</span>
-                  </>
-                )}
-              </button>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-              <input
-                type="text"
-                required
-                maxLength={MAX_RELATED_TEAM_NAME_LENGTH}
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="例: 〇〇ベアーズ"
-                className="sm:col-span-2 w-full px-3.5 py-2.5 rounded-xl bg-background border border-border text-xs font-bold focus:outline-hidden focus:ring-2 focus:ring-primary/40"
-              />
-              <input
-                type="text"
-                maxLength={MAX_RELATED_TEAM_SHORT_NAME_LENGTH}
-                value={shortName}
-                onChange={(e) => setShortName(e.target.value)}
-                placeholder="略称 (任意)"
-                className="w-full px-3 py-2.5 rounded-xl bg-background border border-border text-xs font-bold focus:outline-hidden focus:ring-2 focus:ring-primary/40"
-              />
-            </div>
-
-            {aiError && (
-              <p className="text-[11px] font-bold text-destructive flex items-center gap-1">
-                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                <span>{aiError}</span>
-              </p>
-            )}
-
-            {aiLookupResult && (
-              <div
-                className={`p-3 rounded-2xl border space-y-2 ${
-                  aiLookupResult.reflectedLinkCount > 0
-                    ? "border-emerald-500/40 bg-emerald-500/8"
-                    : "border-amber-500/35 bg-amber-500/8"
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    <Sparkles
-                      className={`w-3.5 h-3.5 shrink-0 ${
-                        aiLookupResult.reflectedLinkCount > 0
-                          ? "text-emerald-600 dark:text-emerald-400"
-                          : "text-amber-600 dark:text-amber-400"
-                      }`}
-                    />
-                    <span className="text-xs font-black text-foreground truncate">
-                      {aiLookupResult.reflectedLinkCount > 0
-                        ? `公式HP・SNS ${aiLookupResult.reflectedLinkCount}件をフォームに自動反映しました！`
-                        : "公開HP・公式SNSはWeb検索上で確認できませんでした"}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setAiLookupResult(null)}
-                    className="p-1 rounded-md text-muted-foreground hover:text-foreground cursor-pointer shrink-0"
-                    aria-label="案内を閉じる"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-
-                {aiLookupResult.candidate.summaryNote && (
-                  <p className="text-[11px] text-muted-foreground font-bold leading-relaxed">
-                    {aiLookupResult.candidate.summaryNote}
-                  </p>
-                )}
-
-                {aiLookupResult.reflectedLinkCount > 0 ? (
-                  <>
-                    <div className="flex flex-wrap gap-1.5">
-                      {aiLookupResult.candidate.websiteUrl &&
-                        sanitizeSafeExternalHref(
-                          aiLookupResult.candidate.websiteUrl,
-                          ""
-                        ) && (
-                          <a
-                            href={sanitizeSafeExternalHref(
-                              aiLookupResult.candidate.websiteUrl,
-                              ""
-                            )}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-card border border-border text-[10px] font-black text-foreground hover:border-primary/40"
-                          >
-                            <Globe className="w-3 h-3 text-primary" />
-                            <span>公式サイトを確認</span>
-                            <ExternalLink className="w-2.5 h-2.5 text-muted-foreground" />
-                          </a>
-                        )}
-                      {aiLookupResult.candidate.links.map((lk) => {
-                        const safeHref = sanitizeSafeExternalHref(lk.url, "");
-                        if (!safeHref) return null;
-                        return (
-                          <a
-                            key={lk.id}
-                            href={safeHref}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-card border border-border text-[10px] font-black text-foreground hover:border-primary/40"
-                          >
-                            <span>{lk.label}を確認</span>
-                            <ExternalLink className="w-2.5 h-2.5 text-muted-foreground" />
-                          </a>
-                        );
-                      })}
-                    </div>
-                    <p className="text-[10px] font-bold text-emerald-800 dark:text-emerald-300">
-                      ※下の入力欄に自動セット済みです。問題なければそのまま「
-                      {editingTeam ? "変更を保存" : "登録する"}
-                      」を押して確定してください。
-                    </p>
-                  </>
-                ) : (
-                  <p className="text-[10px] font-bold text-muted-foreground leading-relaxed">
-                    ※活動地域や所属連盟が分かる場合は入力してから再検索するか、Instagramの{" "}
-                    <span className="font-mono">@アカウント名</span>{" "}
-                    やURLを下の欄に直接入力してください。
-                  </p>
-                )}
-
-                {aiLookupResult.hasOverwritableDiff && (
-                  <div className="pt-1 flex justify-end">
-                    <button
-                      type="button"
-                      onClick={handleOverwriteWithAiResult}
-                      className="px-2.5 py-1 rounded-lg bg-card border border-border text-[10px] font-black text-primary hover:border-primary/40 cursor-pointer"
-                    >
-                      既存の入力項目もAI結果で上書きする
-                    </button>
-                  </div>
-                )}
+          <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-4">
+            {submitError && (
+              <div className="p-3 rounded-xl bg-destructive/10 border border-destructive/30 text-destructive text-xs font-bold flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{submitError}</span>
               </div>
             )}
-          </div>
 
-          {/* 所属連盟・団体名 */}
-          <div className="space-y-1.5">
-            <label className="text-xs font-black text-foreground">
-              所属連盟・団体・グループ名
-            </label>
-            <input
-              type="text"
-              maxLength={MAX_RELATED_TEAM_LEAGUE_LENGTH}
-              value={leagueName}
-              onChange={(e) => setLeagueName(e.target.value)}
-              placeholder="例: 〇〇市学童軟式野球連盟 / 練習試合・交流"
-              className="w-full px-3.5 py-2.5 rounded-xl bg-background border border-border text-xs font-bold focus:outline-hidden focus:ring-2 focus:ring-primary/40"
-            />
-            {leagueSuggestions.length > 0 && (
-              <div className="flex items-center gap-1.5 overflow-x-auto pt-0.5 pb-0.5 scrollbar-none">
-                {leagueSuggestions.map((sug) => (
+            {/* チーム名 ＆ 個別AI自動補完 */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-xs font-black text-foreground">
+                  チーム名 <span className="text-destructive">*</span>
+                </label>
+                <button
+                  type="button"
+                  disabled={isAiLookingUp || !name.trim()}
+                  onClick={() => void handleRunSingleAiLookup()}
+                  className="px-2.5 py-1 rounded-lg bg-[#0f172a] text-amber-300 border border-slate-700 text-[11px] font-black flex items-center gap-1 hover:bg-slate-800 active:scale-95 transition-all disabled:opacity-50 cursor-pointer"
+                >
+                  {isAiLookingUp ? (
+                    <>
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                      <span>Web検索＆疎通確認中...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles className="w-3 h-3" />
+                      <span>AIでHP・SNS・拠点を自動検索</span>
+                    </>
+                  )}
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <input
+                  type="text"
+                  required
+                  maxLength={MAX_RELATED_TEAM_NAME_LENGTH}
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="例: 〇〇ベアーズ"
+                  className="sm:col-span-2 w-full px-3.5 py-2.5 rounded-xl bg-background border border-border text-xs font-bold focus:outline-hidden focus:ring-2 focus:ring-primary/40"
+                />
+                <input
+                  type="text"
+                  maxLength={MAX_RELATED_TEAM_SHORT_NAME_LENGTH}
+                  value={shortName}
+                  onChange={(e) => setShortName(e.target.value)}
+                  placeholder="略称 (任意)"
+                  className="w-full px-3 py-2.5 rounded-xl bg-background border border-border text-xs font-bold focus:outline-hidden focus:ring-2 focus:ring-primary/40"
+                />
+              </div>
+
+              {aiError && (
+                <p className="text-[11px] font-bold text-destructive flex items-center gap-1">
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                  <span>{aiError}</span>
+                </p>
+              )}
+
+              {aiLookupResult && (
+                <div
+                  className={`p-3 rounded-2xl border space-y-2 ${
+                    aiLookupResult.reflectedLinkCount > 0
+                      ? "border-emerald-500/40 bg-emerald-500/8"
+                      : "border-amber-500/35 bg-amber-500/8"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <Sparkles
+                        className={`w-3.5 h-3.5 shrink-0 ${
+                          aiLookupResult.reflectedLinkCount > 0
+                            ? "text-emerald-600 dark:text-emerald-400"
+                            : "text-amber-600 dark:text-amber-400"
+                        }`}
+                      />
+                      <span className="text-xs font-black text-foreground truncate">
+                        {aiLookupResult.reflectedLinkCount > 0
+                          ? `公式HP・SNS ${aiLookupResult.reflectedLinkCount}件をフォームに自動反映しました！`
+                          : "公開HP・公式SNSはWeb検索上で確認できませんでした"}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setAiLookupResult(null)}
+                      className="p-1 rounded-md text-muted-foreground hover:text-foreground cursor-pointer shrink-0"
+                      aria-label="案内を閉じる"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  {aiLookupResult.candidate.summaryNote && (
+                    <p className="text-[11px] text-muted-foreground font-bold leading-relaxed">
+                      {aiLookupResult.candidate.summaryNote}
+                    </p>
+                  )}
+
+                  {aiLookupResult.reflectedLinkCount > 0 ? (
+                    <>
+                      <div className="flex flex-wrap gap-1.5">
+                        {aiLookupResult.candidate.websiteUrl &&
+                          sanitizeSafeExternalHref(
+                            aiLookupResult.candidate.websiteUrl,
+                            ""
+                          ) && (
+                            <a
+                              href={sanitizeSafeExternalHref(
+                                aiLookupResult.candidate.websiteUrl,
+                                ""
+                              )}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-card border border-border text-[10px] font-black text-foreground hover:border-primary/40"
+                            >
+                              <Globe className="w-3 h-3 text-primary" />
+                              <span>公式サイトを確認</span>
+                              <ExternalLink className="w-2.5 h-2.5 text-muted-foreground" />
+                            </a>
+                          )}
+                        {aiLookupResult.candidate.links.map((lk) => {
+                          const safeHref = sanitizeSafeExternalHref(lk.url, "");
+                          if (!safeHref) return null;
+                          return (
+                            <a
+                              key={lk.id}
+                              href={safeHref}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-card border border-border text-[10px] font-black text-foreground hover:border-primary/40"
+                            >
+                              <span>{lk.label}を確認</span>
+                              <ExternalLink className="w-2.5 h-2.5 text-muted-foreground" />
+                            </a>
+                          );
+                        })}
+                      </div>
+                      <p className="text-[10px] font-bold text-emerald-800 dark:text-emerald-300">
+                        ※下の入力欄に自動セット済みです。問題なければそのまま「
+                        {editingTeam ? "変更を保存" : "登録する"}
+                        」を押して確定してください。
+                      </p>
+                    </>
+                  ) : (
+                    <p className="text-[10px] font-bold text-muted-foreground leading-relaxed">
+                      ※活動地域や所属連盟が分かる場合は入力してから再検索するか、Instagramの{" "}
+                      <span className="font-mono">@アカウント名</span>{" "}
+                      やURLを下の欄に直接入力してください。
+                    </p>
+                  )}
+
+                  {aiLookupResult.hasOverwritableDiff && (
+                    <div className="pt-1 flex justify-end">
+                      <button
+                        type="button"
+                        onClick={handleOverwriteWithAiResult}
+                        className="px-2.5 py-1 rounded-lg bg-card border border-border text-[10px] font-black text-primary hover:border-primary/40 cursor-pointer"
+                      >
+                        既存の入力項目もAI結果で上書きする
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* 所属連盟・団体名 */}
+            <div className="space-y-1.5">
+              <label className="text-xs font-black text-foreground">
+                所属連盟・団体・グループ名
+              </label>
+              <input
+                type="text"
+                maxLength={MAX_RELATED_TEAM_LEAGUE_LENGTH}
+                value={leagueName}
+                onChange={(e) => setLeagueName(e.target.value)}
+                placeholder="例: 〇〇市学童軟式野球連盟 / 練習試合・交流"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-background border border-border text-xs font-bold focus:outline-hidden focus:ring-2 focus:ring-primary/40"
+              />
+              {leagueSuggestions.length > 0 && (
+                <div className="flex items-center gap-1.5 overflow-x-auto pt-0.5 pb-0.5 scrollbar-none">
+                  {leagueSuggestions.map((sug) => (
+                    <button
+                      key={sug}
+                      type="button"
+                      onClick={() => setLeagueName(sug)}
+                      className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border shrink-0 transition-all cursor-pointer ${
+                        leagueName === sug
+                          ? "bg-primary/15 text-primary border-primary/40 font-black"
+                          : "bg-muted/40 text-muted-foreground border-border hover:text-foreground"
+                      }`}
+                    >
+                      {sug}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* 関係区分 ＆ 共有範囲 */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <label className="text-xs font-black text-foreground">
+                  関係区分
+                </label>
+                <LiffSelect
+                  value={relationType}
+                  onChange={(val) =>
+                    setRelationType(val as RelatedTeamRelationType)
+                  }
+                  options={RELATION_SELECT_OPTIONS}
+                  title="関係区分を選択"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-xs font-black text-foreground">
+                  共有範囲
+                </label>
+                <div className="grid grid-cols-2 gap-1.5">
                   <button
-                    key={sug}
                     type="button"
-                    onClick={() => setLeagueName(sug)}
-                    className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border shrink-0 transition-all cursor-pointer ${
-                      leagueName === sug
-                        ? "bg-primary/15 text-primary border-primary/40 font-black"
-                        : "bg-muted/40 text-muted-foreground border-border hover:text-foreground"
+                    onClick={() => setScope("organization")}
+                    className={`py-2.5 px-2.5 rounded-xl border text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                      scope === "organization"
+                        ? "bg-primary/12 text-primary border-primary/40 font-black"
+                        : "bg-background text-muted-foreground border-border font-bold"
                     }`}
                   >
-                    {sug}
+                    <Building2 className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">チーム全体</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setScope("team")}
+                    className={`py-2.5 px-2.5 rounded-xl border text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                      scope === "team"
+                        ? "bg-primary/12 text-primary border-primary/40 font-black"
+                        : "bg-background text-muted-foreground border-border font-bold"
+                    }`}
+                  >
+                    <Users2 className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">{squadName}限定</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* 活動地域 ＆ 主な拠点グラウンド */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <label className="text-xs font-black text-foreground">
+                  活動地域・市区町村
+                </label>
+                <input
+                  type="text"
+                  maxLength={MAX_RELATED_TEAM_AREA_LENGTH}
+                  value={area}
+                  onChange={(e) => setArea(e.target.value)}
+                  placeholder="例: 〇〇県〇〇市〇〇区"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-background border border-border text-xs font-bold focus:outline-hidden focus:ring-2 focus:ring-primary/40"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label className="text-xs font-black text-foreground">
+                  主な活動拠点・グラウンド
+                </label>
+                <input
+                  type="text"
+                  maxLength={MAX_RELATED_TEAM_GROUND_LENGTH}
+                  value={homeGround}
+                  onChange={(e) => setHomeGround(e.target.value)}
+                  placeholder="例: 〇〇緑地少年野球場 / 〇〇小学校"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-background border border-border text-xs font-bold focus:outline-hidden focus:ring-2 focus:ring-primary/40"
+                />
+              </div>
+            </div>
+
+            {/* 公式サイトURL */}
+            <div className="space-y-1.5">
+              <label className="text-xs font-black text-foreground flex items-center gap-1.5">
+                <Globe className="w-3.5 h-3.5 text-primary" />
+                <span>公式サイト・代表ページURL（任意）</span>
+              </label>
+              <input
+                type="text"
+                inputMode="url"
+                value={websiteUrl}
+                onChange={(e) => setWebsiteUrl(e.target.value)}
+                onBlur={() => {
+                  if (websiteUrl.trim()) {
+                    setWebsiteUrl(normalizeRelatedTeamLinkUrlInput(websiteUrl));
+                  }
+                }}
+                placeholder="https://... (公式HPが無い場合は空欄のままでOK)"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-background border border-border text-xs font-mono focus:outline-hidden focus:ring-2 focus:ring-primary/40"
+              />
+              {isWebsiteActuallySns && (
+                <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-amber-500/10 border border-amber-500/30">
+                  <span className="text-[10px] font-bold text-foreground">
+                    {getRelatedTeamLinkKindDefaultLabel(websiteInferredKind)}
+                    のURLが入力されています
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleMoveWebsiteToSnsLinks}
+                    className="px-2 py-0.5 rounded-md bg-card border border-border text-[10px] font-black text-primary hover:border-primary/40 shrink-0 cursor-pointer"
+                  >
+                    公式SNS枠へ移動する
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* SNS・サブリンク一覧 */}
+            <div className="space-y-2.5 p-3 rounded-2xl border border-border bg-muted/20">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <p className="text-xs font-black text-foreground">
+                    公式SNS・関連リンク ({linkDrafts.length}/{MAX_LINKS_PER_RELATED_TEAM})
+                  </p>
+                  <p className="text-[10px] font-bold text-muted-foreground">
+                    Instagram・YouTube・XはURLまたは{" "}
+                    <span className="font-mono">@アカウント名</span> でも登録可能
+                  </p>
+                </div>
+              </div>
+
+              {/* 1タップ追加チップ */}
+              <div className="flex flex-wrap gap-1.5">
+                {QUICK_ADD_LINK_KINDS.map((item) => (
+                  <button
+                    key={item.kind}
+                    type="button"
+                    disabled={linkDrafts.length >= MAX_LINKS_PER_RELATED_TEAM}
+                    onClick={() => handleQuickAddLink(item.kind)}
+                    className="px-2.5 py-1 rounded-lg bg-card border border-border text-[11px] font-black text-foreground hover:border-primary/40 active:scale-95 transition-all disabled:opacity-40 cursor-pointer"
+                  >
+                    {item.chipLabel}
                   </button>
                 ))}
               </div>
-            )}
-          </div>
 
-          {/* 関係区分 ＆ 共有範囲 */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div className="space-y-1.5">
-              <label className="text-xs font-black text-foreground">
-                関係区分
-              </label>
-              <LiffSelect
-                value={relationType}
-                onChange={(val) =>
-                  setRelationType(val as RelatedTeamRelationType)
-                }
-                options={RELATION_SELECT_OPTIONS}
-                title="関係区分を選択"
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="text-xs font-black text-foreground">
-                共有範囲
-              </label>
-              <div className="grid grid-cols-2 gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setScope("organization")}
-                  className={`py-2.5 px-2.5 rounded-xl border text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
-                    scope === "organization"
-                      ? "bg-primary/12 text-primary border-primary/40 font-black"
-                      : "bg-background text-muted-foreground border-border font-bold"
-                  }`}
-                >
-                  <Building2 className="w-3.5 h-3.5 shrink-0" />
-                  <span className="truncate">チーム全体</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setScope("team")}
-                  className={`py-2.5 px-2.5 rounded-xl border text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
-                    scope === "team"
-                      ? "bg-primary/12 text-primary border-primary/40 font-black"
-                      : "bg-background text-muted-foreground border-border font-bold"
-                  }`}
-                >
-                  <Users2 className="w-3.5 h-3.5 shrink-0" />
-                  <span className="truncate">{squadName}限定</span>
-                </button>
-              </div>
-            </div>
-          </div>
-
-          {/* 活動地域 ＆ 主な拠点グラウンド */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div className="space-y-1.5">
-              <label className="text-xs font-black text-foreground">
-                活動地域・市区町村
-              </label>
-              <input
-                type="text"
-                maxLength={MAX_RELATED_TEAM_AREA_LENGTH}
-                value={area}
-                onChange={(e) => setArea(e.target.value)}
-                placeholder="例: 〇〇県〇〇市〇〇区"
-                className="w-full px-3.5 py-2.5 rounded-xl bg-background border border-border text-xs font-bold focus:outline-hidden focus:ring-2 focus:ring-primary/40"
-              />
-            </div>
-            <div className="space-y-1.5">
-              <label className="text-xs font-black text-foreground">
-                主な活動拠点・グラウンド
-              </label>
-              <input
-                type="text"
-                maxLength={MAX_RELATED_TEAM_GROUND_LENGTH}
-                value={homeGround}
-                onChange={(e) => setHomeGround(e.target.value)}
-                placeholder="例: 〇〇緑地少年野球場 / 〇〇小学校"
-                className="w-full px-3.5 py-2.5 rounded-xl bg-background border border-border text-xs font-bold focus:outline-hidden focus:ring-2 focus:ring-primary/40"
-              />
-            </div>
-          </div>
-
-          {/* 公式サイトURL */}
-          <div className="space-y-1.5">
-            <label className="text-xs font-black text-foreground flex items-center gap-1.5">
-              <Globe className="w-3.5 h-3.5 text-primary" />
-              <span>公式サイト・代表ページURL（任意）</span>
-            </label>
-            <input
-              type="text"
-              inputMode="url"
-              value={websiteUrl}
-              onChange={(e) => setWebsiteUrl(e.target.value)}
-              onBlur={() => {
-                if (websiteUrl.trim()) {
-                  setWebsiteUrl(normalizeRelatedTeamLinkUrlInput(websiteUrl));
-                }
-              }}
-              placeholder="https://... (公式HPが無い場合は空欄のままでOK)"
-              className="w-full px-3.5 py-2.5 rounded-xl bg-background border border-border text-xs font-mono focus:outline-hidden focus:ring-2 focus:ring-primary/40"
-            />
-            {isWebsiteActuallySns && (
-              <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-amber-500/10 border border-amber-500/30">
-                <span className="text-[10px] font-bold text-foreground">
-                  {getRelatedTeamLinkKindDefaultLabel(websiteInferredKind)}
-                  のURLが入力されています
-                </span>
-                <button
-                  type="button"
-                  onClick={handleMoveWebsiteToSnsLinks}
-                  className="px-2 py-0.5 rounded-md bg-card border border-border text-[10px] font-black text-primary hover:border-primary/40 shrink-0 cursor-pointer"
-                >
-                  公式SNS枠へ移動する
-                </button>
-              </div>
-            )}
-          </div>
-
-          {/* SNS・サブリンク一覧 */}
-          <div className="space-y-2.5 p-3 rounded-2xl border border-border bg-muted/20">
-            <div className="flex items-center justify-between gap-2">
-              <div>
-                <p className="text-xs font-black text-foreground">
-                  公式SNS・関連リンク ({linkDrafts.length}/{MAX_LINKS_PER_RELATED_TEAM})
-                </p>
-                <p className="text-[10px] font-bold text-muted-foreground">
-                  Instagram・YouTube・XはURLまたは{" "}
-                  <span className="font-mono">@アカウント名</span> でも登録可能
-                </p>
-              </div>
-            </div>
-
-            {/* 1タップ追加チップ */}
-            <div className="flex flex-wrap gap-1.5">
-              {QUICK_ADD_LINK_KINDS.map((item) => (
-                <button
-                  key={item.kind}
-                  type="button"
-                  disabled={linkDrafts.length >= MAX_LINKS_PER_RELATED_TEAM}
-                  onClick={() => handleQuickAddLink(item.kind)}
-                  className="px-2.5 py-1 rounded-lg bg-card border border-border text-[11px] font-black text-foreground hover:border-primary/40 active:scale-95 transition-all disabled:opacity-40 cursor-pointer"
-                >
-                  {item.chipLabel}
-                </button>
-              ))}
-            </div>
-
-            {linkDrafts.length > 0 && (
-              <div className="space-y-2 pt-1">
-                {linkDrafts.map((draft, idx) => (
-                  <div
-                    key={draft.id}
-                    className="p-2.5 rounded-xl border border-border bg-card space-y-2"
-                  >
-                    <div className="flex items-center gap-2">
-                      <span className="text-[10px] font-black text-muted-foreground shrink-0">
-                        #{idx + 1}
-                      </span>
-                      <div className="w-40 shrink-0">
-                        <LiffSelect
-                          value={draft.kind}
-                          onChange={(val) =>
-                            handleUpdateLinkDraft(draft.id, {
-                              kind: val as RelatedTeamLinkKind,
-                            })
-                          }
-                          options={LINK_KIND_SELECT_OPTIONS}
-                          title="リンク種別を選択"
-                          size="sm"
-                        />
+              {linkDrafts.length > 0 && (
+                <div className="space-y-2 pt-1">
+                  {linkDrafts.map((draft, idx) => (
+                    <div
+                      key={draft.id}
+                      className="p-2.5 rounded-xl border border-border bg-card space-y-2"
+                    >
+                      <div className="flex items-center gap-2">
+                        <span className="text-[10px] font-black text-muted-foreground shrink-0">
+                          #{idx + 1}
+                        </span>
+                        <div className="flex-1 min-w-0">
+                          <LiffSelect
+                            value={draft.kind}
+                            onChange={(val) =>
+                              handleUpdateLinkDraft(draft.id, {
+                                kind: val as RelatedTeamLinkKind,
+                              })
+                            }
+                            options={LINK_KIND_SELECT_OPTIONS}
+                            title="リンク種別を選択"
+                            size="sm"
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveLinkDraft(draft.id)}
+                          className="p-1.5 rounded-lg text-muted-foreground hover:text-destructive hover:bg-destructive/10 cursor-pointer shrink-0"
+                          aria-label="リンク行を削除"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
                       </div>
                       <input
                         type="text"
@@ -1025,73 +1042,65 @@ export function CreateOrEditRelatedTeamModal({
                           })
                         }
                         placeholder="表示名 (例: Instagram)"
-                        className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-background border border-border text-xs font-bold focus:outline-hidden focus:ring-2 focus:ring-primary/40"
+                        className="w-full px-2.5 py-1.5 rounded-lg bg-background border border-border text-xs font-bold focus:outline-hidden focus:ring-2 focus:ring-primary/40"
                       />
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveLinkDraft(draft.id)}
-                        className="p-1.5 rounded-lg text-muted-foreground hover:text-destructive hover:bg-destructive/10 cursor-pointer shrink-0"
-                        aria-label="リンク行を削除"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      <input
+                        type="text"
+                        inputMode="url"
+                        value={draft.url}
+                        onChange={(e) =>
+                          handleUpdateLinkDraft(draft.id, {
+                            url: e.target.value,
+                          })
+                        }
+                        onBlur={() => handleBlurLinkDraftUrl(draft.id)}
+                        placeholder={getLinkUrlPlaceholder(draft.kind)}
+                        className="w-full px-2.5 py-1.5 rounded-lg bg-background border border-border text-xs font-mono focus:outline-hidden focus:ring-2 focus:ring-primary/40"
+                      />
                     </div>
-                    <input
-                      type="text"
-                      inputMode="url"
-                      value={draft.url}
-                      onChange={(e) =>
-                        handleUpdateLinkDraft(draft.id, {
-                          url: e.target.value,
-                        })
-                      }
-                      onBlur={() => handleBlurLinkDraftUrl(draft.id)}
-                      placeholder={getLinkUrlPlaceholder(draft.kind)}
-                      className="w-full px-2.5 py-1.5 rounded-lg bg-background border border-border text-xs font-mono focus:outline-hidden focus:ring-2 focus:ring-primary/40"
-                    />
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
+                  ))}
+                </div>
+              )}
+            </div>
 
-          {/* チーム紹介・交流メモ */}
-          <div className="space-y-1.5">
-            <label className="text-xs font-black text-foreground">
-              チーム特徴・交流メモ（任意）
+            {/* チーム紹介・交流メモ */}
+            <div className="space-y-1.5">
+              <label className="text-xs font-black text-foreground">
+                チーム特徴・交流メモ（任意）
+              </label>
+              <textarea
+                rows={2}
+                maxLength={MAX_RELATED_TEAM_DESC_LENGTH}
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                placeholder="例: 毎年春・秋に定期練習試合を実施。駐車場は河川敷北口を利用。"
+                className="w-full px-3.5 py-2 rounded-xl bg-background border border-border text-xs font-bold focus:outline-hidden focus:ring-2 focus:ring-primary/40 resize-none"
+              />
+            </div>
+
+            {/* 注目ピン留め */}
+            <label className="flex items-center gap-2.5 p-3 rounded-xl border border-border bg-muted/20 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={isFavorite}
+                onChange={(e) => setIsFavorite(e.target.checked)}
+                className="w-4 h-4 rounded accent-amber-500"
+              />
+              <Star
+                className={`w-4 h-4 shrink-0 ${
+                  isFavorite
+                    ? "text-amber-500 fill-amber-500"
+                    : "text-muted-foreground"
+                }`}
+              />
+              <span className="text-xs font-black text-foreground">
+                よく交流・対戦する注目チームとして上部ピン留めする
+              </span>
             </label>
-            <textarea
-              rows={2}
-              maxLength={MAX_RELATED_TEAM_DESC_LENGTH}
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              placeholder="例: 毎年春・秋に定期練習試合を実施。駐車場は河川敷北口を利用。"
-              className="w-full px-3.5 py-2 rounded-xl bg-background border border-border text-xs font-bold focus:outline-hidden focus:ring-2 focus:ring-primary/40 resize-none"
-            />
           </div>
 
-          {/* 注目ピン留め */}
-          <label className="flex items-center gap-2.5 p-3 rounded-xl border border-border bg-muted/20 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={isFavorite}
-              onChange={(e) => setIsFavorite(e.target.checked)}
-              className="w-4 h-4 rounded accent-amber-500"
-            />
-            <Star
-              className={`w-4 h-4 shrink-0 ${
-                isFavorite
-                  ? "text-amber-500 fill-amber-500"
-                  : "text-muted-foreground"
-              }`}
-            />
-            <span className="text-xs font-black text-foreground">
-              よく交流・対戦する注目チームとして上部ピン留めする
-            </span>
-          </label>
-
-          {/* フッターアクション */}
-          <div className="flex items-center justify-between gap-2 pt-2">
+          {/* 固定フッターアクション */}
+          <div className="shrink-0 border-t border-border bg-card px-4 pt-3 pb-[max(env(safe-area-inset-bottom),20px)] sm:pb-3.5 flex items-center justify-between gap-2">
             {editingTeam && onDelete ? (
               <button
                 type="button"
@@ -1136,7 +1145,10 @@ export function CreateOrEditRelatedTeamModal({
         </form>
       </div>
     </div>,
-    document.body
+          document.body
+        )}
+      {confirmDialogNode}
+    </>
   );
 }
 
@@ -1355,13 +1367,13 @@ export function BulkAiDiscoverModal({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[9999] bg-black/60 flex items-end sm:items-center justify-center sm:p-4"
+      className="fixed inset-0 z-[9999] bg-black/60 flex items-end sm:items-center justify-center p-0 sm:p-4"
       onClick={() => {
         if (!isSearching && !isSaving) onClose();
       }}
     >
       <div
-        className="w-full sm:max-w-xl max-h-[92dvh] bg-card border-t sm:border border-border rounded-t-3xl sm:rounded-3xl shadow-xl flex flex-col overflow-hidden"
+        className="w-full sm:max-w-xl max-h-[90dvh] bg-card border-t sm:border border-border rounded-t-2xl sm:rounded-2xl shadow-xl flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* A-3 Dark Solid Header Cap */}
@@ -1390,7 +1402,7 @@ export function BulkAiDiscoverModal({
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-4 space-y-4 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))]">
+        <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-4">
           {errorMsg && (
             <div className="p-3 rounded-xl bg-destructive/10 border border-destructive/30 text-destructive text-xs font-bold flex items-start gap-2">
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
@@ -1691,38 +1703,51 @@ export function BulkAiDiscoverModal({
                       </div>
                     </div>
                   )}
-
-                  {/* 一括保存ボタン */}
-                  <div className="flex items-center justify-end gap-2 pt-2 border-t border-border">
-                    <button
-                      type="button"
-                      disabled={isSaving}
-                      onClick={onClose}
-                      className="px-4 py-2.5 rounded-xl border border-border bg-card text-xs font-bold text-muted-foreground cursor-pointer"
-                    >
-                      キャンセル
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isSaving || selectedTempIds.size === 0}
-                      onClick={() => void handleBulkSave()}
-                      className="px-5 py-2.5 rounded-xl bg-primary text-primary-foreground text-xs font-black shadow-xs hover:bg-primary/90 active:scale-95 transition-all flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
-                    >
-                      {isSaving ? (
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                      ) : (
-                        <Plus className="w-4 h-4" />
-                      )}
-                      <span>
-                        {hasSelectedExisting
-                          ? `選択した ${selectedTempIds.size} チームを登録・リンク反映`
-                          : `選択した ${selectedTempIds.size} チームを一括登録`}
-                      </span>
-                    </button>
-                  </div>
                 </>
               )}
             </div>
+          )}
+        </div>
+
+        {/* 固定フッターアクション */}
+        <div className="shrink-0 border-t border-border bg-card px-4 pt-3 pb-[max(env(safe-area-inset-bottom),20px)] sm:pb-3.5 flex items-center justify-end gap-2">
+          {discoverResult && discoverResult.candidates.length > 0 ? (
+            <>
+              <button
+                type="button"
+                disabled={isSaving}
+                onClick={onClose}
+                className="px-4 py-2.5 rounded-xl border border-border bg-card text-xs font-bold text-muted-foreground hover:text-foreground cursor-pointer"
+              >
+                キャンセル
+              </button>
+              <button
+                type="button"
+                disabled={isSaving || selectedTempIds.size === 0}
+                onClick={() => void handleBulkSave()}
+                className="px-5 py-2.5 rounded-xl bg-primary text-primary-foreground text-xs font-black shadow-xs hover:bg-primary/90 active:scale-95 transition-all flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+              >
+                {isSaving ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Plus className="w-4 h-4" />
+                )}
+                <span>
+                  {hasSelectedExisting
+                    ? `選択した ${selectedTempIds.size} チームを登録・リンク反映`
+                    : `選択した ${selectedTempIds.size} チームを一括登録`}
+                </span>
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              disabled={isSearching || isSaving}
+              onClick={onClose}
+              className="px-4 py-2.5 rounded-xl border border-border bg-card text-xs font-bold text-muted-foreground hover:text-foreground disabled:opacity-50 cursor-pointer"
+            >
+              閉じる
+            </button>
           )}
         </div>
       </div>
@@ -1811,13 +1836,13 @@ export function PastOpponentsImportModal({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[9999] bg-black/60 flex items-end sm:items-center justify-center sm:p-4"
+      className="fixed inset-0 z-[9999] bg-black/60 flex items-end sm:items-center justify-center p-0 sm:p-4"
       onClick={() => {
         if (!isImporting) onClose();
       }}
     >
       <div
-        className="w-full sm:max-w-lg max-h-[90dvh] bg-card border-t sm:border border-border rounded-t-3xl sm:rounded-3xl shadow-xl flex flex-col overflow-hidden"
+        className="w-full sm:max-w-lg max-h-[90dvh] bg-card border-t sm:border border-border rounded-t-2xl sm:rounded-2xl shadow-xl flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="bg-[#0f172a] text-slate-50 border-b-[3px] border-primary px-4 py-3.5 flex items-center justify-between gap-3 shrink-0">
@@ -1845,7 +1870,7 @@ export function PastOpponentsImportModal({
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-4 space-y-4 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))]">
+        <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-4">
           {errorMsg && (
             <div className="p-3 rounded-xl bg-destructive/10 border border-destructive/30 text-destructive text-xs font-bold flex items-start gap-2">
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
@@ -1969,30 +1994,30 @@ export function PastOpponentsImportModal({
               );
             })}
           </div>
+        </div>
 
-          <div className="flex items-center justify-end gap-2 pt-2 border-t border-border">
-            <button
-              type="button"
-              disabled={isImporting}
-              onClick={onClose}
-              className="px-4 py-2.5 rounded-xl border border-border bg-card text-xs font-bold text-muted-foreground cursor-pointer"
-            >
-              キャンセル
-            </button>
-            <button
-              type="button"
-              disabled={isImporting || selectedNames.size === 0}
-              onClick={() => void handleConfirmImport()}
-              className="px-5 py-2.5 rounded-xl bg-primary text-primary-foreground text-xs font-black shadow-xs hover:bg-primary/90 active:scale-95 transition-all flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
-            >
-              {isImporting ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <Check className="w-4 h-4" />
-              )}
-              <span>{selectedNames.size} チームを取り込む</span>
-            </button>
-          </div>
+        <div className="shrink-0 border-t border-border bg-card px-4 pt-3 pb-[max(env(safe-area-inset-bottom),20px)] sm:pb-3.5 flex items-center justify-end gap-2">
+          <button
+            type="button"
+            disabled={isImporting}
+            onClick={onClose}
+            className="px-4 py-2.5 rounded-xl border border-border bg-card text-xs font-bold text-muted-foreground hover:text-foreground cursor-pointer"
+          >
+            キャンセル
+          </button>
+          <button
+            type="button"
+            disabled={isImporting || selectedNames.size === 0}
+            onClick={() => void handleConfirmImport()}
+            className="px-5 py-2.5 rounded-xl bg-primary text-primary-foreground text-xs font-black shadow-xs hover:bg-primary/90 active:scale-95 transition-all flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+          >
+            {isImporting ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <Check className="w-4 h-4" />
+            )}
+            <span>{selectedNames.size} チームを取り込む</span>
+          </button>
         </div>
       </div>
     </div>,
@@ -2077,13 +2102,13 @@ export function GroupBulkDeleteModal({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[9999] bg-black/60 flex items-end sm:items-center justify-center sm:p-4"
+      className="fixed inset-0 z-[9999] bg-black/60 flex items-end sm:items-center justify-center p-0 sm:p-4"
       onClick={() => {
         if (!isDeleting) onClose();
       }}
     >
       <div
-        className="w-full sm:max-w-lg max-h-[88dvh] bg-card border-t sm:border border-border rounded-t-3xl sm:rounded-3xl shadow-xl flex flex-col overflow-hidden"
+        className="w-full sm:max-w-lg max-h-[90dvh] bg-card border-t sm:border border-border rounded-t-2xl sm:rounded-2xl shadow-xl flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* A-3 Dark Solid Header Cap */}
@@ -2112,7 +2137,7 @@ export function GroupBulkDeleteModal({
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-4 space-y-3.5 pb-[max(env(safe-area-inset-bottom),20px)] sm:pb-4">
+        <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-3.5">
           {errorMsg && (
             <div className="p-3 rounded-xl bg-destructive/10 border border-destructive/30 text-destructive text-xs font-bold flex items-start gap-2">
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
@@ -2194,34 +2219,34 @@ export function GroupBulkDeleteModal({
               );
             })}
           </div>
+        </div>
 
-          <div className="flex items-center justify-end gap-2 pt-2 border-t border-border">
-            <button
-              type="button"
-              disabled={isDeleting}
-              onClick={onClose}
-              className="px-4 py-2.5 rounded-xl border border-border bg-card text-xs font-bold text-muted-foreground hover:text-foreground cursor-pointer"
-            >
-              キャンセル
-            </button>
-            <button
-              type="button"
-              disabled={isDeleting || selectedIds.size === 0}
-              onClick={() => void handleExecuteDelete()}
-              className="px-4 py-2.5 rounded-xl bg-destructive text-destructive-foreground text-xs font-black shadow-xs hover:bg-destructive/90 active:scale-95 transition-all flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
-            >
-              {isDeleting ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <Trash2 className="w-4 h-4" />
-              )}
-              <span>
-                {isAllSelected
-                  ? `グループ全 ${selectedIds.size} チームを一括削除`
-                  : `選択した ${selectedIds.size} チームを削除`}
-              </span>
-            </button>
-          </div>
+        <div className="shrink-0 border-t border-border bg-card px-4 pt-3 pb-[max(env(safe-area-inset-bottom),20px)] sm:pb-3.5 flex items-center justify-end gap-2">
+          <button
+            type="button"
+            disabled={isDeleting}
+            onClick={onClose}
+            className="px-4 py-2.5 rounded-xl border border-border bg-card text-xs font-bold text-muted-foreground hover:text-foreground cursor-pointer"
+          >
+            キャンセル
+          </button>
+          <button
+            type="button"
+            disabled={isDeleting || selectedIds.size === 0}
+            onClick={() => void handleExecuteDelete()}
+            className="px-4 py-2.5 rounded-xl bg-destructive text-destructive-foreground text-xs font-black shadow-xs hover:bg-destructive/90 active:scale-95 transition-all flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+          >
+            {isDeleting ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <Trash2 className="w-4 h-4" />
+            )}
+            <span>
+              {isAllSelected
+                ? `グループ全 ${selectedIds.size} チームを一括削除`
+                : `選択した ${selectedIds.size} チームを削除`}
+            </span>
+          </button>
         </div>
       </div>
     </div>,
@@ -2551,13 +2576,13 @@ export function GroupAiEnrichModal({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[9999] bg-black/60 flex items-end sm:items-center justify-center sm:p-4"
+      className="fixed inset-0 z-[9999] bg-black/60 flex items-end sm:items-center justify-center p-0 sm:p-4"
       onClick={() => {
         if (!isRunning) onClose();
       }}
     >
       <div
-        className="w-full sm:max-w-lg max-h-[90dvh] bg-card border-t sm:border border-border rounded-t-3xl sm:rounded-3xl shadow-xl flex flex-col overflow-hidden"
+        className="w-full sm:max-w-lg max-h-[90dvh] bg-card border-t sm:border border-border rounded-t-2xl sm:rounded-2xl shadow-xl flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* A-3 Dark Solid Header Cap */}
@@ -2591,7 +2616,7 @@ export function GroupAiEnrichModal({
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-4 space-y-3.5 pb-[max(env(safe-area-inset-bottom),20px)] sm:pb-4">
+        <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-3.5">
           {errorMsg && (
             <div className="p-3 rounded-xl bg-destructive/10 border border-destructive/30 text-destructive text-xs font-bold flex items-start gap-2">
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
@@ -2736,41 +2761,41 @@ export function GroupAiEnrichModal({
               );
             })}
           </div>
+        </div>
 
-          <div className="flex items-center justify-end gap-2 pt-2 border-t border-border">
-            {isRunning ? (
+        <div className="shrink-0 border-t border-border bg-card px-4 pt-3 pb-[max(env(safe-area-inset-bottom),20px)] sm:pb-3.5 flex items-center justify-end gap-2">
+          {isRunning ? (
+            <button
+              type="button"
+              onClick={() => {
+                abortRequestedRef.current = true;
+              }}
+              className="px-4 py-2.5 rounded-xl border border-destructive/40 bg-destructive/10 text-destructive text-xs font-black cursor-pointer"
+            >
+              中断する
+            </button>
+          ) : (
+            <>
               <button
                 type="button"
-                onClick={() => {
-                  abortRequestedRef.current = true;
-                }}
-                className="px-4 py-2.5 rounded-xl border border-destructive/40 bg-destructive/10 text-destructive text-xs font-black cursor-pointer"
+                onClick={onClose}
+                className="px-4 py-2.5 rounded-xl border border-border bg-card text-xs font-bold text-muted-foreground hover:text-foreground cursor-pointer"
               >
-                中断する
+                {isFinished ? "閉じる" : "キャンセル"}
               </button>
-            ) : (
-              <>
-                <button
-                  type="button"
-                  onClick={onClose}
-                  className="px-4 py-2.5 rounded-xl border border-border bg-card text-xs font-bold text-muted-foreground hover:text-foreground cursor-pointer"
-                >
-                  {isFinished ? "閉じる" : "キャンセル"}
-                </button>
-                <button
-                  type="button"
-                  disabled={selectedIds.size === 0}
-                  onClick={() => void handleRunBatchEnrich()}
-                  className="px-4 py-2.5 rounded-xl bg-[#0f172a] text-amber-300 border border-slate-700 text-xs font-black shadow-xs hover:bg-slate-800 active:scale-95 transition-all flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
-                >
-                  <Sparkles className="w-4 h-4" />
-                  <span>
-                    選択した {selectedIds.size} チームをAI検索＆保存
-                  </span>
-                </button>
-              </>
-            )}
-          </div>
+              <button
+                type="button"
+                disabled={selectedIds.size === 0}
+                onClick={() => void handleRunBatchEnrich()}
+                className="px-4 py-2.5 rounded-xl bg-[#0f172a] text-amber-300 border border-slate-700 text-xs font-black shadow-xs hover:bg-slate-800 active:scale-95 transition-all flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+              >
+                <Sparkles className="w-4 h-4" />
+                <span>
+                  選択した {selectedIds.size} チームをAI検索＆保存
+                </span>
+              </button>
+            </>
+          )}
         </div>
       </div>
     </div>,

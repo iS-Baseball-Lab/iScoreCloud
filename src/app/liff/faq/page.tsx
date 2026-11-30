@@ -1,16 +1,22 @@
 // filepath: src/app/liff/faq/page.tsx
 "use client";
 
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import { createPortal } from "react-dom";
 import { LiffHeader } from "@/components/liff/LiffHeader";
 import { LiffPageHeader } from "@/components/liff/LiffPageHeader";
 import {
+  LiffDataLoadErrorCard,
+  useLiffAutoRetryOnResume,
+} from "@/components/liff/LiffDataLoadErrorCard";
+import { EmptyState } from "@/components/layout/EmptyState";
+import {
   LiffSelect,
   type LiffSelectOption,
 } from "@/components/liff/LiffSelect";
+import { useLiffConfirmDialog } from "@/components/liff/LiffConfirmDialog";
 import { useLiff, useLiffPermissions } from "@/components/liff/LiffProvider";
-import { peekLiffApiCache } from "@/lib/liff/api-cache";
+import { invalidateLiffApiCache, peekLiffApiCache } from "@/lib/liff/api-cache";
 import {
   HelpCircle,
   ChevronDown,
@@ -46,25 +52,50 @@ const FAQ_CATEGORY_OPTIONS: ReadonlyArray<LiffSelectOption> = [
   { value: "general", label: "その他・全般" },
 ];
 
+function readStoredTeamIdFallback(): string {
+  if (typeof window === "undefined") return "demo-team";
+  try {
+    return localStorage.getItem("iscore_selectedTeamId") || "demo-team";
+  } catch {
+    return "demo-team";
+  }
+}
+
 export default function LiffFaqPage() {
   const { currentTeam, profile } = useLiff();
   const { canEditSchedule, canManageTeam, isDemoMode } = useLiffPermissions();
   const effectiveCanEdit = canEditSchedule || canManageTeam || isDemoMode;
+
+  const activeTeamId = currentTeam?.id || readStoredTeamIdFallback() || "demo-team";
+
   const initialCachedFaqs = React.useMemo(() => {
     if (typeof window === "undefined") return null;
-    const tid =
-      currentTeam?.id || localStorage.getItem("iscore_selectedTeamId") || "demo-team";
     return peekLiffApiCache<{ success: boolean; faqs?: FaqItem[] }>(
-      `/api/liff/faqs?teamId=${tid}`
+      `/api/liff/faqs?teamId=${encodeURIComponent(activeTeamId)}`
     );
-  }, [currentTeam?.id]);
+  }, [activeTeamId]);
 
   const [faqs, setFaqs] = useState<FaqItem[]>(() => initialCachedFaqs?.faqs ?? []);
-  const [isLoading, setIsLoading] = useState<boolean>(() => !initialCachedFaqs);
+  const [hasLoaded, setHasLoaded] = useState<boolean>(
+    () => Array.isArray(initialCachedFaqs?.faqs)
+  );
+  const [isLoading, setIsLoading] = useState<boolean>(
+    () => !Array.isArray(initialCachedFaqs?.faqs)
+  );
+  const [loadError, setLoadError] = useState<boolean>(false);
+  const [isRetrying, setIsRetrying] = useState<boolean>(false);
   const [selectedCategory, setSelectedCategory] = useState<string>("all");
   const [selectedScope, setSelectedScope] = useState<"all" | "organization" | "team">("all");
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [openIds, setOpenIds] = useState<string[]>([]);
+
+  const hasLoadedRef = useRef<boolean>(hasLoaded);
+  hasLoadedRef.current = hasLoaded;
+  const faqsCountRef = useRef<number>(faqs.length);
+  faqsCountRef.current = faqs.length;
+  const loadedTeamIdRef = useRef<string>(
+    Array.isArray(initialCachedFaqs?.faqs) ? activeTeamId : ""
+  );
 
   // 新規登録モーダル用ステート
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
@@ -83,40 +114,76 @@ export default function LiffFaqPage() {
   const [editCategory, setEditCategory] = useState("rain");
   const [editScope, setEditScope] = useState<"organization" | "team">("team");
   const [isDeleting, setIsDeleting] = useState(false);
+  const { requestConfirm, confirmDialogNode } = useLiffConfirmDialog();
 
   useEffect(() => {
     setMounted(true);
   }, []);
 
-  const loadFaqs = useCallback(async () => {
-    try {
-      const teamId = currentTeam?.id || "demo-team";
-      const cached = peekLiffApiCache<{ success: boolean; faqs?: FaqItem[] }>(
-        `/api/liff/faqs?teamId=${teamId}`
-      );
-      if (cached?.faqs) {
-        setFaqs(cached.faqs);
+  const loadFaqs = useCallback(
+    async (options?: { manualRetry?: boolean }) => {
+      const tid = activeTeamId;
+      const url = `/api/liff/faqs?teamId=${encodeURIComponent(tid)}`;
+      const isSameTeamLoaded =
+        loadedTeamIdRef.current === tid &&
+        (hasLoadedRef.current || faqsCountRef.current > 0);
+      const cached = peekLiffApiCache<{ success: boolean; faqs?: FaqItem[] }>(url);
+      const hasCachedArray = Array.isArray(cached?.faqs);
+
+      if (hasCachedArray) {
+        setFaqs(cached!.faqs!);
+        loadedTeamIdRef.current = tid;
+        setHasLoaded(true);
         setIsLoading(false);
-      } else {
+        setLoadError(false);
+      } else if (!isSameTeamLoaded) {
+        setFaqs([]);
+        setHasLoaded(false);
+        setLoadError(false);
         setIsLoading(true);
       }
-      const res = await fetch(`/api/liff/faqs?teamId=${teamId}`);
-      if (res.ok) {
-        const data = (await res.json()) as { success: boolean; faqs?: FaqItem[] };
-        if (data.faqs) {
-          setFaqs(data.faqs);
-        }
+
+      if (options?.manualRetry) {
+        setIsRetrying(true);
       }
-    } catch (err) {
-      console.error("Failed to fetch faqs:", err);
-    } finally {
-      setIsLoading(false);
-    }
-  }, [currentTeam?.id]);
+
+      try {
+        const res = await fetch(url);
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
+        }
+        const data = (await res.json()) as {
+          success: boolean;
+          faqs?: FaqItem[];
+          error?: string;
+        };
+        if (!data.success || !Array.isArray(data.faqs)) {
+          throw new Error(data.error || "Q&Aの取得に失敗しました");
+        }
+        setFaqs(data.faqs);
+        loadedTeamIdRef.current = tid;
+        setHasLoaded(true);
+        setLoadError(false);
+      } catch (err) {
+        console.error("Failed to fetch faqs:", err);
+        if (!isSameTeamLoaded && !hasCachedArray) {
+          setLoadError(true);
+        }
+      } finally {
+        setIsLoading(false);
+        setIsRetrying(false);
+      }
+    },
+    [activeTeamId]
+  );
 
   useEffect(() => {
-    loadFaqs();
+    void loadFaqs();
   }, [loadFaqs]);
+
+  useLiffAutoRetryOnResume(loadError && !hasLoaded, () => {
+    void loadFaqs({ manualRetry: true });
+  });
 
   // 編集モーダルを開く
   const openEditModal = (faq: FaqItem) => {
@@ -137,7 +204,7 @@ export default function LiffFaqPage() {
     try {
       setIsSubmitting(true);
       setSubmitError(null);
-      const teamId = currentTeam?.id || "demo-team";
+      const teamId = activeTeamId;
 
       const res = await fetch("/api/liff/faqs", {
         method: "POST",
@@ -157,10 +224,11 @@ export default function LiffFaqPage() {
         throw new Error(data.error || "Q&Aの登録に失敗しました");
       }
 
+      invalidateLiffApiCache("/api/liff/faqs");
       setIsCreateModalOpen(false);
       setNewQuestion("");
       setNewAnswer("");
-      loadFaqs();
+      void loadFaqs();
     } catch (err: unknown) {
       console.error("Error creating FAQ:", err);
       setSubmitError(err instanceof Error ? err.message : "Q&Aの登録に失敗しました");
@@ -177,7 +245,7 @@ export default function LiffFaqPage() {
     try {
       setIsSubmitting(true);
       setSubmitError(null);
-      const teamId = currentTeam?.id || "demo-team";
+      const teamId = activeTeamId;
 
       const res = await fetch(`/api/liff/faqs/${editingFaq.id}`, {
         method: "PUT",
@@ -196,8 +264,9 @@ export default function LiffFaqPage() {
         throw new Error(data.error || "Q&Aの更新に失敗しました");
       }
 
+      invalidateLiffApiCache("/api/liff/faqs");
       setEditingFaq(null);
-      loadFaqs();
+      void loadFaqs();
     } catch (err: unknown) {
       console.error("Error updating FAQ:", err);
       setSubmitError(err instanceof Error ? err.message : "Q&Aの更新に失敗しました");
@@ -209,12 +278,21 @@ export default function LiffFaqPage() {
   // 削除処理
   const handleDeleteFaq = async () => {
     if (!editingFaq || !effectiveCanEdit) return;
-    if (!confirm(`このQ&A（${editingFaq.question.slice(0, 20)}...）を削除してもよろしいですか？`)) return;
+    if (
+      !(await requestConfirm({
+        title: "Q&Aを削除しますか？",
+        description: `「${editingFaq.question}」を削除します。この操作は元に戻せません。`,
+        confirmLabel: "削除する",
+        tone: "danger",
+      }))
+    ) {
+      return;
+    }
 
     try {
       setIsDeleting(true);
       setSubmitError(null);
-      const teamId = currentTeam?.id || "demo-team";
+      const teamId = activeTeamId;
 
       const res = await fetch(
         `/api/liff/faqs/${encodeURIComponent(editingFaq.id)}?teamId=${encodeURIComponent(teamId)}`,
@@ -228,8 +306,9 @@ export default function LiffFaqPage() {
         throw new Error(data.error || "Q&Aの削除に失敗しました");
       }
 
+      invalidateLiffApiCache("/api/liff/faqs");
       setEditingFaq(null);
-      loadFaqs();
+      void loadFaqs();
     } catch (err: unknown) {
       console.error("Error deleting FAQ:", err);
       setSubmitError(err instanceof Error ? err.message : "Q&Aの削除に失敗しました");
@@ -405,25 +484,26 @@ export default function LiffFaqPage() {
 
           <div className="p-4">
             {/* ローディング */}
-            {isLoading ? (
+            {!hasLoaded && isLoading ? (
               <div className="flex flex-col items-center justify-center py-12 text-muted-foreground space-y-2">
                 <Loader2 className="w-6 h-6 animate-spin text-primary" />
                 <span className="text-xs font-bold">Q&Aを読み込み中...</span>
               </div>
+            ) : !hasLoaded && loadError ? (
+              <LiffDataLoadErrorCard
+                onRetry={() => void loadFaqs({ manualRetry: true })}
+                isRetrying={isRetrying}
+              />
             ) : filteredFaqs.length === 0 ? (
-              <div className="flex flex-col items-center justify-center py-12 text-center rounded-2xl border border-border bg-muted/20 p-6 space-y-3">
-                <div className="w-12 h-12 rounded-2xl bg-amber-500/12 text-amber-600 dark:text-amber-400 flex items-center justify-center">
-                  <MessageCircleQuestion className="w-6 h-6" />
-                </div>
-                <div className="space-y-1">
-                  <h4 className="text-sm font-black text-foreground">該当するQ&Aがありません</h4>
-                  <p className="text-xs font-bold text-muted-foreground">
-                    {effectiveCanEdit
-                      ? "上の「追加」ボタンから新しい質問と回答を登録できます。"
-                      : "検索条件やカテゴリを変更して再度ご確認ください。"}
-                  </p>
-                </div>
-              </div>
+              <EmptyState
+                icon={MessageCircleQuestion}
+                title="該当するQ&Aがありません"
+                description={
+                  effectiveCanEdit
+                    ? "上の「追加」ボタンから新しい質問と回答を登録できます。"
+                    : "検索条件やカテゴリを変更して再度ご確認ください。"
+                }
+              />
             ) : (
               /* Q&A アコーディオン一覧 */
               <div className="space-y-3">
@@ -527,8 +607,14 @@ export default function LiffFaqPage() {
       {isCreateModalOpen &&
         mounted &&
         createPortal(
-          <div className="fixed inset-0 z-[9999] flex items-center justify-center p-3 sm:p-4 bg-slate-950/60 animate-in fade-in duration-200">
-            <div className="w-full max-w-md rounded-2xl border border-border bg-card shadow-xs overflow-hidden my-auto max-h-[90dvh] flex flex-col animate-in zoom-in-95 duration-200">
+          <div
+            onClick={() => !isSubmitting && setIsCreateModalOpen(false)}
+            className="fixed inset-0 z-[9999] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/60 animate-in fade-in duration-200"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full sm:max-w-md max-h-[88dvh] rounded-t-2xl sm:rounded-2xl border border-border bg-card shadow-xs overflow-hidden flex flex-col"
+            >
               <div className="bg-[#0f172a] text-slate-50 border-b-[3px] border-amber-500 px-4 py-3 flex items-center justify-between shrink-0">
                 <div className="flex items-center gap-2.5">
                   <div className="w-9 h-9 rounded-xl bg-amber-500/20 text-amber-300 border border-amber-400/30 flex items-center justify-center font-black">
@@ -542,21 +628,24 @@ export default function LiffFaqPage() {
                 <button
                   type="button"
                   onClick={() => setIsCreateModalOpen(false)}
-                  className="p-1.5 rounded-full text-slate-300 hover:text-white hover:bg-slate-800 transition-all"
+                  className="p-1.5 rounded-full text-slate-300 hover:text-white hover:bg-slate-800 transition-all cursor-pointer"
                 >
                   <X className="w-5 h-5" />
                 </button>
               </div>
 
-              <div className="p-5 sm:p-6 space-y-4 overflow-y-auto">
-                {submitError && (
-                  <div className="p-3 rounded-xl bg-destructive/10 border border-destructive/20 text-destructive text-xs font-bold flex items-center gap-2">
-                    <AlertCircle className="w-4 h-4 shrink-0" />
-                    <span>{submitError}</span>
-                  </div>
-                )}
+              <form
+                onSubmit={handleCreateFaq}
+                className="flex flex-col flex-1 min-h-0"
+              >
+                <div className="p-5 sm:p-6 space-y-4 overflow-y-auto flex-1 min-h-0">
+                  {submitError && (
+                    <div className="p-3 rounded-xl bg-destructive/10 border border-destructive/20 text-destructive text-xs font-bold flex items-center gap-2">
+                      <AlertCircle className="w-4 h-4 shrink-0" />
+                      <span>{submitError}</span>
+                    </div>
+                  )}
 
-                <form onSubmit={handleCreateFaq} className="space-y-4">
                   {/* 登録スコープ選択 */}
                   <div className="space-y-1.5">
                     <label className="text-xs font-black text-foreground">
@@ -644,11 +733,21 @@ export default function LiffFaqPage() {
                       required
                     />
                   </div>
+                </div>
 
+                <div className="shrink-0 border-t border-border bg-card px-5 pt-3 pb-[max(env(safe-area-inset-bottom),20px)] sm:pb-3.5 flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    disabled={isSubmitting}
+                    onClick={() => setIsCreateModalOpen(false)}
+                    className="px-4 py-2.5 rounded-xl bg-card border border-border text-muted-foreground hover:bg-muted hover:text-foreground font-black text-xs transition-all cursor-pointer"
+                  >
+                    キャンセル
+                  </button>
                   <button
                     type="submit"
                     disabled={isSubmitting || !newQuestion.trim() || !newAnswer.trim()}
-                    className="w-full py-3 rounded-2xl bg-primary text-primary-foreground font-black text-xs hover:bg-primary/90 active:scale-[0.99] transition-all flex items-center justify-center gap-2 shadow-xs disabled:opacity-50"
+                    className="flex-1 py-2.5 px-4 rounded-xl bg-primary text-primary-foreground font-black text-xs hover:bg-primary/90 active:scale-[0.99] transition-all flex items-center justify-center gap-2 shadow-xs disabled:opacity-50 cursor-pointer"
                   >
                     {isSubmitting ? (
                       <>
@@ -662,8 +761,8 @@ export default function LiffFaqPage() {
                       </>
                     )}
                   </button>
-                </form>
-              </div>
+                </div>
+              </form>
             </div>
           </div>,
           document.body
@@ -675,8 +774,14 @@ export default function LiffFaqPage() {
       {editingFaq &&
         mounted &&
         createPortal(
-          <div className="fixed inset-0 z-[9999] flex items-center justify-center p-3 sm:p-4 bg-slate-950/60 animate-in fade-in duration-200">
-            <div className="w-full max-w-md rounded-2xl border border-border bg-card shadow-xs overflow-hidden my-auto max-h-[90dvh] flex flex-col animate-in zoom-in-95 duration-200">
+          <div
+            onClick={() => !isSubmitting && !isDeleting && setEditingFaq(null)}
+            className="fixed inset-0 z-[9999] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/60 animate-in fade-in duration-200"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full sm:max-w-md max-h-[88dvh] rounded-t-2xl sm:rounded-2xl border border-border bg-card shadow-xs overflow-hidden flex flex-col"
+            >
               <div className="bg-[#0f172a] text-slate-50 border-b-[3px] border-amber-500 px-4 py-3 flex items-center justify-between shrink-0">
                 <div className="flex items-center gap-2.5">
                   <div className="w-9 h-9 rounded-xl bg-amber-500/20 text-amber-300 border border-amber-400/30 flex items-center justify-center font-black">
@@ -690,21 +795,24 @@ export default function LiffFaqPage() {
                 <button
                   type="button"
                   onClick={() => setEditingFaq(null)}
-                  className="p-1.5 rounded-full text-slate-300 hover:text-white hover:bg-slate-800 transition-all"
+                  className="p-1.5 rounded-full text-slate-300 hover:text-white hover:bg-slate-800 transition-all cursor-pointer"
                 >
                   <X className="w-5 h-5" />
                 </button>
               </div>
 
-              <div className="p-5 sm:p-6 space-y-4 overflow-y-auto">
-                {submitError && (
-                  <div className="p-3 rounded-xl bg-destructive/10 border border-destructive/20 text-destructive text-xs font-bold flex items-center gap-2">
-                    <AlertCircle className="w-4 h-4 shrink-0" />
-                    <span>{submitError}</span>
-                  </div>
-                )}
+              <form
+                onSubmit={handleUpdateFaq}
+                className="flex flex-col flex-1 min-h-0"
+              >
+                <div className="p-5 sm:p-6 space-y-4 overflow-y-auto flex-1 min-h-0">
+                  {submitError && (
+                    <div className="p-3 rounded-xl bg-destructive/10 border border-destructive/20 text-destructive text-xs font-bold flex items-center gap-2">
+                      <AlertCircle className="w-4 h-4 shrink-0" />
+                      <span>{submitError}</span>
+                    </div>
+                  )}
 
-                <form onSubmit={handleUpdateFaq} className="space-y-4">
                   {/* 登録スコープ選択 */}
                   <div className="space-y-1.5">
                     <label className="text-xs font-black text-foreground">
@@ -790,43 +898,53 @@ export default function LiffFaqPage() {
                       required
                     />
                   </div>
+                </div>
 
-                  <div className="flex items-center gap-2 pt-2">
-                    <button
-                      type="button"
-                      onClick={handleDeleteFaq}
-                      disabled={isDeleting || isSubmitting}
-                      className="py-3 px-4 rounded-2xl border border-rose-500/40 text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 font-black text-xs transition-all flex items-center justify-center gap-1.5 shrink-0 active:scale-95 disabled:opacity-50"
-                    >
-                      {isDeleting ? (
+                <div className="shrink-0 border-t border-border bg-card px-5 pt-3 pb-[max(env(safe-area-inset-bottom),20px)] sm:pb-3.5 flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleDeleteFaq}
+                    disabled={isDeleting || isSubmitting}
+                    className="py-2.5 px-3.5 rounded-xl border border-rose-500/40 text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 font-black text-xs transition-all flex items-center justify-center gap-1.5 shrink-0 active:scale-95 disabled:opacity-50 cursor-pointer"
+                  >
+                    {isDeleting ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Trash2 className="w-4 h-4" />
+                    )}
+                    <span>削除</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={isSubmitting || isDeleting}
+                    onClick={() => setEditingFaq(null)}
+                    className="py-2.5 px-3.5 rounded-xl bg-card border border-border text-muted-foreground hover:bg-muted hover:text-foreground font-black text-xs transition-all shrink-0 cursor-pointer"
+                  >
+                    キャンセル
+                  </button>
+
+                  <button
+                    type="submit"
+                    disabled={isSubmitting || isDeleting || !editQuestion.trim() || !editAnswer.trim()}
+                    className="flex-1 py-2.5 px-4 rounded-xl bg-primary text-primary-foreground font-black text-xs hover:bg-primary/90 active:scale-[0.99] transition-all flex items-center justify-center gap-2 shadow-xs disabled:opacity-50 cursor-pointer"
+                  >
+                    {isSubmitting ? (
+                      <>
                         <Loader2 className="w-4 h-4 animate-spin" />
-                      ) : (
-                        <Trash2 className="w-4 h-4" />
-                      )}
-                      <span>削除</span>
-                    </button>
-
-                    <button
-                      type="submit"
-                      disabled={isSubmitting || isDeleting || !editQuestion.trim() || !editAnswer.trim()}
-                      className="flex-1 py-3 rounded-2xl bg-primary text-primary-foreground font-black text-xs hover:bg-primary/90 active:scale-[0.99] transition-all flex items-center justify-center gap-2 shadow-xs disabled:opacity-50"
-                    >
-                      {isSubmitting ? (
-                        <>
-                          <Loader2 className="w-4 h-4 animate-spin" />
-                          <span>保存中...</span>
-                        </>
-                      ) : (
-                        <span>変更を保存</span>
-                      )}
-                    </button>
-                  </div>
-                </form>
-              </div>
+                        <span>保存中...</span>
+                      </>
+                    ) : (
+                      <span>変更を保存</span>
+                    )}
+                  </button>
+                </div>
+              </form>
             </div>
           </div>,
           document.body
         )}
+      {confirmDialogNode}
     </div>
   );
 }

@@ -11,12 +11,37 @@ import {
   memberCars, parentChildRelations, eventCarpoolSettings, 
   eventCarpools, eventCarpoolRiders 
 } from '@/db/schema/carpool';
+import { teamEquipments } from '@/db/schema/equipment';
 import { teamMembers, players } from '@/db/schema/team';
 import { events, attendances } from '@/db/schema/attendance';
-import { resolveCallerTeamAccess } from '@/lib/team-access';
+import { resolveCallerTeamAccess, type CallerTeamAccess } from '@/lib/team-access';
 import type { WorkerEnv } from '@/types/api';
 
 const app = new Hono<{ Bindings: WorkerEnv }>();
+
+async function resolveCallerMemberIdsInTeam(
+  db: ReturnType<typeof drizzle>,
+  teamId: string,
+  access: CallerTeamAccess
+): Promise<Set<string>> {
+  const ids = new Set<string>();
+  const grantMemberId = access.teamRoles.get(teamId)?.memberId;
+  if (grantMemberId) ids.add(grantMemberId);
+  if (access.candidateUserIds.length > 0) {
+    const rows = await db
+      .select({ id: teamMembers.id })
+      .from(teamMembers)
+      .where(
+        and(
+          eq(teamMembers.teamId, teamId),
+          inArray(teamMembers.userId, access.candidateUserIds)
+        )
+      )
+      .all();
+    for (const r of rows) ids.add(r.id);
+  }
+  return ids;
+}
 
 // ==========================================
 // 🚗 車両情報 (memberCars) API
@@ -116,7 +141,9 @@ app.post('/cars', async (c) => {
     const { id, teamId, ownerId, ownerId2, name, color, colorCode, numberPlate, capacity, fuelEfficiency, carType } = body;
 
     const isBus = carType === "bus";
-    if (!teamId || (!isBus && !ownerId) || !name) {
+    const cleanOwnerId = ownerId?.trim() || null;
+    const cleanOwnerId2 = ownerId2?.trim() || null;
+    if (!teamId || (!isBus && !cleanOwnerId) || !name?.trim()) {
       return c.json({ success: false, error: isBus ? "必須項目 (teamId, name) が不足しています。" : "必須項目 (teamId, ownerId, name) が不足しています。" }, 400);
     }
 
@@ -125,13 +152,76 @@ app.post('/cars', async (c) => {
       return c.json({ success: false, error: "このチームの車両情報を編集する権限がありません。" }, 403);
     }
 
+    // ownerId / ownerId2 が同一チームのメンバーであることを検証
+    const ownersToVerify = Array.from(
+      new Set([cleanOwnerId, cleanOwnerId2].filter((v): v is string => Boolean(v)))
+    );
+    if (ownersToVerify.length > 0) {
+      const validOwners = await db
+        .select({ id: teamMembers.id })
+        .from(teamMembers)
+        .where(
+          and(
+            eq(teamMembers.teamId, teamId),
+            inArray(teamMembers.id, ownersToVerify)
+          )
+        )
+        .all();
+      const validOwnerIds = new Set(validOwners.map((o) => o.id));
+      if (ownersToVerify.some((oid) => !validOwnerIds.has(oid))) {
+        return c.json({ success: false, error: "指定された所有者はこのチームに所属していません。" }, 400);
+      }
+    }
+
+    const hasCarpoolAdmin =
+      access.canEditCarpoolForTeam(teamId) || access.canManageTeamId(teamId);
+    const callerMemberIds = hasCarpoolAdmin
+      ? new Set<string>()
+      : await resolveCallerMemberIdsInTeam(db, teamId, access);
+
+    if (id) {
+      const existingCar = await db
+        .select({
+          id: memberCars.id,
+          ownerId: memberCars.ownerId,
+          ownerId2: memberCars.ownerId2,
+        })
+        .from(memberCars)
+        .where(and(eq(memberCars.id, id), eq(memberCars.teamId, teamId)))
+        .get();
+      if (!existingCar) {
+        return c.json({ success: false, error: "対象の車両が見つかりません。" }, 404);
+      }
+      if (!hasCarpoolAdmin) {
+        const ownsExisting =
+          Boolean(existingCar.ownerId && callerMemberIds.has(existingCar.ownerId)) ||
+          Boolean(existingCar.ownerId2 && callerMemberIds.has(existingCar.ownerId2));
+        const keepsSelfAsOwner =
+          Boolean(cleanOwnerId && callerMemberIds.has(cleanOwnerId)) ||
+          Boolean(cleanOwnerId2 && callerMemberIds.has(cleanOwnerId2));
+        if (isBus && !keepsSelfAsOwner) {
+          return c.json({ success: false, error: "共有バスの登録・編集には配車管理権限が必要です。" }, 403);
+        }
+        if (!ownsExisting || !keepsSelfAsOwner) {
+          return c.json({ success: false, error: "他メンバーの車両情報を編集する権限がありません。" }, 403);
+        }
+      }
+    } else if (!hasCarpoolAdmin) {
+      const isSelfOwner =
+        Boolean(cleanOwnerId && callerMemberIds.has(cleanOwnerId)) ||
+        Boolean(cleanOwnerId2 && callerMemberIds.has(cleanOwnerId2));
+      if (!isSelfOwner) {
+        return c.json({ success: false, error: "自分以外のメンバーの車両を登録する権限がありません。" }, 403);
+      }
+    }
+
     const carId = id || `car_${crypto.randomUUID().replace(/-/g, '')}`;
 
     const values = {
       id: carId,
       teamId,
-      ownerId: ownerId || null,
-      ownerId2: ownerId2 || null,
+      ownerId: cleanOwnerId,
+      ownerId2: cleanOwnerId2,
       name: name.trim(),
       color: color ? color.trim() : null,
       colorCode: colorCode ? colorCode.trim() : null,
@@ -171,7 +261,13 @@ app.delete('/cars/:carId', async (c) => {
   const db = drizzle(c.env.DB);
 
   try {
-    const existing = await db.select({ id: memberCars.id, teamId: memberCars.teamId })
+    const existing = await db
+      .select({
+        id: memberCars.id,
+        teamId: memberCars.teamId,
+        ownerId: memberCars.ownerId,
+        ownerId2: memberCars.ownerId2,
+      })
       .from(memberCars)
       .where(eq(memberCars.id, carId))
       .get();
@@ -184,8 +280,45 @@ app.delete('/cars/:carId', async (c) => {
       return c.json({ success: false, error: "このチームの車両情報を削除する権限がありません。" }, 403);
     }
 
-    await db.delete(memberCars)
-      .where(and(eq(memberCars.id, carId), eq(memberCars.teamId, existing.teamId)));
+    const hasCarpoolAdmin =
+      access.canEditCarpoolForTeam(existing.teamId) ||
+      access.canManageTeamId(existing.teamId);
+    if (!hasCarpoolAdmin) {
+      const callerMemberIds = await resolveCallerMemberIdsInTeam(
+        db,
+        existing.teamId,
+        access
+      );
+      const isOwner =
+        Boolean(existing.ownerId && callerMemberIds.has(existing.ownerId)) ||
+        Boolean(existing.ownerId2 && callerMemberIds.has(existing.ownerId2));
+      if (!isOwner) {
+        return c.json({ success: false, error: "他メンバーの車両情報を削除する権限がありません。" }, 403);
+      }
+    }
+
+    await db.batch([
+      db
+        .update(attendances)
+        .set({ carId: null })
+        .where(eq(attendances.carId, carId)),
+      db
+        .update(eventCarpools)
+        .set({ carId: null })
+        .where(eq(eventCarpools.carId, carId)),
+      db
+        .update(teamEquipments)
+        .set({ defaultCarId: null })
+        .where(
+          and(
+            eq(teamEquipments.teamId, existing.teamId),
+            eq(teamEquipments.defaultCarId, carId)
+          )
+        ),
+      db
+        .delete(memberCars)
+        .where(and(eq(memberCars.id, carId), eq(memberCars.teamId, existing.teamId))),
+    ]);
     return c.json({ success: true });
   } catch (err: unknown) {
     console.error(`[Delete Car Error]:`, err);
@@ -252,6 +385,17 @@ app.post('/family', async (c) => {
       return c.json({ success: false, error: "このチームの親子関係を編集する権限がありません。" }, 403);
     }
 
+    const canManageOthers =
+      access.canEditCarpoolForTeam(teamId) ||
+      access.canManagePlayersForTeam(teamId) ||
+      access.canManageTeamId(teamId);
+    if (!canManageOthers) {
+      const callerMemberIds = await resolveCallerMemberIdsInTeam(db, teamId, access);
+      if (!callerMemberIds.has(parentId)) {
+        return c.json({ success: false, error: "他メンバーの親子関係を編集する権限がありません。" }, 403);
+      }
+    }
+
     // 同一チーム内のメンバー・選手か検証
     const [validParent, validChild] = await Promise.all([
       db.select({ id: teamMembers.id }).from(teamMembers).where(and(eq(teamMembers.id, parentId), eq(teamMembers.teamId, teamId))).get(),
@@ -300,7 +444,12 @@ app.delete('/family/:relationId', async (c) => {
   const db = drizzle(c.env.DB);
 
   try {
-    const existing = await db.select({ id: parentChildRelations.id, teamId: parentChildRelations.teamId })
+    const existing = await db
+      .select({
+        id: parentChildRelations.id,
+        teamId: parentChildRelations.teamId,
+        parentId: parentChildRelations.parentId,
+      })
       .from(parentChildRelations)
       .where(eq(parentChildRelations.id, relationId))
       .get();
@@ -311,6 +460,21 @@ app.delete('/family/:relationId', async (c) => {
     const access = await resolveCallerTeamAccess(c);
     if (!access.canMutateTeamData(existing.teamId)) {
       return c.json({ success: false, error: "このチームの親子関係を解除する権限がありません。" }, 403);
+    }
+
+    const canManageOthers =
+      access.canEditCarpoolForTeam(existing.teamId) ||
+      access.canManagePlayersForTeam(existing.teamId) ||
+      access.canManageTeamId(existing.teamId);
+    if (!canManageOthers) {
+      const callerMemberIds = await resolveCallerMemberIdsInTeam(
+        db,
+        existing.teamId,
+        access
+      );
+      if (!callerMemberIds.has(existing.parentId)) {
+        return c.json({ success: false, error: "他メンバーの親子関係を解除する権限がありません。" }, 403);
+      }
     }
 
     await db.delete(parentChildRelations)

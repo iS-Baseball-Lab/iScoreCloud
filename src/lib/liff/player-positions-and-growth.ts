@@ -1,4 +1,5 @@
 // filepath: src/lib/liff/player-positions-and-growth.ts
+import { formatOfficialBaseballRate } from "@/lib/liff/baseball-official-rules";
 import type {
   OfficialPitcherDecision,
   ScorebookSheetStructure,
@@ -1105,9 +1106,10 @@ export function classifyBattedBallDirection(
 }
 
 export function formatAvgRate(num: number): string {
-  if (!Number.isFinite(num) || num <= 0) return ".000";
-  if (num >= 1) return num.toFixed(3);
-  return num.toFixed(3).replace(/^0/, "");
+  if (!Number.isFinite(num) || num <= 0) {
+    return formatOfficialBaseballRate(0, 0, ".000");
+  }
+  return formatOfficialBaseballRate(num, 1, ".000");
 }
 
 export function formatInningsPitched(outs: number): string {

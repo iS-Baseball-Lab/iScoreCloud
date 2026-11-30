@@ -7,9 +7,15 @@ import dynamic from "next/dynamic";
 import { LiffHeader } from "@/components/liff/LiffHeader";
 import { LiffPageHeader } from "@/components/liff/LiffPageHeader";
 import {
+  LiffDataLoadErrorCard,
+  useLiffAutoRetryOnResume,
+} from "@/components/liff/LiffDataLoadErrorCard";
+import { EmptyState } from "@/components/layout/EmptyState";
+import {
   LiffSelect,
   type LiffSelectOption,
 } from "@/components/liff/LiffSelect";
+import { useLiffConfirmDialog } from "@/components/liff/LiffConfirmDialog";
 import { useLiff, useLiffPermissions } from "@/components/liff/LiffProvider";
 import { invalidateLiffApiCache, peekLiffApiCache } from "@/lib/liff/api-cache";
 import {
@@ -58,6 +64,15 @@ const RULE_CATEGORY_OPTIONS: ReadonlyArray<LiffSelectOption> = [
   { value: "general", label: "💡 その他・心得" },
 ];
 
+function readStoredTeamIdFallback(): string {
+  if (typeof window === "undefined") return "demo-team";
+  try {
+    return localStorage.getItem("iscore_selectedTeamId") || "demo-team";
+  } catch {
+    return "demo-team";
+  }
+}
+
 function isValidHttpUrl(url: string | null | undefined): boolean {
   return Boolean(url && /^https?:\/\//i.test(url.trim()));
 }
@@ -98,23 +113,39 @@ export default function LiffRulesPage() {
   const { currentTeam, profile } = useLiff();
   const { canEditSchedule, canManageTeam, isDemoMode } = useLiffPermissions();
   const effectiveCanEdit = canEditSchedule || canManageTeam || isDemoMode;
+
+  const activeTeamId = currentTeam?.id || readStoredTeamIdFallback() || "demo-team";
+
   const initialCachedRules = React.useMemo(() => {
     if (typeof window === "undefined") return null;
-    const tid =
-      currentTeam?.id || localStorage.getItem("iscore_selectedTeamId") || "demo-team";
     return peekLiffApiCache<{ success: boolean; rules?: RuleItem[] }>(
-      `/api/liff/rules?teamId=${tid}`
+      `/api/liff/rules?teamId=${encodeURIComponent(activeTeamId)}`
     );
-  }, [currentTeam?.id]);
+  }, [activeTeamId]);
 
   const [rules, setRules] = useState<RuleItem[]>(() => initialCachedRules?.rules ?? []);
-  const [isLoading, setIsLoading] = useState<boolean>(() => !initialCachedRules);
+  const [hasLoaded, setHasLoaded] = useState<boolean>(
+    () => Array.isArray(initialCachedRules?.rules)
+  );
+  const [isLoading, setIsLoading] = useState<boolean>(
+    () => !Array.isArray(initialCachedRules?.rules)
+  );
+  const [loadError, setLoadError] = useState<boolean>(false);
+  const [isRetrying, setIsRetrying] = useState<boolean>(false);
   const [selectedCategory, setSelectedCategory] = useState<string>("all");
   const [selectedScope, setSelectedScope] = useState<"all" | "organization" | "team">("all");
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [openIds, setOpenIds] = useState<string[]>([]);
   const [previewImageModalUrl, setPreviewImageModalUrl] = useState<string | null>(null);
   const [previewPdfModal, setPreviewPdfModal] = useState<{ url: string; name: string } | null>(null);
+
+  const hasLoadedRef = useRef<boolean>(hasLoaded);
+  hasLoadedRef.current = hasLoaded;
+  const rulesCountRef = useRef<number>(rules.length);
+  rulesCountRef.current = rules.length;
+  const loadedTeamIdRef = useRef<string>(
+    Array.isArray(initialCachedRules?.rules) ? activeTeamId : ""
+  );
 
   // 新規登録モーダル用ステート
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
@@ -149,40 +180,76 @@ export default function LiffRulesPage() {
   const [isDeleting, setIsDeleting] = useState(false);
   const editFileInputRef = useRef<HTMLInputElement>(null);
   const editPdfInputRef = useRef<HTMLInputElement>(null);
+  const { requestConfirm, confirmDialogNode } = useLiffConfirmDialog();
 
   useEffect(() => {
     setMounted(true);
   }, []);
 
-  const loadRules = useCallback(async () => {
-    try {
-      const teamId = currentTeam?.id || "demo-team";
-      const cached = peekLiffApiCache<{ success: boolean; rules?: RuleItem[] }>(
-        `/api/liff/rules?teamId=${teamId}`
-      );
-      if (cached?.rules) {
-        setRules(cached.rules);
+  const loadRules = useCallback(
+    async (options?: { manualRetry?: boolean }) => {
+      const tid = activeTeamId;
+      const url = `/api/liff/rules?teamId=${encodeURIComponent(tid)}`;
+      const isSameTeamLoaded =
+        loadedTeamIdRef.current === tid &&
+        (hasLoadedRef.current || rulesCountRef.current > 0);
+      const cached = peekLiffApiCache<{ success: boolean; rules?: RuleItem[] }>(url);
+      const hasCachedArray = Array.isArray(cached?.rules);
+
+      if (hasCachedArray) {
+        setRules(cached!.rules!);
+        loadedTeamIdRef.current = tid;
+        setHasLoaded(true);
         setIsLoading(false);
-      } else {
+        setLoadError(false);
+      } else if (!isSameTeamLoaded) {
+        setRules([]);
+        setHasLoaded(false);
+        setLoadError(false);
         setIsLoading(true);
       }
-      const res = await fetch(`/api/liff/rules?teamId=${teamId}`);
-      if (res.ok) {
-        const data = (await res.json()) as { success: boolean; rules?: RuleItem[] };
-        if (data.rules) {
-          setRules(data.rules);
-        }
+
+      if (options?.manualRetry) {
+        setIsRetrying(true);
       }
-    } catch (err) {
-      console.error("Failed to fetch rules:", err);
-    } finally {
-      setIsLoading(false);
-    }
-  }, [currentTeam?.id]);
+
+      try {
+        const res = await fetch(url);
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
+        }
+        const data = (await res.json()) as {
+          success: boolean;
+          rules?: RuleItem[];
+          error?: string;
+        };
+        if (!data.success || !Array.isArray(data.rules)) {
+          throw new Error(data.error || "ルールの取得に失敗しました");
+        }
+        setRules(data.rules);
+        loadedTeamIdRef.current = tid;
+        setHasLoaded(true);
+        setLoadError(false);
+      } catch (err) {
+        console.error("Failed to fetch rules:", err);
+        if (!isSameTeamLoaded && !hasCachedArray) {
+          setLoadError(true);
+        }
+      } finally {
+        setIsLoading(false);
+        setIsRetrying(false);
+      }
+    },
+    [activeTeamId]
+  );
 
   useEffect(() => {
-    loadRules();
+    void loadRules();
   }, [loadRules]);
+
+  useLiffAutoRetryOnResume(loadError && !hasLoaded, () => {
+    void loadRules({ manualRetry: true });
+  });
 
   // 画像アップロードハンドラー
   const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>, isEdit: boolean) => {
@@ -196,12 +263,15 @@ export default function LiffRulesPage() {
 
       const formData = new FormData();
       formData.append("file", file);
-      formData.append("teamId", currentTeam?.id || "general");
+      formData.append("teamId", activeTeamId);
 
-      const res = await fetch("/api/liff/rules/upload", {
-        method: "POST",
-        body: formData,
-      });
+      const res = await fetch(
+        `/api/liff/rules/upload?teamId=${encodeURIComponent(activeTeamId)}`,
+        {
+          method: "POST",
+          body: formData,
+        }
+      );
 
       const data = (await res.json()) as { success: boolean; imageUrl?: string; error?: string };
       if (!data.success || !data.imageUrl) {
@@ -239,12 +309,15 @@ export default function LiffRulesPage() {
 
       const formData = new FormData();
       formData.append("file", file);
-      formData.append("teamId", currentTeam?.id || "general");
+      formData.append("teamId", activeTeamId);
 
-      const res = await fetch("/api/liff/rules/upload", {
-        method: "POST",
-        body: formData,
-      });
+      const res = await fetch(
+        `/api/liff/rules/upload?teamId=${encodeURIComponent(activeTeamId)}`,
+        {
+          method: "POST",
+          body: formData,
+        }
+      );
 
       const data = (await res.json()) as {
         success: boolean;
@@ -305,7 +378,7 @@ export default function LiffRulesPage() {
     try {
       setIsSubmitting(true);
       setSubmitError(null);
-      const teamId = currentTeam?.id || "demo-team";
+      const teamId = activeTeamId;
 
       const res = await fetch("/api/liff/rules", {
         method: "POST",
@@ -337,7 +410,7 @@ export default function LiffRulesPage() {
       setNewImageUrl("");
       setNewPdfUrl("");
       setNewPdfName("");
-      loadRules();
+      void loadRules();
     } catch (err: unknown) {
       console.error("Error creating rule:", err);
       setSubmitError(err instanceof Error ? err.message : "ルール & 注意事項の登録に失敗しました");
@@ -354,7 +427,7 @@ export default function LiffRulesPage() {
     try {
       setIsSubmitting(true);
       setSubmitError(null);
-      const teamId = currentTeam?.id || "demo-team";
+      const teamId = activeTeamId;
 
       const res = await fetch(`/api/liff/rules/${editingRule.id}`, {
         method: "PUT",
@@ -379,7 +452,7 @@ export default function LiffRulesPage() {
 
       invalidateLiffApiCache("/api/liff/rules");
       setEditingRule(null);
-      loadRules();
+      void loadRules();
     } catch (err: unknown) {
       console.error("Error updating rule:", err);
       setSubmitError(
@@ -393,12 +466,21 @@ export default function LiffRulesPage() {
   // 削除処理
   const handleDeleteRule = async () => {
     if (!editingRule || !effectiveCanEdit) return;
-    if (!confirm(`このルール & 注意事項（${editingRule.title.slice(0, 20)}...）を削除してもよろしいですか？`)) return;
+    if (
+      !(await requestConfirm({
+        title: "ルール項目を削除しますか？",
+        description: `「${editingRule.title}」を削除します。この操作は元に戻せません。`,
+        confirmLabel: "削除する",
+        tone: "danger",
+      }))
+    ) {
+      return;
+    }
 
     try {
       setIsDeleting(true);
       setSubmitError(null);
-      const teamId = currentTeam?.id || "demo-team";
+      const teamId = activeTeamId;
 
       const res = await fetch(
         `/api/liff/rules/${encodeURIComponent(editingRule.id)}?teamId=${encodeURIComponent(teamId)}`,
@@ -414,7 +496,7 @@ export default function LiffRulesPage() {
 
       invalidateLiffApiCache("/api/liff/rules");
       setEditingRule(null);
-      loadRules();
+      void loadRules();
     } catch (err: unknown) {
       console.error("Error deleting rule:", err);
       setSubmitError(
@@ -597,23 +679,26 @@ export default function LiffRulesPage() {
           </div>
 
           <div className="p-4">
-            {isLoading ? (
+            {!hasLoaded && isLoading ? (
               <div className="flex flex-col items-center justify-center py-12 text-muted-foreground gap-2">
                 <Loader2 className="w-6 h-6 animate-spin text-primary" />
                 <span className="text-xs font-bold">ルール & 注意事項を読み込み中...</span>
               </div>
+            ) : !hasLoaded && loadError ? (
+              <LiffDataLoadErrorCard
+                onRetry={() => void loadRules({ manualRetry: true })}
+                isRetrying={isRetrying}
+              />
             ) : filteredRules.length === 0 ? (
-              <div className="p-8 rounded-2xl border border-border bg-muted/20 text-center space-y-2">
-                <AlertCircle className="w-8 h-8 text-amber-600 dark:text-amber-400 mx-auto" />
-                <p className="text-xs font-black text-foreground">
-                  該当するルール & 注意事項が見つかりませんでした
-                </p>
-                <p className="text-[11px] text-muted-foreground">
-                  {effectiveCanEdit
+              <EmptyState
+                icon={AlertTriangle}
+                title="該当するルール & 注意事項が見つかりませんでした"
+                description={
+                  effectiveCanEdit
                     ? "検索条件を変更するか、新しいルール & 注意事項を登録してください。"
-                    : "検索条件やカテゴリを変更して再度ご確認ください。"}
-                </p>
-              </div>
+                    : "検索条件やカテゴリを変更して再度ご確認ください。"
+                }
+              />
             ) : (
               <div className="space-y-3">
                 {filteredRules.map((rule) => {
@@ -1666,6 +1751,7 @@ export default function LiffRulesPage() {
           </div>,
           document.body
         )}
+      {confirmDialogNode}
     </div>
   );
 }

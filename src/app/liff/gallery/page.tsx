@@ -19,8 +19,10 @@ import {
   type LiffSelectOption,
 } from "@/components/liff/LiffSelect";
 import { useLiff, useLiffPermissions } from "@/components/liff/LiffProvider";
+import { LiffDataLoadErrorCard } from "@/components/liff/LiffDataLoadErrorCard";
 import { EmptyState } from "@/components/layout/EmptyState";
 import {
+  fetchLiffJsonSWR,
   invalidateLiffApiCache,
   peekLiffApiCache,
 } from "@/lib/liff/api-cache";
@@ -134,6 +136,15 @@ function LiffGalleryContent() {
     );
   }, [activeTeamId]);
 
+  const initialAlbumCache = useMemo(() => {
+    if (typeof window === "undefined" || !albumIdParam) return null;
+    return peekLiffApiCache<GalleryAlbumDetailResponse>(
+      `/api/liff/gallery/albums/${encodeURIComponent(
+        albumIdParam
+      )}?teamId=${encodeURIComponent(activeTeamId)}`
+    );
+  }, [activeTeamId, albumIdParam]);
+
   const [albums, setAlbums] = useState<GalleryAlbumSummary[]>(
     () => initialListCache?.albums ?? []
   );
@@ -146,13 +157,23 @@ function LiffGalleryContent() {
   const [isLoadingList, setIsLoadingList] = useState<boolean>(
     () => !initialListCache
   );
+  const [listLoadError, setListLoadError] = useState<boolean>(false);
+  const hasListDataRef = useRef<boolean>(Boolean(initialListCache));
 
-  // アルバム詳細ステート
+  // アルバム詳細ステート（URLクエリ指定時はキャッシュから 0ms 即時復元）
   const [activeAlbum, setActiveAlbum] = useState<GalleryAlbumSummary | null>(
-    null
+    () => initialAlbumCache?.album ?? null
   );
-  const [photos, setPhotos] = useState<GalleryPhotoItem[]>([]);
-  const [isLoadingAlbum, setIsLoadingAlbum] = useState<boolean>(false);
+  const [photos, setPhotos] = useState<GalleryPhotoItem[]>(
+    () => initialAlbumCache?.photos ?? []
+  );
+  const [isLoadingAlbum, setIsLoadingAlbum] = useState<boolean>(
+    () => Boolean(albumIdParam && !initialAlbumCache?.album)
+  );
+  const [albumLoadError, setAlbumLoadError] = useState<boolean>(false);
+  const activeAlbumIdRef = useRef<string | null>(
+    initialAlbumCache?.album?.id ?? null
+  );
 
   // 一覧フィルタ
   const [categoryFilter, setCategoryFilter] = useState<string>("all");
@@ -216,55 +237,132 @@ function LiffGalleryContent() {
   );
   const zipAbortRef = useRef<AbortController | null>(null);
 
-  // 処理中フラグ（削除・元画質解放）
+  // 処理中フラグ（削除・元画質解放）＆ A-3 確認モーダルステート
   const [isDeletingPhotos, setIsDeletingPhotos] = useState<boolean>(false);
   const [isPurgingOriginals, setIsPurgingOriginals] = useState<boolean>(false);
   const [isDeletingAlbum, setIsDeletingAlbum] = useState<boolean>(false);
+  const [confirmDialog, setConfirmDialog] = useState<
+    | { kind: "delete_photos"; photoIds: string[] }
+    | { kind: "purge_originals" }
+    | { kind: "delete_album" }
+    | null
+  >(null);
 
-  // チーム切替時の完全リセット
+  // チーム切替時の進行中アップロード・ZIP生成中断＆全モーダル閉鎖・キャッシュ再同期
   const prevTeamIdRef = useRef<string>(activeTeamId);
   useEffect(() => {
     if (prevTeamIdRef.current !== activeTeamId) {
       prevTeamIdRef.current = activeTeamId;
-      const nextCached = peekLiffApiCache<GalleryListResponse>(
-        `/api/liff/gallery?teamId=${encodeURIComponent(activeTeamId)}`
-      );
-      setAlbums(nextCached?.albums ?? []);
-      setStorage(nextCached?.storage ?? null);
-      setRecentMatches(nextCached?.recentMatches ?? []);
-      setIsLoadingList(!nextCached);
-      setActiveAlbum(null);
-      setPhotos([]);
+      uploadAbortRef.current?.abort();
+      uploadAbortRef.current = null;
+      zipAbortRef.current?.abort();
+      zipAbortRef.current = null;
+
+      setIsUploading(false);
+      setUploadProgress(null);
+      setIsUploadModalOpen(false);
+      setIsEditAlbumModalOpen(false);
+      setIsBuildingZip(false);
+      setZipTargetPhotos(null);
+      setZipProgress(null);
+      setBuiltArchive(null);
+      setConfirmDialog(null);
       setIsSelectMode(false);
       setSelectedPhotoIds(new Set());
       setLightboxIndex(null);
+
+      const nextCached = peekLiffApiCache<GalleryListResponse>(
+        `/api/liff/gallery?teamId=${encodeURIComponent(activeTeamId)}`
+      );
+      hasListDataRef.current = Boolean(nextCached);
+      setAlbums(nextCached?.albums ?? []);
+      setStorage(nextCached?.storage ?? null);
+      setRecentMatches(nextCached?.recentMatches ?? []);
+      setListLoadError(false);
+      setIsLoadingList(!nextCached);
+
+      if (albumIdParam) {
+        const nextAlbumCached = peekLiffApiCache<GalleryAlbumDetailResponse>(
+          `/api/liff/gallery/albums/${encodeURIComponent(
+            albumIdParam
+          )}?teamId=${encodeURIComponent(activeTeamId)}`
+        );
+        activeAlbumIdRef.current = nextAlbumCached?.album?.id ?? null;
+        setActiveAlbum(nextAlbumCached?.album ?? null);
+        setPhotos(nextAlbumCached?.photos ?? []);
+        setAlbumLoadError(false);
+        setIsLoadingAlbum(!nextAlbumCached?.album);
+      } else {
+        activeAlbumIdRef.current = null;
+        setActiveAlbum(null);
+        setPhotos([]);
+        setAlbumLoadError(false);
+        setIsLoadingAlbum(false);
+      }
     }
-  }, [activeTeamId]);
+  }, [activeTeamId, albumIdParam]);
+
+  const applyListPayload = useCallback((data: GalleryListResponse) => {
+    hasListDataRef.current = true;
+    setListLoadError(false);
+    setAlbums(data.albums || []);
+    setStorage(data.storage || null);
+    setRecentMatches(data.recentMatches || []);
+  }, []);
 
   const fetchGalleryList = useCallback(
     async (bypassCache = false) => {
       if (!activeTeamId) return;
+      const url = `/api/liff/gallery?teamId=${encodeURIComponent(activeTeamId)}`;
+      if (!bypassCache) {
+        const cached = peekLiffApiCache<GalleryListResponse>(url);
+        if (cached && cached.success !== false) {
+          applyListPayload(cached);
+          setIsLoadingList(false);
+        } else if (!hasListDataRef.current) {
+          setIsLoadingList(true);
+        }
+      } else if (!hasListDataRef.current) {
+        setIsLoadingList(true);
+      }
+
       try {
-        const res = await fetch(
-          `/api/liff/gallery?teamId=${encodeURIComponent(activeTeamId)}`,
-          bypassCache
-            ? { headers: { "X-iScore-Bypass-Cache": "1" } }
-            : undefined
-        );
-        const data = (await res.json().catch(() => ({}))) as GalleryListResponse;
-        if (res.ok && data.success) {
-          setAlbums(data.albums || []);
-          setStorage(data.storage || null);
-          setRecentMatches(data.recentMatches || []);
+        const data = await fetchLiffJsonSWR<GalleryListResponse>(url, {
+          forceRefresh: bypassCache,
+          onRevalidate: (fresh) => {
+            if (fresh && fresh.success) {
+              applyListPayload(fresh);
+            }
+          },
+        });
+        if (data && data.success) {
+          applyListPayload(data);
+        } else if (!hasListDataRef.current) {
+          setListLoadError(true);
+        } else if (bypassCache) {
+          toast.error("ギャラリー一覧の再取得に失敗しました");
         }
       } catch (err) {
         console.warn("fetchGalleryList error:", err);
+        if (!hasListDataRef.current) {
+          setListLoadError(true);
+        } else if (bypassCache) {
+          toast.error("ギャラリー一覧の再取得に失敗しました");
+        }
       } finally {
         setIsLoadingList(false);
       }
     },
-    [activeTeamId]
+    [activeTeamId, applyListPayload]
   );
+
+  const applyAlbumPayload = useCallback((data: GalleryAlbumDetailResponse) => {
+    if (!data.album) return;
+    activeAlbumIdRef.current = data.album.id;
+    setAlbumLoadError(false);
+    setActiveAlbum(data.album);
+    setPhotos(data.photos || []);
+  }, []);
 
   const fetchAlbumDetail = useCallback(
     async (targetAlbumId: string, bypassCache = false) => {
@@ -273,42 +371,65 @@ function LiffGalleryContent() {
         targetAlbumId
       )}?teamId=${encodeURIComponent(activeTeamId)}`;
 
+      const isAlreadyLoaded = activeAlbumIdRef.current === targetAlbumId;
       if (!bypassCache) {
         const cached = peekLiffApiCache<GalleryAlbumDetailResponse>(cacheUrl);
         if (cached?.album) {
-          setActiveAlbum(cached.album);
-          setPhotos(cached.photos || []);
-        } else {
+          applyAlbumPayload(cached);
+          setIsLoadingAlbum(false);
+        } else if (!isAlreadyLoaded) {
+          activeAlbumIdRef.current = null;
+          setActiveAlbum(null);
+          setPhotos([]);
+          setAlbumLoadError(false);
           setIsLoadingAlbum(true);
         }
-      } else {
+      } else if (!isAlreadyLoaded) {
+        setAlbumLoadError(false);
         setIsLoadingAlbum(true);
       }
 
       try {
-        const res = await fetch(
+        const data = await fetchLiffJsonSWR<GalleryAlbumDetailResponse>(
           cacheUrl,
-          bypassCache
-            ? { headers: { "X-iScore-Bypass-Cache": "1" } }
-            : undefined
+          {
+            forceRefresh: bypassCache,
+            onRevalidate: (fresh) => {
+              if (
+                fresh &&
+                fresh.success &&
+                fresh.album &&
+                activeAlbumIdRef.current === fresh.album.id
+              ) {
+                applyAlbumPayload(fresh);
+              }
+            },
+          }
         );
-        const data = (await res
-          .json()
-          .catch(() => ({}))) as GalleryAlbumDetailResponse;
-        if (res.ok && data.success && data.album) {
-          setActiveAlbum(data.album);
-          setPhotos(data.photos || []);
-        } else if (res.status === 404) {
-          toast.error("指定されたアルバムが見つかりませんでした");
-          router.replace("/liff/gallery");
+        if (data && data.success && data.album) {
+          applyAlbumPayload(data);
+        } else if (activeAlbumIdRef.current !== targetAlbumId) {
+          setAlbumLoadError(true);
+        } else if (bypassCache) {
+          toast.error("アルバムの再取得に失敗しました");
         }
       } catch (err) {
         console.warn("fetchAlbumDetail error:", err);
+        if (err instanceof Error && /\b404\b/.test(err.message)) {
+          toast.error("指定されたアルバムが見つかりませんでした");
+          router.replace("/liff/gallery");
+          return;
+        }
+        if (activeAlbumIdRef.current !== targetAlbumId) {
+          setAlbumLoadError(true);
+        } else if (bypassCache) {
+          toast.error("アルバムの再取得に失敗しました");
+        }
       } finally {
         setIsLoadingAlbum(false);
       }
     },
-    [activeTeamId, router]
+    [activeTeamId, applyAlbumPayload, router]
   );
 
   useEffect(() => {
@@ -321,15 +442,19 @@ function LiffGalleryContent() {
       setIsSelectMode(false);
       setSelectedPhotoIds(new Set());
       setLightboxIndex(null);
+      setConfirmDialog(null);
       void fetchAlbumDetail(albumIdParam, false);
       return;
     }
 
+    activeAlbumIdRef.current = null;
     setActiveAlbum(null);
     setPhotos([]);
+    setAlbumLoadError(false);
     setIsSelectMode(false);
     setSelectedPhotoIds(new Set());
     setLightboxIndex(null);
+    setConfirmDialog(null);
   }, [albumIdParam, fetchAlbumDetail]);
 
   // ?matchId=... で遷移してきて既存アルバムがある場合は自動的にそのアルバムを開く
@@ -731,14 +856,18 @@ function LiffGalleryContent() {
     }
   }, [albumIdParam]);
 
-  // 選択した写真の削除
+  // 選択した写真の削除（A-3 確認モーダルを起動）
   const handleDeleteSelectedPhotos = useCallback(
+    (idsToDelete: string[]) => {
+      if (!activeAlbum || idsToDelete.length === 0 || isDeletingPhotos) return;
+      setConfirmDialog({ kind: "delete_photos", photoIds: idsToDelete });
+    },
+    [activeAlbum, isDeletingPhotos]
+  );
+
+  const executeDeleteSelectedPhotos = useCallback(
     async (idsToDelete: string[]) => {
       if (!activeAlbum || idsToDelete.length === 0 || isDeletingPhotos) return;
-      const confirmed = window.confirm(
-        `選択した ${idsToDelete.length} 枚の写真をギャラリーから完全に削除しますか？`
-      );
-      if (!confirmed) return;
 
       setIsDeletingPhotos(true);
       try {
@@ -766,6 +895,7 @@ function LiffGalleryContent() {
         }
         invalidateLiffApiCache("/api/liff/gallery");
         toast.success(`${json.deletedCount || idsToDelete.length}枚の写真を削除しました`);
+        setConfirmDialog(null);
         setSelectedPhotoIds(new Set());
         setLightboxIndex(null);
         await Promise.all([
@@ -787,13 +917,14 @@ function LiffGalleryContent() {
     ]
   );
 
-  // 元画質データのみ今すぐ削除（容量解放）
-  const handlePurgeAlbumOriginals = useCallback(async () => {
+  // 元画質データのみ今すぐ削除（容量解放・A-3 確認モーダルを起動）
+  const handlePurgeAlbumOriginals = useCallback(() => {
     if (!activeAlbum || isPurgingOriginals) return;
-    const confirmed = window.confirm(
-      "一時共有中の「元画質（無圧縮）データ」のみ今すぐ削除して容量を空けますか？\n※ギャラリーの標準高画質写真（2048px）はそのまま残ります。"
-    );
-    if (!confirmed) return;
+    setConfirmDialog({ kind: "purge_originals" });
+  }, [activeAlbum, isPurgingOriginals]);
+
+  const executePurgeAlbumOriginals = useCallback(async () => {
+    if (!activeAlbum || isPurgingOriginals) return;
 
     setIsPurgingOriginals(true);
     try {
@@ -817,6 +948,7 @@ function LiffGalleryContent() {
           json.freedBytes || 0
         )} の容量を解放しました`
       );
+      setConfirmDialog(null);
       await Promise.all([
         fetchAlbumDetail(activeAlbum.id, true),
         fetchGalleryList(true),
@@ -902,12 +1034,13 @@ function LiffGalleryContent() {
     fetchGalleryList,
   ]);
 
-  const handleDeleteEntireAlbum = useCallback(async () => {
+  const handleDeleteEntireAlbum = useCallback(() => {
     if (!activeAlbum || isDeletingAlbum) return;
-    const confirmed = window.confirm(
-      `アルバム「${activeAlbum.title}」と登録されている全写真（${activeAlbum.photoCount}枚）を完全に削除しますか？\nこの操作は取り消せません。`
-    );
-    if (!confirmed) return;
+    setConfirmDialog({ kind: "delete_album" });
+  }, [activeAlbum, isDeletingAlbum]);
+
+  const executeDeleteEntireAlbum = useCallback(async () => {
+    if (!activeAlbum || isDeletingAlbum) return;
 
     setIsDeletingAlbum(true);
     try {
@@ -926,6 +1059,7 @@ function LiffGalleryContent() {
       }
       invalidateLiffApiCache("/api/liff/gallery");
       toast.success("アルバムを削除しました");
+      setConfirmDialog(null);
       setIsEditAlbumModalOpen(false);
       router.replace("/liff/gallery");
       void fetchGalleryList(true);
@@ -935,6 +1069,26 @@ function LiffGalleryContent() {
       setIsDeletingAlbum(false);
     }
   }, [activeAlbum, isDeletingAlbum, activeTeamId, router, fetchGalleryList]);
+
+  const isConfirmBusy =
+    isDeletingPhotos || isPurgingOriginals || isDeletingAlbum;
+
+  const executeConfirmDialog = useCallback(async () => {
+    if (!confirmDialog || isConfirmBusy) return;
+    if (confirmDialog.kind === "delete_photos") {
+      await executeDeleteSelectedPhotos(confirmDialog.photoIds);
+    } else if (confirmDialog.kind === "purge_originals") {
+      await executePurgeAlbumOriginals();
+    } else if (confirmDialog.kind === "delete_album") {
+      await executeDeleteEntireAlbum();
+    }
+  }, [
+    confirmDialog,
+    isConfirmBusy,
+    executeDeleteSelectedPhotos,
+    executePurgeAlbumOriginals,
+    executeDeleteEntireAlbum,
+  ]);
 
   // 選択中の写真リスト
   const selectedPhotosList = useMemo(
@@ -998,7 +1152,7 @@ function LiffGalleryContent() {
     <div className="flex flex-col flex-1">
       <LiffHeader />
 
-      <div className="p-4 space-y-4">
+      <div className="p-4 space-y-4 max-w-lg mx-auto w-full">
         {albumIdParam ? (
           /* ==========================================
              📸 VIEW B: アルバム詳細・写真グリッド＆選択一括DL画面
@@ -1020,6 +1174,12 @@ function LiffGalleryContent() {
                   アルバムを読み込み中...
                 </p>
               </div>
+            ) : albumLoadError && !activeAlbum ? (
+              <LiffDataLoadErrorCard
+                title="アルバムデータを読み込めませんでした"
+                onRetry={() => void fetchAlbumDetail(albumIdParam, true)}
+                isRetrying={isLoadingAlbum}
+              />
             ) : activeAlbum ? (
               <>
                 {/* A-3 アルバムヘッダー＆一括操作カード */}
@@ -1114,7 +1274,7 @@ function LiffGalleryContent() {
                           <button
                             type="button"
                             disabled={isPurgingOriginals}
-                            onClick={() => void handlePurgeAlbumOriginals()}
+                            onClick={handlePurgeAlbumOriginals}
                             className="px-2.5 py-1 rounded-lg bg-card border border-teal-600/40 text-teal-700 dark:text-teal-300 text-[10px] font-black hover:bg-teal-500/15 active:scale-95 transition-all shrink-0"
                           >
                             {isPurgingOriginals
@@ -1217,11 +1377,11 @@ function LiffGalleryContent() {
                         type="button"
                         disabled={selectedPhotosList.length === 0}
                         onClick={() => openZipDownloadModal(selectedPhotosList)}
-                        className="flex-1 h-10 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white font-black text-xs inline-flex items-center justify-center gap-1.5 transition-all active:scale-98 cursor-pointer"
+                        className="flex-1 min-w-0 h-10 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white font-black text-xs inline-flex items-center justify-center gap-1.5 transition-all active:scale-98 cursor-pointer"
                       >
                         <Download className="w-4 h-4 shrink-0" />
-                        <span>
-                          選択した {selectedPhotosList.length} 枚を一括ダウンロード (ZIP)
+                        <span className="truncate tabular-nums">
+                          選択分をZIP保存 ({selectedPhotosList.length}枚)
                         </span>
                       </button>
 
@@ -1230,7 +1390,7 @@ function LiffGalleryContent() {
                           type="button"
                           disabled={isDeletingPhotos}
                           onClick={() =>
-                            void handleDeleteSelectedPhotos(selectedDeletableIds)
+                            handleDeleteSelectedPhotos(selectedDeletableIds)
                           }
                           className="h-10 px-3 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white font-black text-xs inline-flex items-center justify-center gap-1 shrink-0 transition-all cursor-pointer"
                           aria-label="選択した写真を削除"
@@ -1249,7 +1409,11 @@ function LiffGalleryContent() {
                     <EmptyState
                       icon={Images}
                       title="まだ写真が登録されていません"
-                      description="NO PHOTOS IN ALBUM"
+                      description={
+                        canUploadGallery
+                          ? "「写真を追加登録」から試合や練習の写真をまとめてアップロードできます"
+                          : "写真が登録されるとここに一覧表示されます"
+                      }
                     />
                     {canUploadGallery && (
                       <button
@@ -1324,7 +1488,7 @@ function LiffGalleryContent() {
                           {/* 左下：元画質バッジ */}
                           {photo.hasOriginal && (
                             <span className="pointer-events-none absolute bottom-1.5 left-1.5 px-1.5 py-0.5 rounded bg-[#0f172a] text-teal-300 border border-teal-500/50 text-[9px] font-black leading-none">
-                              RAW有
+                              元画質
                             </span>
                           )}
                         </div>
@@ -1515,6 +1679,12 @@ function LiffGalleryContent() {
                   ギャラリーを読み込み中...
                 </p>
               </div>
+            ) : listLoadError && albums.length === 0 ? (
+              <LiffDataLoadErrorCard
+                title="フォトギャラリーを読み込めませんでした"
+                onRetry={() => void fetchGalleryList(true)}
+                isRetrying={isLoadingList}
+              />
             ) : filteredAlbums.length === 0 ? (
               <div className="space-y-3">
                 <EmptyState
@@ -1524,7 +1694,11 @@ function LiffGalleryContent() {
                       ? "まだアルバムがありません"
                       : "該当するアルバムがありません"
                   }
-                  description="TEAM PHOTO GALLERY"
+                  description={
+                    albums.length === 0
+                      ? "試合や合宿・行事の写真をアルバムごとに整理してチーム全員で共有できます"
+                      : "検索条件やカテゴリを変更して再度お試しください"
+                  }
                 />
                 {albums.length === 0 && canUploadGallery && (
                   <button
@@ -1700,7 +1874,7 @@ function LiffGalleryContent() {
             }}
           >
             {/* 上部バー */}
-            <div className="px-4 py-3 bg-[#0f172a] border-b border-slate-800 flex items-center justify-between gap-2 shrink-0">
+            <div className="px-4 pt-[max(env(safe-area-inset-top),12px)] pb-3 bg-[#0f172a] border-b border-slate-800 flex items-center justify-between gap-2 shrink-0">
               <div className="min-w-0">
                 <p className="text-xs font-black text-white tabular-nums">
                   {lightboxIndex + 1} / {photos.length}
@@ -1776,7 +1950,7 @@ function LiffGalleryContent() {
 
             {/* 下部アクションフッター（Safe Area 対応） */}
             <div className="px-4 pt-3 pb-[max(env(safe-area-inset-bottom),20px)] bg-[#0f172a] border-t border-slate-800 flex flex-wrap items-center justify-between gap-2 shrink-0">
-              <div className="flex items-center gap-2 flex-1 min-w-0">
+              <div className="flex flex-wrap items-center gap-2 flex-1 min-w-0">
                 <a
                   href={`${currentLightboxPhoto.webUrl}?download=1&dlName=${encodeURIComponent(
                     currentLightboxPhoto.fileName
@@ -1813,9 +1987,9 @@ function LiffGalleryContent() {
                   type="button"
                   disabled={isDeletingPhotos}
                   onClick={() =>
-                    void handleDeleteSelectedPhotos([currentLightboxPhoto.id])
+                    handleDeleteSelectedPhotos([currentLightboxPhoto.id])
                   }
-                  className="h-10 px-3 rounded-xl bg-rose-600/20 border border-rose-500/40 text-rose-300 text-xs font-black inline-flex items-center gap-1 cursor-pointer"
+                  className="h-10 px-3 rounded-xl bg-rose-600/20 border border-rose-500/40 text-rose-300 text-xs font-black inline-flex items-center gap-1 cursor-pointer shrink-0"
                 >
                   <Trash2 className="w-4 h-4" />
                   <span>削除</span>
@@ -1833,7 +2007,7 @@ function LiffGalleryContent() {
         isUploadModalOpen &&
         createPortal(
           <div className="fixed inset-0 z-[9999] bg-slate-950/75 flex items-end sm:items-center justify-center p-0 sm:p-4">
-            <div className="w-full sm:max-w-lg max-h-[89dvh] rounded-t-3xl sm:rounded-2xl border border-border bg-card shadow-xl overflow-hidden flex flex-col">
+            <div className="w-full sm:max-w-lg max-h-[88dvh] rounded-t-3xl sm:rounded-2xl border border-border bg-card shadow-xl overflow-hidden flex flex-col">
               {/* A-3 ダークキャップ */}
               <div className="px-4 py-3.5 bg-[#0f172a] text-slate-50 border-b-[3px] border-primary flex items-center justify-between gap-3 shrink-0">
                 <div className="flex items-center gap-2 min-w-0">
@@ -2350,7 +2524,7 @@ function LiffGalleryContent() {
                   <button
                     type="button"
                     disabled={isDeletingAlbum}
-                    onClick={() => void handleDeleteEntireAlbum()}
+                    onClick={handleDeleteEntireAlbum}
                     className="w-full h-10 rounded-xl border border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 text-rose-700 dark:text-rose-300 font-black text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer"
                   >
                     <Trash2 className="w-4 h-4" />
@@ -2384,6 +2558,113 @@ function LiffGalleryContent() {
           </div>,
           document.body
         )}
+
+      {/* ==========================================
+         🪟 PORTAL 5: A-3 削除・容量解放の確認モーダル（z-[10020]）
+         ========================================== */}
+      {mounted &&
+        confirmDialog &&
+        createPortal(
+          <div
+            onClick={() => {
+              if (!isConfirmBusy) setConfirmDialog(null);
+            }}
+            className="fixed inset-0 z-[10020] bg-slate-950/75 flex items-end sm:items-center justify-center p-0 sm:p-4 animate-in fade-in duration-150"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full sm:max-w-sm max-h-[88dvh] rounded-t-2xl sm:rounded-2xl border border-border bg-card shadow-xl overflow-hidden flex flex-col animate-in slide-in-from-bottom-4 sm:zoom-in-95 duration-200"
+            >
+              <div
+                className={`px-4 py-3 bg-[#0f172a] text-slate-50 border-b-[3px] flex items-center justify-between gap-2 shrink-0 ${
+                  confirmDialog.kind === "purge_originals"
+                    ? "border-teal-500"
+                    : "border-rose-500"
+                }`}
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <AlertCircle
+                    className={`w-4 h-4 shrink-0 ${
+                      confirmDialog.kind === "purge_originals"
+                        ? "text-teal-400"
+                        : "text-rose-400"
+                    }`}
+                  />
+                  <h3 className="text-sm font-black text-white truncate">
+                    {confirmDialog.kind === "delete_photos"
+                      ? `選択した写真の削除（${confirmDialog.photoIds.length}枚）`
+                      : confirmDialog.kind === "purge_originals"
+                        ? "元画質データの削除（容量解放）"
+                        : "アルバムと全写真の完全削除"}
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  disabled={isConfirmBusy}
+                  onClick={() => setConfirmDialog(null)}
+                  className="w-8 h-8 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 flex items-center justify-center disabled:opacity-40 cursor-pointer shrink-0"
+                  aria-label="閉じる"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-4 space-y-3 overflow-y-auto flex-1 overscroll-contain">
+                {activeAlbum && (
+                  <div className="px-3 py-2 rounded-xl bg-muted border border-border text-xs font-black text-foreground truncate">
+                    {activeAlbum.title}
+                  </div>
+                )}
+
+                <p className="text-xs font-bold text-muted-foreground leading-relaxed">
+                  {confirmDialog.kind === "delete_photos"
+                    ? `選択した ${confirmDialog.photoIds.length} 枚の写真をギャラリーから完全に削除しますか？この操作は取り消せません。`
+                    : confirmDialog.kind === "purge_originals"
+                      ? "一時共有中の「元画質（無圧縮）データ」のみ今すぐ削除して容量を空けますか？ギャラリーの標準高画質写真（2048px）はそのまま残ります。"
+                      : `このアルバムと登録されている全写真（${activeAlbum?.photoCount ?? photos.length}枚）を完全に削除しますか？この操作は取り消せません。`}
+                </p>
+              </div>
+
+              <div className="px-4 pt-3 pb-[max(env(safe-area-inset-bottom),20px)] sm:pb-3.5 border-t border-border bg-card flex items-center justify-end gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={isConfirmBusy}
+                  onClick={() => setConfirmDialog(null)}
+                  className="h-10 px-4 rounded-xl border border-border bg-muted text-foreground font-black text-xs cursor-pointer disabled:opacity-50"
+                >
+                  キャンセル
+                </button>
+                <button
+                  type="button"
+                  disabled={isConfirmBusy}
+                  onClick={() => void executeConfirmDialog()}
+                  className={`h-10 px-4 rounded-xl text-white font-black text-xs inline-flex items-center justify-center gap-1.5 shadow-xs active:scale-95 transition-all cursor-pointer disabled:opacity-50 ${
+                    confirmDialog.kind === "purge_originals"
+                      ? "bg-teal-600 hover:bg-teal-700"
+                      : "bg-rose-600 hover:bg-rose-700"
+                  }`}
+                >
+                  {isConfirmBusy ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>処理中...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>
+                        {confirmDialog.kind === "purge_originals"
+                          ? "元画質を削除する"
+                          : "削除する"}
+                      </span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
     </div>
   );
 }
@@ -2394,13 +2675,27 @@ export default function LiffGalleryPage() {
       fallback={
         <div className="flex flex-col flex-1">
           <LiffHeader />
-          <div className="p-4">
+          <div className="p-4 space-y-4 max-w-lg mx-auto w-full">
+            <LiffPageHeader
+              title="写真アルバム"
+              subtitle="試合写真の共有・一括保存"
+              icon={
+                <span className="w-8 h-8 rounded-xl bg-primary/12 text-primary flex items-center justify-center font-black">
+                  <Camera className="w-4 h-4" />
+                </span>
+              }
+              showBack
+            />
             <div className="rounded-2xl border border-border bg-card p-10 flex flex-col items-center justify-center gap-3 shadow-xs">
               <Loader2 className="w-7 h-7 animate-spin text-primary" />
               <p className="text-xs font-black text-muted-foreground">
                 フォトギャラリーを起動中...
               </p>
             </div>
+            <div
+              className="h-8 w-full shrink-0 pointer-events-none select-none"
+              aria-hidden="true"
+            />
           </div>
         </div>
       }

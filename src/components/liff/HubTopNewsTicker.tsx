@@ -639,10 +639,10 @@ export function HubTopNewsTicker({
             onClick={() => setDetailItem(null)}
           >
             <div
-              className="w-full max-w-md rounded-t-2xl sm:rounded-2xl border border-border bg-card shadow-2xl overflow-hidden flex flex-col animate-liff-sheet-up"
+              className="w-full max-w-md max-h-[88dvh] rounded-t-2xl sm:rounded-2xl border border-border bg-card shadow-2xl overflow-hidden flex flex-col animate-liff-sheet-up"
               onClick={(e) => e.stopPropagation()}
             >
-              <div className="px-4 py-3 bg-[#0f172a] text-slate-50 border-b-[3px] border-primary flex items-center justify-between gap-2">
+              <div className="px-4 py-3 bg-[#0f172a] text-slate-50 border-b-[3px] border-primary flex items-center justify-between gap-2 shrink-0">
                 <span
                   className={cn(
                     "px-2 py-0.5 rounded-md border text-[11px] font-black",
@@ -661,7 +661,7 @@ export function HubTopNewsTicker({
                 </button>
               </div>
 
-              <div className="p-4 space-y-3 bg-card">
+              <div className="p-4 space-y-3 bg-card overflow-y-auto flex-1 min-h-0 overscroll-contain">
                 <p className="text-sm font-black text-foreground whitespace-pre-wrap leading-relaxed">
                   {detailItem.manualItem?.text || detailItem.text}
                 </p>
@@ -681,7 +681,7 @@ export function HubTopNewsTicker({
                 )}
               </div>
 
-              <div className="px-4 pt-2.5 pb-[max(env(safe-area-inset-bottom),20px)] sm:pb-3.5 border-t border-border bg-muted/40 flex items-center gap-2">
+              <div className="px-4 pt-2.5 pb-[max(env(safe-area-inset-bottom),20px)] sm:pb-3.5 border-t border-border bg-muted/40 flex items-center gap-2 shrink-0">
                 {canManage && (
                   <button
                     type="button"

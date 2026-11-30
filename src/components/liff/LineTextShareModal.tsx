@@ -377,6 +377,9 @@ export function LineTextShareModal({
       action: {
         label: "元に戻す",
         onClick: () => {
+          if (snapshot.selectedPresetId) {
+            onSelectPreset?.(snapshot.selectedPresetId);
+          }
           setText(snapshot.text);
           setIncludeUrl(snapshot.includeUrl);
           setIsManuallyEdited(snapshot.isManuallyEdited);
@@ -395,15 +398,19 @@ export function LineTextShareModal({
     cleanShareUrl,
     shareUrlPrefix,
     initialDefaultText,
+    onSelectPreset,
   ]);
 
   const handleRestoreUndo = useCallback(() => {
     if (!undoSnapshot) return;
+    if (undoSnapshot.selectedPresetId) {
+      onSelectPreset?.(undoSnapshot.selectedPresetId);
+    }
     setText(undoSnapshot.text);
     setIncludeUrl(undoSnapshot.includeUrl);
     setIsManuallyEdited(undoSnapshot.isManuallyEdited);
     setUndoSnapshot(null);
-  }, [undoSnapshot]);
+  }, [undoSnapshot, onSelectPreset]);
 
   const handleCopyClipboard = useCallback(async () => {
     const clean = text.trim();
@@ -582,8 +589,19 @@ export function LineTextShareModal({
                       key={opt.id}
                       type="button"
                       onClick={() => {
+                        if (isManuallyEdited) {
+                          setUndoSnapshot({
+                            text,
+                            includeUrl,
+                            selectedPresetId: effectivePresetId,
+                            isManuallyEdited: true,
+                          });
+                          setIsManuallyEdited(false);
+                        } else {
+                          setUndoSnapshot(null);
+                        }
+                        setIsCopied(false);
                         opt.onToggle();
-                        setUndoSnapshot(null);
                       }}
                       className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[10.5px] font-black border transition-all active:scale-95 cursor-pointer ${
                         opt.active

@@ -5,11 +5,20 @@ import { drizzle } from "drizzle-orm/d1";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/sqlite-core";
 import {
+  attendances,
+  baseballBoardRooms,
   carpoolLiveLocations,
+  eventCarpoolRiders,
+  eventCarpools,
+  eventEquipments,
+  events,
   galleryAlbums,
   galleryPhotos,
+  lineupTemplates,
   matches,
   matchLiveReports,
+  matchScorebookSnapshots,
+  matchUmpirePlans,
   memberCars,
   organizationMembers,
   organizations,
@@ -20,13 +29,24 @@ import {
   teamDocuments,
   teamEquipments,
   teamFaqs,
+  teamFeeEvents,
+  teamFeeRecords,
+  teamGroupMembers,
+  teamGroups,
   teamLinks,
   teamMembers,
+  teamNoticeReads,
+  teamNotices,
   teamRoleSettings,
   teamRules,
   teams,
+  teamSpecialEventResponses,
+  teamSpecialEvents,
+  teamUmpireProfiles,
   tournaments,
+  umpireDispatchRecords,
   user,
+  venues,
 } from "@/db/schema";
 import { ensureAuthSchema } from "@/lib/auth";
 import { ensureAllSchemasOnce } from "@/lib/db-helper";
@@ -43,9 +63,9 @@ import {
 } from "@/lib/liff/admin-member-links";
 import { parsePlayerProfileDetails } from "@/lib/liff/player-profile-schema";
 import { deleteR2UrlsSafely } from "@/lib/r2-cleanup";
+import { purgeR2EdgeCacheKeys } from "@/lib/r2-edge-cache";
 import {
   canManageSystem,
-  canManageTeam,
   evaluateEffectiveRolePermissions,
   parseTeamRoleDefinitions,
   ROLES,
@@ -391,14 +411,11 @@ async function resolveAdminMgmtContext(
 
   if (canManageSystem(myRole, subRoles) || access.isSystemAdmin) {
     myRole = "admin";
-  } else if (canManageTeam(myRole, subRoles) || access.canManageTeamId(tid)) {
+  } else if (access.canManageTeamId(tid) && myRole === "viewer") {
     myRole = "manager";
   }
 
-  const canManage =
-    access.isSystemAdmin ||
-    access.canManageTeamId(tid) ||
-    canManageTeam(myRole, subRoles);
+  const canManage = access.isSystemAdmin || access.canManageTeamId(tid);
 
   return {
     ok: true,
@@ -1016,50 +1033,89 @@ liffAdminMgmtRouter.delete("/teams/squad/:squadId", async (c) => {
     );
   }
 
-  // R2 添付・画像アセットおよび FK なし子テーブルの孤立防止クリーンアップ
+  // R2 添付・画像アセットおよび全子テーブルの孤立防止クリーンアップ
   try {
-    const [squadPlayers, squadDocs, squadRules, squadLinks, squadPhotos] =
-      await Promise.all([
-        db
-          .select({
-            profileImageUrl: players.profileImageUrl,
-            profileDetails: players.profileDetails,
-          })
-          .from(players)
-          .where(eq(players.teamId, squadId))
-          .all(),
-        db
-          .select({ fileUrl: teamDocuments.fileUrl })
-          .from(teamDocuments)
-          .where(eq(teamDocuments.teamId, squadId))
-          .all()
-          .catch(() => []),
-        db
-          .select({ imageUrl: teamRules.imageUrl, pdfUrl: teamRules.pdfUrl })
-          .from(teamRules)
-          .where(eq(teamRules.teamId, squadId))
-          .all()
-          .catch(() => []),
-        db
-          .select({ imageUrl: teamLinks.imageUrl })
-          .from(teamLinks)
-          .where(eq(teamLinks.teamId, squadId))
-          .all()
-          .catch(() => []),
-        db
-          .select({
-            thumbKey: galleryPhotos.thumbKey,
-            webKey: galleryPhotos.webKey,
-            originalKey: galleryPhotos.originalKey,
-          })
-          .from(galleryPhotos)
-          .where(eq(galleryPhotos.teamId, squadId))
-          .all()
-          .catch(() => []),
-      ]);
+    const [
+      squadPlayers,
+      squadNotices,
+      squadDocs,
+      squadRules,
+      squadLinks,
+      squadPhotos,
+      squadMatches,
+    ] = await Promise.all([
+      db
+        .select({
+          profileImageUrl: players.profileImageUrl,
+          profileDetails: players.profileDetails,
+        })
+        .from(players)
+        .where(eq(players.teamId, squadId))
+        .all()
+        .catch(() => []),
+      db
+        .select({ imageUrl: teamNotices.imageUrl, pdfUrl: teamNotices.pdfUrl })
+        .from(teamNotices)
+        .where(eq(teamNotices.teamId, squadId))
+        .all()
+        .catch(() => []),
+      db
+        .select({ fileUrl: teamDocuments.fileUrl })
+        .from(teamDocuments)
+        .where(eq(teamDocuments.teamId, squadId))
+        .all()
+        .catch(() => []),
+      db
+        .select({ imageUrl: teamRules.imageUrl, pdfUrl: teamRules.pdfUrl })
+        .from(teamRules)
+        .where(eq(teamRules.teamId, squadId))
+        .all()
+        .catch(() => []),
+      db
+        .select({ imageUrl: teamLinks.imageUrl })
+        .from(teamLinks)
+        .where(eq(teamLinks.teamId, squadId))
+        .all()
+        .catch(() => []),
+      db
+        .select({
+          thumbKey: galleryPhotos.thumbKey,
+          webKey: galleryPhotos.webKey,
+          originalKey: galleryPhotos.originalKey,
+        })
+        .from(galleryPhotos)
+        .where(eq(galleryPhotos.teamId, squadId))
+        .all()
+        .catch(() => []),
+      db
+        .select({ id: matches.id })
+        .from(matches)
+        .where(eq(matches.teamId, squadId))
+        .all()
+        .catch(() => []),
+    ]);
+
+    const snapshotUrls: Array<string | null | undefined> = [];
+    const squadMatchIds = squadMatches.map((m) => m.id);
+    for (let i = 0; i < squadMatchIds.length; i += 80) {
+      const chunk = squadMatchIds.slice(i, i + 80);
+      const snaps = await db
+        .select({
+          topImageUrl: matchScorebookSnapshots.topImageUrl,
+          bottomImageUrl: matchScorebookSnapshots.bottomImageUrl,
+        })
+        .from(matchScorebookSnapshots)
+        .where(inArray(matchScorebookSnapshots.matchId, chunk))
+        .all()
+        .catch(() => []);
+      for (const s of snaps) {
+        snapshotUrls.push(s.topImageUrl, s.bottomImageUrl);
+      }
+    }
 
     const r2Urls: Array<string | null | undefined> = [
       targetSquad.scorebookLegendUrl,
+      ...snapshotUrls,
     ];
     for (const p of squadPlayers) {
       r2Urls.push(p.profileImageUrl);
@@ -1068,6 +1124,7 @@ liffAdminMgmtRouter.delete("/teams/squad/:squadId", async (c) => {
         r2Urls.push(details.actionImageUrl);
       }
     }
+    for (const n of squadNotices) r2Urls.push(n.imageUrl, n.pdfUrl);
     for (const d of squadDocs) r2Urls.push(d.fileUrl);
     for (const r of squadRules) {
       r2Urls.push(r.imageUrl, r.pdfUrl);
@@ -1093,27 +1150,105 @@ liffAdminMgmtRouter.delete("/teams/squad/:squadId", async (c) => {
           }
         });
       }
+      await purgeR2EdgeCacheKeys(keyList);
     }
 
-    await Promise.all([
-      db.delete(teamDocuments).where(eq(teamDocuments.teamId, squadId)).catch(() => null),
-      db.delete(teamRules).where(eq(teamRules.teamId, squadId)).catch(() => null),
-      db.delete(teamLinks).where(eq(teamLinks.teamId, squadId)).catch(() => null),
-      db.delete(relatedTeams).where(eq(relatedTeams.teamId, squadId)).catch(() => null),
-      db.delete(teamFaqs).where(eq(teamFaqs.teamId, squadId)).catch(() => null),
-      db.delete(matchLiveReports).where(eq(matchLiveReports.teamId, squadId)).catch(() => null),
-      db.delete(playerConditionPeriods).where(eq(playerConditionPeriods.teamId, squadId)).catch(() => null),
-      db.delete(carpoolLiveLocations).where(eq(carpoolLiveLocations.teamId, squadId)).catch(() => null),
-      db.delete(teamRoleSettings).where(eq(teamRoleSettings.teamId, squadId)).catch(() => null),
-      db.delete(teamEquipments).where(eq(teamEquipments.teamId, squadId)).catch(() => null),
-      db.delete(galleryPhotos).where(eq(galleryPhotos.teamId, squadId)).catch(() => null),
-      db.delete(galleryAlbums).where(eq(galleryAlbums.teamId, squadId)).catch(() => null),
-    ]);
+    const safeRun = async (fn: () => Promise<unknown>): Promise<void> => {
+      try {
+        await fn();
+      } catch {
+        // Optional table may not exist in older local DBs
+      }
+    };
+
+    await safeRun(() => db.delete(teamNoticeReads).where(eq(teamNoticeReads.teamId, squadId)));
+    await safeRun(() => db.delete(teamNotices).where(eq(teamNotices.teamId, squadId)));
+    await safeRun(() => db.delete(teamFeeRecords).where(eq(teamFeeRecords.teamId, squadId)));
+    await safeRun(() => db.delete(teamFeeEvents).where(eq(teamFeeEvents.teamId, squadId)));
+    await safeRun(() => db.delete(teamUmpireProfiles).where(eq(teamUmpireProfiles.teamId, squadId)));
+    await safeRun(() => db.delete(matchUmpirePlans).where(eq(matchUmpirePlans.teamId, squadId)));
+    await safeRun(() => db.delete(umpireDispatchRecords).where(eq(umpireDispatchRecords.teamId, squadId)));
+    await safeRun(() =>
+      db.delete(teamSpecialEventResponses).where(eq(teamSpecialEventResponses.teamId, squadId))
+    );
+    await safeRun(() => db.delete(teamSpecialEvents).where(eq(teamSpecialEvents.teamId, squadId)));
+    await safeRun(() => db.delete(baseballBoardRooms).where(eq(baseballBoardRooms.teamId, squadId)));
+
+    await safeRun(() =>
+      db.run(
+        sql`DELETE FROM event_equipments WHERE event_id IN (SELECT id FROM events WHERE team_id = ${squadId}) OR equipment_id IN (SELECT id FROM team_equipments WHERE team_id = ${squadId})`
+      )
+    );
+    await safeRun(() => db.delete(teamEquipments).where(eq(teamEquipments.teamId, squadId)));
+    await safeRun(() => db.delete(carpoolLiveLocations).where(eq(carpoolLiveLocations.teamId, squadId)));
+    await safeRun(() =>
+      db.run(
+        sql`DELETE FROM event_carpool_riders WHERE carpool_id IN (SELECT id FROM event_carpools WHERE event_id IN (SELECT id FROM events WHERE team_id = ${squadId}))`
+      )
+    );
+    await safeRun(() =>
+      db.run(sql`DELETE FROM event_carpool_settings WHERE event_id IN (SELECT id FROM events WHERE team_id = ${squadId})`)
+    );
+    await safeRun(() =>
+      db.run(sql`DELETE FROM event_carpools WHERE event_id IN (SELECT id FROM events WHERE team_id = ${squadId})`)
+    );
+    await safeRun(() =>
+      db.run(sql`DELETE FROM attendances WHERE event_id IN (SELECT id FROM events WHERE team_id = ${squadId})`)
+    );
+    await safeRun(() => db.delete(events).where(eq(events.teamId, squadId)));
+
+    await safeRun(() => db.delete(galleryPhotos).where(eq(galleryPhotos.teamId, squadId)));
+    await safeRun(() => db.delete(galleryAlbums).where(eq(galleryAlbums.teamId, squadId)));
+    await safeRun(() => db.delete(playerConditionPeriods).where(eq(playerConditionPeriods.teamId, squadId)));
+    await safeRun(() => db.delete(parentChildRelations).where(eq(parentChildRelations.teamId, squadId)));
+    await safeRun(() => db.delete(memberCars).where(eq(memberCars.teamId, squadId)));
+    await safeRun(() =>
+      db.run(sql`DELETE FROM team_group_members WHERE group_id IN (SELECT id FROM team_groups WHERE team_id = ${squadId})`)
+    );
+    await safeRun(() => db.delete(teamGroups).where(eq(teamGroups.teamId, squadId)));
+    await safeRun(() => db.delete(teamDocuments).where(eq(teamDocuments.teamId, squadId)));
+    await safeRun(() => db.delete(teamRules).where(eq(teamRules.teamId, squadId)));
+    await safeRun(() => db.delete(teamLinks).where(eq(teamLinks.teamId, squadId)));
+    await safeRun(() => db.delete(relatedTeams).where(eq(relatedTeams.teamId, squadId)));
+    await safeRun(() => db.delete(teamFaqs).where(eq(teamFaqs.teamId, squadId)));
+
+    await safeRun(() => db.delete(matchLiveReports).where(eq(matchLiveReports.teamId, squadId)));
+    await safeRun(() =>
+      db.run(sql`DELETE FROM match_scorebook_snapshots WHERE match_id IN (SELECT id FROM matches WHERE team_id = ${squadId})`)
+    );
+    await safeRun(() =>
+      db.run(sql`DELETE FROM match_undo_histories WHERE match_id IN (SELECT id FROM matches WHERE team_id = ${squadId})`)
+    );
+    await safeRun(() =>
+      db.run(sql`DELETE FROM play_logs WHERE match_id IN (SELECT id FROM matches WHERE team_id = ${squadId})`)
+    );
+    await safeRun(() =>
+      db.run(sql`DELETE FROM base_advances WHERE match_id IN (SELECT id FROM matches WHERE team_id = ${squadId})`)
+    );
+    await safeRun(() =>
+      db.run(
+        sql`DELETE FROM pitches WHERE at_bat_id IN (SELECT id FROM at_bats WHERE match_id IN (SELECT id FROM matches WHERE team_id = ${squadId}))`
+      )
+    );
+    await safeRun(() =>
+      db.run(sql`DELETE FROM at_bats WHERE match_id IN (SELECT id FROM matches WHERE team_id = ${squadId})`)
+    );
+    await safeRun(() =>
+      db.run(sql`DELETE FROM match_lineups WHERE match_id IN (SELECT id FROM matches WHERE team_id = ${squadId})`)
+    );
+    await safeRun(() => db.delete(matches).where(eq(matches.teamId, squadId)));
+    await safeRun(() => db.delete(venues).where(eq(venues.teamId, squadId)));
+    await safeRun(() => db.delete(tournaments).where(eq(tournaments.teamId, squadId)));
+    await safeRun(() => db.delete(lineupTemplates).where(eq(lineupTemplates.teamId, squadId)));
+    await safeRun(() => db.delete(players).where(eq(players.teamId, squadId)));
+    await safeRun(() => db.delete(teamRoleSettings).where(eq(teamRoleSettings.teamId, squadId)));
+    await safeRun(() => db.delete(teamMembers).where(eq(teamMembers.teamId, squadId)));
   } catch (cleanupErr) {
     console.warn("[DELETE /teams/squad/:squadId] cleanup warning:", cleanupErr);
   }
 
   await db.delete(teams).where(eq(teams.id, squadId));
+  invalidateCallerTeamAccessBurstCache();
   return c.json({ success: true, message: `編成「${targetSquad.name}」を削除しました` });
 });
 
@@ -1504,6 +1639,27 @@ liffAdminMgmtRouter.post("/cars", async (c) => {
   const fuelEfficiency = Math.min(50, Math.max(1, Number(body.fuelEfficiency) || 10));
 
   const db = drizzle(c.env.DB);
+  const ownersToCheck = [rawOwner1, rawOwner2].filter(Boolean);
+  if (ownersToCheck.length > 0) {
+    const validOwners = await db
+      .select({ id: teamMembers.id })
+      .from(teamMembers)
+      .where(
+        and(
+          eq(teamMembers.teamId, ctx.teamId),
+          inArray(teamMembers.id, ownersToCheck)
+        )
+      )
+      .all();
+    const validOwnerSet = new Set(validOwners.map((m) => m.id));
+    if (ownersToCheck.some((oid) => !validOwnerSet.has(oid))) {
+      return c.json(
+        { success: false, error: "指定された所有者がこのチームに存在しません" },
+        400
+      );
+    }
+  }
+
   const values = {
     teamId: ctx.teamId,
     ownerId: rawOwner1 || null,
@@ -1552,9 +1708,37 @@ liffAdminMgmtRouter.delete("/cars/:carId", async (c) => {
   }
 
   const db = drizzle(c.env.DB);
-  await db
-    .delete(memberCars)
-    .where(and(eq(memberCars.id, carId), eq(memberCars.teamId, ctx.teamId)));
+  const existingCar = await db
+    .select({ id: memberCars.id })
+    .from(memberCars)
+    .where(and(eq(memberCars.id, carId), eq(memberCars.teamId, ctx.teamId)))
+    .get();
+  if (!existingCar) {
+    return c.json({ success: false, error: "車両が見つかりません" }, 404);
+  }
+
+  await db.batch([
+    db
+      .update(attendances)
+      .set({ carId: null })
+      .where(eq(attendances.carId, carId)),
+    db
+      .update(eventCarpools)
+      .set({ carId: null })
+      .where(eq(eventCarpools.carId, carId)),
+    db
+      .update(teamEquipments)
+      .set({ defaultCarId: null })
+      .where(
+        and(
+          eq(teamEquipments.teamId, ctx.teamId),
+          eq(teamEquipments.defaultCarId, carId)
+        )
+      ),
+    db
+      .delete(memberCars)
+      .where(and(eq(memberCars.id, carId), eq(memberCars.teamId, ctx.teamId))),
+  ]);
 
   return c.json({ success: true, message: "車両を削除しました" });
 });
@@ -1603,7 +1787,7 @@ liffAdminMgmtRouter.get("/roles", async (c) => {
           email: "",
           role: "admin",
           subRoles: ["parent"],
-          subLabel: "IT管理",
+          subLabel: "チーム管理",
           status: "active",
           isLineLinked: true,
         },
@@ -1988,7 +2172,10 @@ liffAdminMgmtRouter.delete("/roles/member/:memberId", async (c) => {
   const db = drizzle(c.env.DB);
   const [teamRow, allActive] = await Promise.all([
     db
-      .select({ rolePermissionsJson: teams.rolePermissionsJson })
+      .select({
+        rolePermissionsJson: teams.rolePermissionsJson,
+        memberSubLabels: teams.memberSubLabels,
+      })
       .from(teams)
       .where(eq(teams.id, ctx.teamId))
       .get(),
@@ -2049,6 +2236,73 @@ liffAdminMgmtRouter.delete("/roles/member/:memberId", async (c) => {
     deletedUserId: target.userId,
     remainingActiveUserIds,
   });
+
+  await Promise.all([
+    db.delete(attendances).where(eq(attendances.memberId, memberId)).catch(() => null),
+    db
+      .delete(eventCarpoolRiders)
+      .where(eq(eventCarpoolRiders.memberId, memberId))
+      .catch(() => null),
+    db
+      .delete(teamGroupMembers)
+      .where(eq(teamGroupMembers.teamMemberId, memberId))
+      .catch(() => null),
+    db
+      .update(eventEquipments)
+      .set({ responsibleMemberId: null })
+      .where(eq(eventEquipments.responsibleMemberId, memberId))
+      .catch(() => null),
+    db
+      .update(teamEquipments)
+      .set({ defaultMemberId: null })
+      .where(
+        and(
+          eq(teamEquipments.teamId, ctx.teamId),
+          eq(teamEquipments.defaultMemberId, memberId)
+        )
+      )
+      .catch(() => null),
+    db
+      .delete(teamUmpireProfiles)
+      .where(
+        and(
+          eq(teamUmpireProfiles.teamId, ctx.teamId),
+          eq(teamUmpireProfiles.memberId, memberId)
+        )
+      )
+      .catch(() => null),
+    db
+      .delete(teamNoticeReads)
+      .where(
+        and(
+          eq(teamNoticeReads.teamId, ctx.teamId),
+          eq(teamNoticeReads.memberId, memberId)
+        )
+      )
+      .catch(() => null),
+    db
+      .delete(teamFeeRecords)
+      .where(
+        and(
+          eq(teamFeeRecords.teamId, ctx.teamId),
+          eq(teamFeeRecords.targetType, "member"),
+          eq(teamFeeRecords.targetId, memberId),
+          eq(teamFeeRecords.status, "unpaid")
+        )
+      )
+      .catch(() => null),
+  ]);
+
+  if (teamRow?.memberSubLabels) {
+    const subLabelsMap = parseSubLabelsMap(teamRow.memberSubLabels);
+    if (Object.prototype.hasOwnProperty.call(subLabelsMap, memberId)) {
+      delete subLabelsMap[memberId];
+      await db
+        .update(teams)
+        .set({ memberSubLabels: JSON.stringify(subLabelsMap) })
+        .where(eq(teams.id, ctx.teamId));
+    }
+  }
 
   await db
     .delete(teamMembers)
@@ -3433,11 +3687,14 @@ liffAdminMgmtRouter.delete("/equipments/:equipmentId", async (c) => {
     .where(eq(teams.id, ctx.teamId))
     .get();
 
-  await db
-    .delete(teamEquipments)
-    .where(
-      and(eq(teamEquipments.id, equipmentId), eq(teamEquipments.teamId, ctx.teamId))
-    );
+  await Promise.all([
+    db.delete(eventEquipments).where(eq(eventEquipments.equipmentId, equipmentId)),
+    db
+      .delete(teamEquipments)
+      .where(
+        and(eq(teamEquipments.id, equipmentId), eq(teamEquipments.teamId, ctx.teamId))
+      ),
+  ]);
 
   // 登録済みセット内に削除対象の道具IDが含まれていればクリーンアップ
   if (teamRow?.equipmentSetsJson) {

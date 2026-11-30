@@ -54,6 +54,7 @@ import {
   useScoreTeamDisplayName,
 } from "@/components/liff/LiffProvider";
 import {
+  LIFF_CACHE_INVALIDATED_EVENT,
   fetchLiffJsonSWR,
   invalidateLiffApiCache,
   peekLiffApiCache,
@@ -133,6 +134,7 @@ interface UmpireHubApiResponse extends UmpireHubBundle {
   success: boolean;
   isDemo?: boolean;
   canManageAllSkills?: boolean;
+  canManageAssignments?: boolean;
   error?: string;
 }
 
@@ -228,10 +230,22 @@ function UmpireHubContent() {
   const practiceMatchLabel = usePracticeMatchLabel();
   const perms = useLiffPermissions();
 
-  const activeTeamId = currentTeam?.id || "demo-team";
+  const activeTeamId = useMemo(() => {
+    if (currentTeam?.id) return currentTeam.id;
+    if (typeof window !== "undefined") {
+      return localStorage.getItem("iscore_selectedTeamId") || "demo-team";
+    }
+    return "demo-team";
+  }, [currentTeam?.id]);
   const isDemoTeam =
     activeTeamId === "demo-team" || Boolean(currentTeam?.isDemo);
-  const userName = profile?.displayName || "";
+  const userName = useMemo(() => {
+    if (profile?.displayName) return profile.displayName;
+    if (typeof window !== "undefined") {
+      return localStorage.getItem("iscore_user_name") || "";
+    }
+    return "";
+  }, [profile?.displayName]);
   const apiUrl = useMemo(
     () => buildUmpireApiUrl(activeTeamId, userName),
     [activeTeamId, userName]
@@ -241,6 +255,7 @@ function UmpireHubContent() {
 
   const initialTabFromQuery = useMemo<UmpireHubTabId>(() => {
     const raw = searchParams.get("tab");
+    if (raw === "dispatch") return "assignments";
     if (
       raw === "positioning" ||
       raw === "cheatsheet" ||
@@ -254,29 +269,40 @@ function UmpireHubContent() {
     return "positioning";
   }, [searchParams]);
 
+  const initialCached = useMemo(() => {
+    if (typeof window === "undefined" || activeTeamId === "demo-team") {
+      return null;
+    }
+    const cached = peekLiffApiCache<UmpireHubApiResponse>(apiUrl);
+    return cached?.success && Array.isArray(cached.adultMembers)
+      ? cached
+      : null;
+  }, [activeTeamId, apiUrl]);
+
   const [activeTab, setActiveTab] = useState<UmpireHubTabId>(initialTabFromQuery);
   const [bundle, setBundle] = useState<UmpireHubBundle | null>(() => {
     if (typeof window === "undefined") return null;
     if (activeTeamId === "demo-team") {
       return loadDemoUmpireBundle(getClientTodayDateKey());
     }
-    const cached = peekLiffApiCache<UmpireHubApiResponse>(apiUrl);
-    if (cached?.success && Array.isArray(cached.adultMembers)) {
+    if (initialCached) {
       return {
-        myMemberId: cached.myMemberId ?? null,
-        umpireSettings: parseTeamUmpireSettings(cached.umpireSettings),
-        adultMembers: cached.adultMembers,
-        skillProfiles: cached.skillProfiles || [],
-        matchPlans: cached.matchPlans || [],
-        dispatches: cached.dispatches || [],
-        trackRecords: cached.trackRecords || [],
+        myMemberId: initialCached.myMemberId ?? null,
+        umpireSettings: parseTeamUmpireSettings(initialCached.umpireSettings),
+        adultMembers: initialCached.adultMembers,
+        skillProfiles: initialCached.skillProfiles || [],
+        matchPlans: initialCached.matchPlans || [],
+        dispatches: initialCached.dispatches || [],
+        trackRecords: initialCached.trackRecords || [],
       };
     }
     return null;
   });
 
   const [serverCanManageAllSkills, setServerCanManageAllSkills] =
-    useState<boolean>(false);
+    useState<boolean>(() => Boolean(initialCached?.canManageAllSkills));
+  const [serverCanManageAssignments, setServerCanManageAssignments] =
+    useState<boolean>(() => Boolean(initialCached?.canManageAssignments));
   const [isInitialLoading, setIsInitialLoading] = useState<boolean>(
     () => bundle === null
   );
@@ -318,6 +344,8 @@ function UmpireHubContent() {
     handledDeepLinkRef.current = null;
     if (activeTeamId === "demo-team") {
       setBundle(loadDemoUmpireBundle(getClientTodayDateKey()));
+      setServerCanManageAllSkills(true);
+      setServerCanManageAssignments(true);
       setIsInitialLoading(false);
       return;
     }
@@ -333,9 +361,12 @@ function UmpireHubContent() {
         trackRecords: cached.trackRecords || [],
       });
       setServerCanManageAllSkills(Boolean(cached.canManageAllSkills));
+      setServerCanManageAssignments(Boolean(cached.canManageAssignments));
       setIsInitialLoading(false);
     } else {
       setBundle(null);
+      setServerCanManageAllSkills(false);
+      setServerCanManageAssignments(false);
       setIsInitialLoading(true);
     }
   }, [activeTeamId, apiUrl]);
@@ -344,6 +375,8 @@ function UmpireHubContent() {
     async (forceRefresh = false) => {
       if (activeTeamId === "demo-team") {
         setBundle(loadDemoUmpireBundle(getClientTodayDateKey()));
+        setServerCanManageAllSkills(true);
+        setServerCanManageAssignments(true);
         setLoadError(null);
         setIsInitialLoading(false);
         return;
@@ -362,6 +395,7 @@ function UmpireHubContent() {
             trackRecords: res.trackRecords || [],
           });
           setServerCanManageAllSkills(Boolean(res.canManageAllSkills));
+          setServerCanManageAssignments(Boolean(res.canManageAssignments));
           setLoadError(null);
           setIsInitialLoading(false);
         };
@@ -399,9 +433,11 @@ function UmpireHubContent() {
     const onResume = () => {
       void loadData(true);
     };
+    window.addEventListener(LIFF_CACHE_INVALIDATED_EVENT, onResume);
     window.addEventListener(LIFF_WEBVIEW_RESUMED_EVENT, onResume);
     window.addEventListener("online", onResume);
     return () => {
+      window.removeEventListener(LIFF_CACHE_INVALIDATED_EVENT, onResume);
       window.removeEventListener(LIFF_WEBVIEW_RESUMED_EVENT, onResume);
       window.removeEventListener("online", onResume);
     };
@@ -415,6 +451,12 @@ function UmpireHubContent() {
     perms.canManagePlayers ||
     perms.canEditSchedule;
 
+  const canManageAssignments =
+    isDemoTeam ||
+    serverCanManageAssignments ||
+    canManageAllSkills ||
+    perms.canEditScore;
+
   const canMutate = isDemoTeam || perms.canMutate;
 
   // URLディープリンク（?matchId=... または ?editMe=1）による対象モーダル自動起動
@@ -426,7 +468,11 @@ function UmpireHubContent() {
     const sig = `${activeTeamId}:${qTab || ""}:${qMatchId || ""}:${qEditMe || ""}`;
     if (handledDeepLinkRef.current === sig) return;
 
-    if (qMatchId && (!qTab || qTab === "assignments")) {
+    if (
+      qMatchId &&
+      canManageAssignments &&
+      (!qTab || qTab === "assignments" || qTab === "dispatch")
+    ) {
       const targetPlan = bundle.matchPlans.find((m) => m.matchId === qMatchId);
       if (targetPlan) {
         handledDeepLinkRef.current = sig;
@@ -444,7 +490,14 @@ function UmpireHubContent() {
         setEditingSkillMember(me);
       }
     }
-  }, [activeTeamId, bundle, canMutate, isDemoTeam, searchParams]);
+  }, [
+    activeTeamId,
+    bundle,
+    canManageAssignments,
+    canMutate,
+    isDemoTeam,
+    searchParams,
+  ]);
 
   const todayKey = useMemo(() => getClientTodayDateKey(), []);
 
@@ -501,6 +554,19 @@ function UmpireHubContent() {
   const myMember = useMemo(
     () => bundle?.adultMembers.find((m) => m.isMe) || null,
     [bundle?.adultMembers]
+  );
+
+  const isAssignedToMe = useCallback(
+    (disp: UmpireDispatchRecordItem): boolean => {
+      const myId = myMember?.id || bundle?.myMemberId || null;
+      const myName = (myMember?.name || userName || "").trim();
+      return disp.assignments.some(
+        (a) =>
+          Boolean(myId && a.memberId === myId) ||
+          Boolean(myName && a.memberName.trim() === myName)
+      );
+    },
+    [bundle?.myMemberId, myMember?.id, myMember?.name, userName]
   );
 
   const myUpcomingDuties = useMemo(() => {
@@ -940,6 +1006,7 @@ function UmpireHubContent() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           teamId: activeTeamId,
+          userName,
           ...payload,
         }),
       });
@@ -997,6 +1064,7 @@ function UmpireHubContent() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             teamId: activeTeamId,
+            userName,
             status: nextStatus,
           }),
         }
@@ -1077,7 +1145,7 @@ function UmpireHubContent() {
     return buildShareableLiffPageUrl({
       pathname: "/liff/umpire",
       teamId: activeTeamId || null,
-      queryParams: { tab: "dispatch" },
+      queryParams: { tab: "assignments" },
       inheritCurrentSearch: false,
     });
   }, [umpireShareModal, activeTeamId]);
@@ -1359,7 +1427,7 @@ function UmpireHubContent() {
                                       <span>試合詳細</span>
                                       <ExternalLink className="w-3 h-3" />
                                     </Link>
-                                    {canMutate && (
+                                    {canMutate && canManageAssignments && (
                                       <button
                                         type="button"
                                         onClick={() => setEditingMatchPlan(mp)}
@@ -1473,7 +1541,7 @@ function UmpireHubContent() {
                         </div>
                       </div>
 
-                      {canMutate && (
+                      {canMutate && canManageAssignments && (
                         <button
                           type="button"
                           onClick={() => {
@@ -1496,7 +1564,7 @@ function UmpireHubContent() {
                             title="連盟派遣・講習記録はまだありません"
                             description="区大会・連盟公式戦への他会場審判派遣や、春季・秋季審判講習会の参加実績を記録できます"
                           />
-                          {canMutate && (
+                          {canMutate && canManageAssignments && (
                             <button
                               type="button"
                               onClick={() => {
@@ -1519,6 +1587,11 @@ function UmpireHubContent() {
                             teamDisplayName,
                             disp
                           );
+                          const canEditThisDispatch =
+                            canMutate &&
+                            (canManageAssignments ||
+                              Boolean(disp.canDelete) ||
+                              isAssignedToMe(disp));
 
                           return (
                             <div
@@ -1575,7 +1648,7 @@ function UmpireHubContent() {
                                   </div>
                                 </div>
 
-                                {canMutate && (
+                                {canEditThisDispatch && (
                                   <button
                                     type="button"
                                     onClick={() => {
@@ -1625,7 +1698,8 @@ function UmpireHubContent() {
                               )}
 
                               <div className="flex items-center justify-between gap-2 pt-0.5 flex-wrap">
-                                {canMutate && disp.status !== "cancelled" ? (
+                                {canEditThisDispatch &&
+                                disp.status !== "cancelled" ? (
                                   <button
                                     type="button"
                                     onClick={() =>
@@ -2566,7 +2640,14 @@ function UmpireHubContent() {
           adultMembers={modalCandidateMembers}
           skillProfiles={bundle.skillProfiles}
           grounds={grounds}
-          canDelete={canManageAllSkills}
+          canDelete={
+            isDemoTeam ||
+            Boolean(
+              editingDispatch
+                ? editingDispatch.canDelete ?? canManageAssignments
+                : canManageAssignments
+            )
+          }
           isSaving={isSavingModal}
           onSave={handleSaveDispatch}
           onDelete={handleDeleteDispatch}

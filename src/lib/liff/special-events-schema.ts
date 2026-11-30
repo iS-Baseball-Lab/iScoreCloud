@@ -2778,12 +2778,13 @@ export function buildSpecialEventSummaryLineText(params: {
   return lines.join("\n");
 }
 
-function escapeCsvCell(val: string | number): string {
+function escapeCsvCell(val: string | number | null | undefined): string {
   const s = String(val ?? "");
-  if (s.includes(",") || s.includes('"') || s.includes("\n")) {
-    return `"${s.replace(/"/g, '""')}"`;
+  const guarded = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+  if (/[",\r\n]/.test(guarded)) {
+    return `"${guarded.replace(/"/g, '""')}"`;
   }
-  return s;
+  return guarded;
 }
 
 /**

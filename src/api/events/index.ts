@@ -5,12 +5,54 @@
 
 import { Hono } from 'hono';
 import { drizzle } from 'drizzle-orm/d1';
-import { eq, and, desc } from 'drizzle-orm';
-import { events } from '@/db/schema/attendance';
+import { eq, and, inArray } from 'drizzle-orm';
+import { attendances, events } from '@/db/schema/attendance';
+import {
+  carpoolLiveLocations,
+  eventCarpoolRiders,
+  eventCarpools,
+  eventCarpoolSettings,
+} from '@/db/schema/carpool';
+import { eventEquipments } from '@/db/schema/equipment';
 import { ensureEventColumns } from '@/lib/db-helper';
 import type { WorkerEnv } from '@/types/api';
 
 const app = new Hono<{ Bindings: WorkerEnv }>();
+
+async function cleanupDeletedEventChildren(
+  db: ReturnType<typeof drizzle>,
+  teamId: string,
+  eventId: string
+): Promise<void> {
+  const existingCarpools = await db
+    .select({ id: eventCarpools.id })
+    .from(eventCarpools)
+    .where(eq(eventCarpools.eventId, eventId));
+  const cpIds = existingCarpools.map((cp) => cp.id);
+  const CHUNK = 80;
+  for (let i = 0; i < cpIds.length; i += CHUNK) {
+    await db
+      .delete(eventCarpoolRiders)
+      .where(inArray(eventCarpoolRiders.carpoolId, cpIds.slice(i, i + CHUNK)));
+  }
+
+  await db.batch([
+    db
+      .delete(carpoolLiveLocations)
+      .where(
+        and(
+          eq(carpoolLiveLocations.eventId, eventId),
+          eq(carpoolLiveLocations.teamId, teamId)
+        )
+      ),
+    db.delete(eventEquipments).where(eq(eventEquipments.eventId, eventId)),
+    db.delete(eventCarpools).where(eq(eventCarpools.eventId, eventId)),
+    db
+      .delete(eventCarpoolSettings)
+      .where(eq(eventCarpoolSettings.eventId, eventId)),
+    db.delete(attendances).where(eq(attendances.eventId, eventId)),
+  ]);
+}
 
 /**
  * 📅 チーム別イベント一覧取得
@@ -216,6 +258,43 @@ app.patch('/:teamId/:eventId', async (c) => {
   }
 });
 
+interface BulkEventInputItem {
+  id?: string;
+  title: string;
+  startAt: string | number | Date;
+  endAt?: string | number | Date | null;
+  eventType?: string;
+  amType?: string;
+  pmType?: string;
+  description?: string;
+  importantNotice?: string;
+  location?: string;
+  dutyGroup?: string | null;
+  pmStartAt?: string | number | Date | null;
+  pmEndAt?: string | number | Date | null;
+  pmLocation?: string | null;
+  targetGroup?: string | null;
+  needsLunch?: boolean;
+  needsSnack?: boolean;
+  status?: string;
+  activityGroups?: unknown;
+}
+
+function normalizeEventSchemaType(
+  raw: string | undefined
+): "match" | "practice" | "meeting" | "camp" {
+  if (raw === "match" || raw === "tournament") return "match";
+  if (raw === "meeting") return "meeting";
+  if (raw === "camp") return "camp";
+  return "practice";
+}
+
+function normalizeEventSchemaStatus(
+  raw: string | undefined
+): "scheduled" | "rainout" {
+  return raw === "rainout" || raw === "cancelled" ? "rainout" : "scheduled";
+}
+
 /**
  * 📅 イベント一括登録・更新・削除 (月間予定スケジューラー用)
  */
@@ -227,7 +306,7 @@ app.post('/:teamId/bulk', async (c) => {
   try {
     const body = await c.req.json();
     const { events: eventList, deletedEventIds } = body as { 
-      events: any[]; 
+      events: BulkEventInputItem[]; 
       deletedEventIds?: string[];
     };
 
@@ -235,12 +314,20 @@ app.post('/:teamId/bulk', async (c) => {
       return c.json({ success: false, error: "events配列が必要です。" }, 400);
     }
 
-    // 1. 削除対象IDのレコードを削除
+    // 1. 削除対象IDのレコードを削除（関連する配車位置情報・イベント道具割当も確実に掃除）
     if (Array.isArray(deletedEventIds) && deletedEventIds.length > 0) {
       for (const delId of deletedEventIds) {
         if (delId && !delId.startsWith("new_") && !delId.startsWith("temp_")) {
-          await db.delete(events)
-            .where(and(eq(events.id, delId), eq(events.teamId, teamId)));
+          const targetEv = await db
+            .select({ id: events.id })
+            .from(events)
+            .where(and(eq(events.id, delId), eq(events.teamId, teamId)))
+            .get();
+          if (targetEv) {
+            await cleanupDeletedEventChildren(db, teamId, delId);
+            await db.delete(events)
+              .where(and(eq(events.id, delId), eq(events.teamId, teamId)));
+          }
         }
       }
     }
@@ -255,6 +342,8 @@ app.post('/:teamId/bulk', async (c) => {
     for (const item of eventList) {
       const startAtDate = new Date(item.startAt);
       const hasItemPm = Boolean(item.pmStartAt || item.pmLocation || (item.pmType && item.pmType !== 'off'));
+      const resolvedEventType = normalizeEventSchemaType(item.eventType);
+      const resolvedStatus = normalizeEventSchemaStatus(item.status);
 
       // 既存レコードがあるか (明確なIDで突合)
       const existingRecord = (item.id && !item.id.startsWith("new_") && !item.id.startsWith("temp_")) 
@@ -268,9 +357,9 @@ app.post('/:teamId/bulk', async (c) => {
             title: item.title,
             startAt: startAtDate,
             endAt: item.endAt ? new Date(item.endAt) : null,
-            eventType: item.eventType || 'practice',
-            amType: item.amType || item.eventType || 'practice',
-            pmType: item.pmType || (hasItemPm ? (item.eventType || 'practice') : 'off'),
+            eventType: resolvedEventType,
+            amType: item.amType || resolvedEventType,
+            pmType: item.pmType || (hasItemPm ? resolvedEventType : 'off'),
             description: item.description || '',
             importantNotice: item.importantNotice !== undefined
               ? (typeof item.importantNotice === "string" ? item.importantNotice.trim() : "")
@@ -283,7 +372,7 @@ app.post('/:teamId/bulk', async (c) => {
             targetGroup: item.targetGroup || null,
             needsLunch: item.needsLunch !== undefined ? Boolean(item.needsLunch) : false,
             needsSnack: item.needsSnack !== undefined ? Boolean(item.needsSnack) : false,
-            status: item.status || 'scheduled',
+            status: resolvedStatus,
             activityGroups: item.activityGroups ? (typeof item.activityGroups === "string" ? item.activityGroups : JSON.stringify(item.activityGroups)) : null,
           })
           .where(and(eq(events.id, existingRecord.id), eq(events.teamId, teamId)))
@@ -299,9 +388,9 @@ app.post('/:teamId/bulk', async (c) => {
             title: item.title,
             startAt: startAtDate,
             endAt: item.endAt ? new Date(item.endAt) : null,
-            eventType: item.eventType || 'practice',
-            amType: item.amType || item.eventType || 'practice',
-            pmType: item.pmType || (hasItemPm ? (item.eventType || 'practice') : 'off'),
+            eventType: resolvedEventType,
+            amType: item.amType || resolvedEventType,
+            pmType: item.pmType || (hasItemPm ? resolvedEventType : 'off'),
             description: item.description || '',
             importantNotice: typeof item.importantNotice === "string" ? item.importantNotice.trim() : '',
             location: item.location || '',
@@ -312,7 +401,7 @@ app.post('/:teamId/bulk', async (c) => {
             targetGroup: item.targetGroup || null,
             needsLunch: item.needsLunch !== undefined ? Boolean(item.needsLunch) : false,
             needsSnack: item.needsSnack !== undefined ? Boolean(item.needsSnack) : false,
-            status: item.status || 'scheduled',
+            status: resolvedStatus,
             activityGroups: item.activityGroups ? (typeof item.activityGroups === "string" ? item.activityGroups : JSON.stringify(item.activityGroups)) : null,
           })
           .returning();
@@ -341,6 +430,17 @@ app.delete('/:teamId/:eventId', async (c) => {
   const db = drizzle(c.env.DB);
 
   try {
+    const existing = await db
+      .select({ id: events.id })
+      .from(events)
+      .where(and(eq(events.id, eventId), eq(events.teamId, teamId)))
+      .get();
+
+    if (!existing) {
+      return c.json({ success: false, error: "指定されたイベントが見つかりません。" }, 404);
+    }
+
+    await cleanupDeletedEventChildren(db, teamId, eventId);
     const result = await db.delete(events)
       .where(and(eq(events.id, eventId), eq(events.teamId, teamId)))
       .returning();

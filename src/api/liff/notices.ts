@@ -86,6 +86,33 @@ function sanitizeNoticeAttachmentUrl(
   return null;
 }
 
+function filterNoticesForViewerPrivacy<
+  T extends {
+    targetScope: string;
+    isMyTarget: boolean;
+    createdByUserId: string | null;
+  },
+>(
+  items: readonly T[],
+  canPost: boolean,
+  primaryUserId?: string | null,
+  candidateUserIds?: readonly string[]
+): T[] {
+  if (canPost) return [...items];
+  const candidateSet = new Set((candidateUserIds || []).filter(Boolean));
+  if (primaryUserId) candidateSet.add(primaryUserId);
+  return items.filter((item) => {
+    if (item.targetScope !== "staff" && item.targetScope !== "selected") {
+      return true;
+    }
+    if (item.isMyTarget) return true;
+    if (item.createdByUserId && candidateSet.has(item.createdByUserId)) {
+      return true;
+    }
+    return false;
+  });
+}
+
 export function buildHubPinnedNoticesFromRaw(params: {
   noticeRows: readonly RawNoticeDbRow[];
   readRows: readonly RawNoticeReadDbRow[];
@@ -95,6 +122,7 @@ export function buildHubPinnedNoticesFromRaw(params: {
   candidateUserIds: readonly string[];
   callerPrimaryUserId?: string;
   callerUserName?: string;
+  canPost?: boolean;
   todayKey: string;
 }): HubPinnedNoticeSummary[] {
   if (params.noticeRows.length === 0) return [];
@@ -115,7 +143,13 @@ export function buildHubPinnedNoticesFromRaw(params: {
     candidateUserIds: params.candidateUserIds,
     todayKey: params.todayKey,
   });
-  return toHubPinnedNoticeSummaries(detailItems, 5);
+  const visibleItems = filterNoticesForViewerPrivacy(
+    detailItems,
+    Boolean(params.canPost),
+    params.callerPrimaryUserId,
+    params.candidateUserIds
+  );
+  return toHubPinnedNoticeSummaries(visibleItems, 5);
 }
 
 // =========================================================
@@ -247,7 +281,8 @@ liffNoticesRouter.get("/", async (c) => {
       todayKey,
     });
 
-    const notices = buildNoticeDetailItemsFromRaw({
+    const canPost = canPostTeamNotices(access, teamId);
+    const detailItems = buildNoticeDetailItemsFromRaw({
       noticeRows,
       readRows,
       recipients: roster.recipients,
@@ -255,11 +290,17 @@ liffNoticesRouter.get("/", async (c) => {
       candidateUserIds: access.candidateUserIds,
       todayKey,
     });
+    const notices = filterNoticesForViewerPrivacy(
+      detailItems,
+      canPost,
+      access.primaryUserId,
+      access.candidateUserIds
+    );
 
     return c.json({
       success: true,
       isDemo: false,
-      canPost: canPostTeamNotices(access, teamId),
+      canPost,
       myRecipientKey: roster.myRecipientKey,
       myDisplayName: roster.myDisplayName,
       recipients: roster.recipients satisfies NoticeRecipientItem[],
@@ -413,6 +454,81 @@ liffNoticesRouter.post("/upload", async (c) => {
 });
 
 // =========================================================
+// DELETE /api/liff/notices/upload
+// 未保存のままキャンセル・差し替えされた一時アップロードR2オブジェクトのクリーンアップ
+// =========================================================
+liffNoticesRouter.delete("/upload", async (c) => {
+  try {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      teamId?: string;
+      urls?: unknown;
+    };
+    const teamId = (c.req.query("teamId") || body.teamId || "").trim();
+    if (!teamId || !SAFE_TEAM_ID_RE.test(teamId)) {
+      return c.json(
+        { success: false, error: "有効なチームIDが指定されていません" },
+        400
+      );
+    }
+    if (isDemoTeamId(teamId)) {
+      return c.json({ success: true, isDemo: true });
+    }
+
+    await ensureAllSchemasOnce(c.env.DB);
+    const access = await resolveCallerTeamAccess(c);
+    if (!access.isAuthenticated || !canPostTeamNotices(access, teamId)) {
+      return c.json(
+        { success: false, error: "添付ファイルを削除する権限がありません" },
+        403
+      );
+    }
+
+    const rawUrls = Array.isArray(body.urls) ? body.urls.slice(0, 10) : [];
+    const candidateUrls = rawUrls
+      .map((u) => sanitizeNoticeAttachmentUrl(u, teamId))
+      .filter(
+        (u): u is string =>
+          Boolean(u && u.startsWith(`/api/images/notices/${teamId}/`))
+      );
+
+    if (candidateUrls.length === 0) {
+      return c.json({ success: true });
+    }
+
+    const db = drizzle(c.env.DB);
+    const existingRows = await db
+      .select({
+        imageUrl: teamNotices.imageUrl,
+        pdfUrl: teamNotices.pdfUrl,
+      })
+      .from(teamNotices)
+      .where(eq(teamNotices.teamId, teamId))
+      .all();
+
+    const referencedUrls = new Set<string>();
+    for (const row of existingRows) {
+      if (row.imageUrl) referencedUrls.add(row.imageUrl);
+      if (row.pdfUrl) referencedUrls.add(row.pdfUrl);
+    }
+
+    const unreferencedUrls = candidateUrls.filter(
+      (u) => !referencedUrls.has(u)
+    );
+    if (unreferencedUrls.length > 0) {
+      await deleteR2UrlsSafely(c.env.BUCKET, unreferencedUrls);
+    }
+
+    return c.json({ success: true });
+  } catch (err) {
+    console.error("[DELETE /api/liff/notices/upload] Error:", err);
+    return c.json(
+      { success: false, error: "一時添付ファイルの削除に失敗しました" },
+      500
+    );
+  }
+});
+
+// =========================================================
 // POST /api/liff/notices
 // お知らせ新規投稿（指導者・管理者・予定編集権限）
 // =========================================================
@@ -518,9 +634,17 @@ liffNoticesRouter.post("/", async (c) => {
       updatedAt: nowDate,
     });
 
-    // 投稿者自身がチームメンバーとして存在する場合は自動で既読スタンプも付与
+    // 投稿者自身がチームメンバーとして存在し対象範囲に含まれる場合は自動で既読スタンプも付与
     const grant = access.teamRoles.get(teamId);
-    if (requireAck && grant?.memberId) {
+    const shouldAutoAckAuthor =
+      requireAck &&
+      Boolean(grant?.memberId) &&
+      (targetScope === "all" ||
+        targetScope === "staff" ||
+        targetScope === "parents_and_staff" ||
+        (targetScope === "selected" &&
+          Boolean(grant?.memberId && targetMemberIds.includes(grant.memberId))));
+    if (shouldAutoAckAuthor && grant?.memberId) {
       await db
         .insert(teamNoticeReads)
         .values({
@@ -827,14 +951,15 @@ liffNoticesRouter.post("/:id/ack", async (c) => {
     let resolvedMemberKey = "";
     let resolvedReaderName = "";
 
-    if (proxyKey) {
-      // 他メンバー分の代理チェック操作は指導者・管理者のみ許可（本人キーと一致する場合は通常処理）
-      const [memberRows, playerRows, relationRows] = await db.batch([
+    const todayKey = getTodayJstDateKey();
+    const [memberRows, playerRows, relationRows, condPeriodRows] =
+      await db.batch([
         db
           .select({
             id: teamMembers.id,
             userId: teamMembers.userId,
             name: teamMembers.name,
+            nameKana: teamMembers.nameKana,
             memberType: teamMembers.memberType,
             role: teamMembers.role,
             subRoles: teamMembers.subRoles,
@@ -846,9 +971,11 @@ liffNoticesRouter.post("/:id/ack", async (c) => {
           .select({
             id: players.id,
             name: players.name,
+            nameKana: players.nameKana,
             uniformNumber: players.uniformNumber,
             userId: players.userId,
             isActive: players.isActive,
+            conditionStatus: players.conditionStatus,
           })
           .from(players)
           .where(eq(players.teamId, teamId)),
@@ -859,21 +986,51 @@ liffNoticesRouter.post("/:id/ack", async (c) => {
           })
           .from(parentChildRelations)
           .where(eq(parentChildRelations.teamId, teamId)),
+        db
+          .select()
+          .from(playerConditionPeriods)
+          .where(eq(playerConditionPeriods.teamId, teamId)),
       ]);
 
-      const roster = buildTeamNoticeRecipients({
-        teamMembers: memberRows,
-        players: playerRows,
-        relations: relationRows,
-        candidateUserIds: access.candidateUserIds,
-        callerPrimaryUserId: access.primaryUserId,
-        callerUserName:
-          access.primaryUserName ||
-          access.headerUserName ||
-          (typeof body.userName === "string" ? body.userName.trim() : ""),
-        todayKey: getTodayJstDateKey(),
+    const periodsByPlayer = new Map<string, PlayerConditionPeriod[]>();
+    for (const cp of condPeriodRows) {
+      const list = periodsByPlayer.get(cp.playerId) || [];
+      list.push({
+        id: cp.id,
+        playerId: cp.playerId,
+        status:
+          cp.status === "on_leave" ||
+          cp.status === "rehab" ||
+          cp.status === "restricted"
+            ? cp.status
+            : "restricted",
+        startDate: cp.startDate,
+        endDate: cp.endDate,
+        privateNote: null,
       });
+      periodsByPlayer.set(cp.playerId, list);
+    }
 
+    const enrichedPlayers: NoticeRosterPlayerInput[] = playerRows.map((p) => ({
+      ...p,
+      conditionPeriods: periodsByPlayer.get(p.id) || [],
+    }));
+
+    const roster = buildTeamNoticeRecipients({
+      teamMembers: memberRows,
+      players: enrichedPlayers,
+      relations: relationRows,
+      candidateUserIds: access.candidateUserIds,
+      callerPrimaryUserId: access.primaryUserId,
+      callerUserName:
+        access.primaryUserName ||
+        access.headerUserName ||
+        (typeof body.userName === "string" ? body.userName.trim() : ""),
+      todayKey,
+    });
+
+    if (proxyKey) {
+      // 他メンバー分の代理チェック操作は指導者・管理者のみ許可（本人キーと一致する場合は通常処理）
       const isSelfKey = roster.myRecipientKey === proxyKey;
       if (!isSelfKey && !canPostTeamNotices(access, teamId)) {
         return c.json(
@@ -883,6 +1040,13 @@ liffNoticesRouter.post("/:id/ack", async (c) => {
       }
 
       const targetRec = roster.recipients.find((r) => r.memberKey === proxyKey);
+      if (!isSelfKey && !targetRec) {
+        return c.json(
+          { success: false, error: "対象メンバーが見つかりません" },
+          400
+        );
+      }
+
       resolvedMemberKey = proxyKey;
       resolvedReaderName =
         targetRec?.name ||
@@ -892,51 +1056,6 @@ liffNoticesRouter.post("/:id/ack", async (c) => {
         roster.myDisplayName ||
         "メンバー";
     } else {
-      const [memberRows, playerRows, relationRows] = await db.batch([
-        db
-          .select({
-            id: teamMembers.id,
-            userId: teamMembers.userId,
-            name: teamMembers.name,
-            memberType: teamMembers.memberType,
-            role: teamMembers.role,
-            subRoles: teamMembers.subRoles,
-            status: teamMembers.status,
-          })
-          .from(teamMembers)
-          .where(eq(teamMembers.teamId, teamId)),
-        db
-          .select({
-            id: players.id,
-            name: players.name,
-            uniformNumber: players.uniformNumber,
-            userId: players.userId,
-            isActive: players.isActive,
-          })
-          .from(players)
-          .where(eq(players.teamId, teamId)),
-        db
-          .select({
-            parentId: parentChildRelations.parentId,
-            childId: parentChildRelations.childId,
-          })
-          .from(parentChildRelations)
-          .where(eq(parentChildRelations.teamId, teamId)),
-      ]);
-
-      const roster = buildTeamNoticeRecipients({
-        teamMembers: memberRows,
-        players: playerRows,
-        relations: relationRows,
-        candidateUserIds: access.candidateUserIds,
-        callerPrimaryUserId: access.primaryUserId,
-        callerUserName:
-          access.primaryUserName ||
-          access.headerUserName ||
-          (typeof body.userName === "string" ? body.userName.trim() : ""),
-        todayKey: getTodayJstDateKey(),
-      });
-
       if (!roster.myRecipientKey) {
         return c.json(
           { success: false, error: "メンバー情報の特定に失敗しました" },

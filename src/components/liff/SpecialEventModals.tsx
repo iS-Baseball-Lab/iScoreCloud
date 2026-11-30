@@ -83,7 +83,11 @@ import {
   SpecialEventLocationMapCard,
   isGoogleMapsFamilyUrl,
 } from "@/components/liff/SpecialEventMapEmbed";
-import { cn, validateSafeHttpUrl } from "@/lib/utils";
+import {
+  cn,
+  sanitizeSafeExternalHref,
+  validateSafeHttpUrl,
+} from "@/lib/utils";
 
 function makeLocalId(prefix: string): string {
   return `${prefix}_${Math.random().toString(36).slice(2, 9)}`;
@@ -115,7 +119,7 @@ function resolveInitialEventUrls(
       normalizedLoc &&
       !isGoogleMapsFamilyUrl(normalizedLoc) &&
       !ev.embedMapUrl &&
-      validateSafeHttpUrl(normalizedLoc)
+      validateSafeHttpUrl(normalizedLoc, { allowEmpty: false }).ok
     ) {
       return { locationUrl: "", venueSiteUrl: normalizedLoc };
     }
@@ -748,7 +752,7 @@ export function CreateOrEditSpecialEventModal({
     const normalizedVenueSiteUrl = normalizeVenueSiteInputUrl(venueSiteUrl);
     if (
       normalizedVenueSiteUrl &&
-      !validateSafeHttpUrl(normalizedVenueSiteUrl)
+      !validateSafeHttpUrl(normalizedVenueSiteUrl, { allowEmpty: false }).ok
     ) {
       toast.error(
         "食べログ・お店サイトのURLは https:// で始まる正しいWebアドレスを入力してください"
@@ -820,8 +824,14 @@ export function CreateOrEditSpecialEventModal({
   };
 
   return createPortal(
-    <div className="fixed inset-0 z-[9999] bg-slate-950/60 flex items-end sm:items-center justify-center p-0 sm:p-4">
-      <div className="w-full max-w-xl max-h-[92dvh] rounded-t-2xl sm:rounded-2xl border border-border bg-card shadow-xl overflow-hidden flex flex-col">
+    <div
+      className="fixed inset-0 z-[9999] bg-slate-950/60 flex items-end sm:items-center justify-center p-0 sm:p-4"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-xl max-h-[88dvh] sm:max-h-[90dvh] rounded-t-2xl sm:rounded-2xl border border-border bg-card shadow-xl overflow-hidden flex flex-col"
+        onClick={(e) => e.stopPropagation()}
+      >
         {/* A-3 Dark Cap Header */}
         <div className="px-4 py-3 bg-[#0f172a] text-slate-50 border-b-[3px] border-teal-500 flex items-center justify-between gap-2 shrink-0">
           <div className="flex items-center gap-2 min-w-0">
@@ -1211,10 +1221,15 @@ export function CreateOrEditSpecialEventModal({
                     </button>
                   )}
                   {(() => {
-                    const previewHref = normalizeVenueSiteInputUrl(venueSiteUrl);
-                    if (!previewHref || !validateSafeHttpUrl(previewHref)) {
+                    const rawPreview = normalizeVenueSiteInputUrl(venueSiteUrl);
+                    if (
+                      !rawPreview ||
+                      !validateSafeHttpUrl(rawPreview, { allowEmpty: false }).ok
+                    ) {
                       return null;
                     }
+                    const previewHref = sanitizeSafeExternalHref(rawPreview, "");
+                    if (!previewHref) return null;
                     const label = resolveVenueSiteLabel(previewHref);
                     return (
                       <a
@@ -2023,6 +2038,7 @@ interface RespondSpecialEventModalProps {
   event: SpecialEventDetailItem | null;
   initialHouseholdKey: string | null;
   myHouseholdKey: string | null;
+  canProxyEdit?: boolean;
   isSubmitting: boolean;
   onClose: () => void;
   onSubmit: (payload: SubmitHouseholdResponsePayload) => Promise<void>;
@@ -2041,6 +2057,7 @@ export function RespondSpecialEventModal({
   event,
   initialHouseholdKey,
   myHouseholdKey,
+  canProxyEdit = false,
   isSubmitting,
   onClose,
   onSubmit,
@@ -2065,10 +2082,12 @@ export function RespondSpecialEventModal({
     ev: SpecialEventDetailItem,
     hhKey: string
   ) => {
+    const effectiveKey =
+      !canProxyEdit && myHouseholdKey ? myHouseholdKey : hhKey;
     const found =
-      ev.households.find((h) => h.householdKey === hhKey) ||
+      ev.households.find((h) => h.householdKey === effectiveKey) ||
       ev.myHouseholdResponse ||
-      ev.households[0];
+      (canProxyEdit ? ev.households[0] : undefined);
     if (!found) return;
 
     setSelectedHouseholdKey(found.householdKey);
@@ -2105,14 +2124,14 @@ export function RespondSpecialEventModal({
   useEffect(() => {
     if (!isOpen || !event) return;
     const startKey =
-      initialHouseholdKey ||
+      (!canProxyEdit && myHouseholdKey ? myHouseholdKey : initialHouseholdKey) ||
       myHouseholdKey ||
       event.myHouseholdResponse?.householdKey ||
       event.households[0]?.householdKey ||
       "";
     loadHouseholdIntoDraft(event, startKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, event?.id, initialHouseholdKey, myHouseholdKey]);
+  }, [isOpen, event?.id, initialHouseholdKey, myHouseholdKey, canProxyEdit]);
 
   const activeTiers = useMemo(
     () => (event ? event.feeTiers.filter((t) => t.enabled) : []),
@@ -2136,7 +2155,11 @@ export function RespondSpecialEventModal({
 
   const householdSelectOptions = useMemo<LiffSelectOption[]>(() => {
     if (!event) return [];
-    const sorted = [...event.households].sort(compareHouseholdsByAiueo);
+    const sourceList =
+      !canProxyEdit && myHouseholdKey
+        ? event.households.filter((hh) => hh.householdKey === myHouseholdKey)
+        : event.households;
+    const sorted = [...sourceList].sort(compareHouseholdsByAiueo);
     return sorted.map((hh) => {
       const isMine = hh.householdKey === myHouseholdKey;
       return {
@@ -2160,7 +2183,7 @@ export function RespondSpecialEventModal({
           : "amber",
       };
     });
-  }, [event, myHouseholdKey]);
+  }, [canProxyEdit, event, myHouseholdKey]);
 
   const liveCalculation = useMemo(() => {
     if (!event) {
@@ -2277,8 +2300,14 @@ export function RespondSpecialEventModal({
   };
 
   return createPortal(
-    <div className="fixed inset-0 z-[9999] bg-slate-950/60 flex items-end sm:items-center justify-center p-0 sm:p-4">
-      <div className="w-full max-w-lg max-h-[90dvh] rounded-t-2xl sm:rounded-2xl border border-border bg-card shadow-xl overflow-hidden flex flex-col">
+    <div
+      className="fixed inset-0 z-[9999] bg-slate-950/60 flex items-end sm:items-center justify-center p-0 sm:p-4"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-lg max-h-[88dvh] sm:max-h-[90dvh] rounded-t-2xl sm:rounded-2xl border border-border bg-card shadow-xl overflow-hidden flex flex-col"
+        onClick={(e) => e.stopPropagation()}
+      >
         {/* A-3 Dark Cap */}
         <div className="px-4 py-3 bg-[#0f172a] text-slate-50 border-b-[3px] border-teal-500 flex items-center justify-between gap-2 shrink-0">
           <div className="min-w-0">
@@ -3050,7 +3079,8 @@ export function SpecialEventResponsesSummaryModal({
   const generatedShareText = useMemo(() => {
     if (!event) return "";
     const pageUrl = buildShareableLiffPageUrl({
-      pathname: `/liff/events?id=${encodeURIComponent(event.id)}`,
+      pathname: "/liff/events",
+      queryParams: { id: event.id },
       teamId: currentTeam?.id || event.teamId,
     });
     if (shareTemplateKind === "announce") {
@@ -3106,6 +3136,27 @@ export function SpecialEventResponsesSummaryModal({
     try {
       await navigator.clipboard.writeText(shareTextDraft);
       toast.success("LINE連絡文をコピーしました！");
+      return;
+    } catch {
+      // WebView 等で Clipboard API が失敗した場合は textarea フォールバックを実行
+    }
+    try {
+      const textarea = document.createElement("textarea");
+      textarea.value = shareTextDraft;
+      textarea.setAttribute("readonly", "");
+      textarea.style.position = "fixed";
+      textarea.style.top = "-9999px";
+      textarea.style.opacity = "0";
+      document.body.appendChild(textarea);
+      textarea.focus();
+      textarea.select();
+      const copied = document.execCommand("copy");
+      document.body.removeChild(textarea);
+      if (copied) {
+        toast.success("LINE連絡文をコピーしました！");
+      } else {
+        toast.error("コピーに失敗しました");
+      }
     } catch {
       toast.error("コピーに失敗しました");
     }
@@ -3144,8 +3195,14 @@ export function SpecialEventResponsesSummaryModal({
   };
 
   return createPortal(
-    <div className="fixed inset-0 z-[9999] bg-slate-950/60 flex items-end sm:items-center justify-center p-0 sm:p-4">
-      <div className="w-full max-w-lg max-h-[90dvh] rounded-t-2xl sm:rounded-2xl border border-border bg-card shadow-xl overflow-hidden flex flex-col">
+    <div
+      className="fixed inset-0 z-[9999] bg-slate-950/60 flex items-end sm:items-center justify-center p-0 sm:p-4"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-lg max-h-[88dvh] sm:max-h-[90dvh] rounded-t-2xl sm:rounded-2xl border border-border bg-card shadow-xl overflow-hidden flex flex-col"
+        onClick={(e) => e.stopPropagation()}
+      >
         {/* A-3 Dark Cap */}
         <div className="px-4 py-3 bg-[#0f172a] text-slate-50 border-b-[3px] border-teal-500 flex items-center justify-between gap-2 shrink-0">
           <div className="min-w-0">
@@ -3841,8 +3898,14 @@ export function FinalizeCandidateDateModal({
   );
 
   return createPortal(
-    <div className="fixed inset-0 z-[9999] bg-slate-950/60 flex items-end sm:items-center justify-center p-0 sm:p-4">
-      <div className="w-full max-w-md max-h-[88dvh] rounded-t-2xl sm:rounded-2xl border border-border bg-card shadow-xl overflow-hidden flex flex-col">
+    <div
+      className="fixed inset-0 z-[10020] bg-slate-950/60 flex items-end sm:items-center justify-center p-0 sm:p-4"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-md max-h-[88dvh] sm:max-h-[90dvh] rounded-t-2xl sm:rounded-2xl border border-border bg-card shadow-xl overflow-hidden flex flex-col"
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="px-4 py-3 bg-[#0f172a] text-slate-50 border-b-[3px] border-amber-500 flex items-center justify-between gap-2 shrink-0">
           <div className="flex items-center gap-2 min-w-0">
             <Crown className="w-4 h-4 text-amber-400 shrink-0" />
@@ -3931,10 +3994,15 @@ export function FinalizeCandidateDateModal({
                 <span>食べログ・お店／会場サイトURL（任意）</span>
               </label>
               {(() => {
-                const previewHref = normalizeVenueSiteInputUrl(venueSiteUrl);
-                if (!previewHref || !validateSafeHttpUrl(previewHref)) {
+                const rawPreview = normalizeVenueSiteInputUrl(venueSiteUrl);
+                if (
+                  !rawPreview ||
+                  !validateSafeHttpUrl(rawPreview, { allowEmpty: false }).ok
+                ) {
                   return null;
                 }
+                const previewHref = sanitizeSafeExternalHref(rawPreview, "");
+                if (!previewHref) return null;
                 const label = resolveVenueSiteLabel(previewHref);
                 return (
                   <a
@@ -4124,7 +4192,9 @@ export function FinalizeCandidateDateModal({
                 normalizeVenueSiteInputUrl(venueSiteUrl);
               if (
                 normalizedVenueSiteUrl &&
-                !validateSafeHttpUrl(normalizedVenueSiteUrl)
+                !validateSafeHttpUrl(normalizedVenueSiteUrl, {
+                  allowEmpty: false,
+                }).ok
               ) {
                 toast.error(
                   "食べログ・お店サイトのURLは https:// で始まる正しいWebアドレスを入力してください"
