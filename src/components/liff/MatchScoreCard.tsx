@@ -8,7 +8,9 @@ import { warmupLiffMatchDetail } from "@/lib/liff/api-cache";
 import { format, differenceInSeconds, intervalToDuration } from "date-fns";
 import { ja } from "date-fns/locale";
 import { 
+  BookOpen,
   Calendar, 
+  Camera,
   MapPin, 
   ChevronDown, 
   ChevronUp, 
@@ -16,7 +18,6 @@ import {
   Play, 
   Users,
   FileText,
-  CheckCircle2,
   ShieldCheck,
   ClipboardList,
   Clock,
@@ -34,7 +35,6 @@ import {
   useLiffPermissions,
   usePracticeMatchLabel,
 } from "@/components/liff/LiffProvider";
-import { isGenericMatchTournamentName } from "@/lib/liff/scorebook-symbol-rules";
 import {
   parseSafeMatchDate,
   hasMatchTime,
@@ -50,8 +50,18 @@ import {
   type LiffMatchScheduleSyncInfo,
   type LiffMyMatchIdentity,
 } from "@/lib/liff/match-day-ops";
-import { resolveMatchCardPhotoMelt } from "@/lib/liff/match-card-bg";
-import { extractYouTubeVideoId } from "@/lib/youtube";
+import {
+  resolveMatchCardPhotoMelt,
+  resolveMatchCardStatusModel,
+  type MatchCardResultKind,
+  type MatchCardStatusModel,
+} from "@/lib/liff/match-card-bg";
+
+export {
+  resolveMatchCardStatusModel,
+  type MatchCardResultKind,
+  type MatchCardStatusModel,
+};
 
 export interface MatchCardData {
   id: string;
@@ -78,6 +88,9 @@ export interface MatchCardData {
   opponentErrors?: number;
   hasLineup?: boolean;
   hasScorebook?: boolean;
+  hasPhotos?: boolean;
+  photoCount?: number;
+  galleryAlbumId?: string | null;
   matchDayOps?: MatchDayOps | null;
   scheduleSync?: LiffMatchScheduleSyncInfo | null;
 }
@@ -90,14 +103,18 @@ interface MatchScoreCardProps {
   isLoading?: boolean;
 }
 
-// 🌟 試合カード用スケルトンローダー（A-3 上帯ダークキャップ × フォト染み込み領域対応）
+// 🌟 試合カード用スケルトンローダー（A-3 上帯ダークキャップ × 3状態ランプ × スコアプレート対応）
 export function MatchScoreCardSkeleton(_props?: { hasVideo?: boolean }) {
   return (
     <div className="rounded-2xl border border-border bg-card overflow-hidden shadow-xs animate-pulse">
-      {/* A-3 ダークヘッダーキャップ（スケルトン） */}
-      <div className="px-3.5 py-2 bg-[#0f172a] border-b-[3px] border-primary flex items-center justify-between">
-        <div className="h-4 w-36 bg-slate-700 rounded" />
-        <div className="h-4 w-12 bg-slate-700 rounded" />
+      {/* A-3 ダークヘッダーキャップ（左：種別・大会名 ／ 右：スコア・写真・動画 3ランプ） */}
+      <div className="px-3 sm:px-3.5 py-2 bg-[#0f172a] border-b-[3px] border-primary flex items-center justify-between gap-2">
+        <div className="h-4 w-28 bg-slate-700 rounded" />
+        <div className="flex items-center gap-1">
+          <div className="h-5 w-12 bg-slate-800 rounded-md" />
+          <div className="h-5 w-11 bg-slate-800 rounded-md" />
+          <div className="h-5 w-11 bg-slate-800 rounded-md" />
+        </div>
       </div>
 
       {/* カードボディ（上部フォト領域余白付き） */}
@@ -105,12 +122,12 @@ export function MatchScoreCardSkeleton(_props?: { hasVideo?: boolean }) {
         <div className="h-30 sm:h-34 bg-muted/55 border-b border-border/40" />
         <div className="p-3.5 sm:p-4 space-y-3">
           {/* スコア対戦エリア */}
-          <div className="flex items-center justify-between py-1">
+          <div className="flex items-center justify-between py-1 gap-3">
             <div className="space-y-1.5 flex-1">
               <div className="h-5 w-32 bg-muted rounded" />
               <div className="h-3.5 w-40 bg-muted rounded" />
             </div>
-            <div className="h-10 w-20 bg-muted rounded-xl border border-border" />
+            <div className="h-13 w-25 bg-muted rounded-xl border border-border" />
           </div>
 
           {/* 下部情報 */}
@@ -307,25 +324,30 @@ export function MatchScoreCard({
     canEditSchedule ||
     canManageTeam ||
     isDemoMatchId(match.id);
-  const hasMatchVideo = Boolean(extractYouTubeVideoId(match.youtubeUrl));
 
-  const parsedMatchDate = parseSafeMatchDate(match.date);
-  const isFuture = Boolean(
-    parsedMatchDate &&
-      parsedMatchDate.getTime() > Date.now() &&
-      match.status !== "finished" &&
-      match.status !== "live"
-  );
-  const isLive = match.status === "live";
-  const isRainout = match.status === "rainout";
-  const isScheduledMatch =
-    !isLive &&
-    match.status !== "finished" &&
-    !isRainout &&
-    (match.status === "scheduled" || isFuture);
-  const isWin = match.status === "finished" && match.myScore > match.opponentScore;
-  const isLoss = match.status === "finished" && match.myScore < match.opponentScore;
-  const isDraw = match.status === "finished" && match.myScore === match.opponentScore;
+  const {
+    hasScorebook,
+    hasPhotos: hasMatchPhotos,
+    hasVideo: hasMatchVideo,
+    photoGalleryHref,
+    resultCapLabel,
+    mySideSublabel,
+    headerTournamentLabel,
+    isLive,
+    isRainout,
+    isFuture,
+    isScheduledMatch,
+    isWin,
+    isLoss,
+  } = resolveMatchCardStatusModel(match, practiceMatchLabel);
+
+  const matchTypeBadgeText =
+    match.matchType === "official"
+      ? "公式戦"
+      : match.matchType === "exchange"
+      ? "交流戦"
+      : practiceMatchLabel;
+
   const photoMeltAsset = resolveMatchCardPhotoMelt({
     matchId: match.id,
     isScheduledMatch,
@@ -454,12 +476,12 @@ export function MatchScoreCard({
         className="cursor-pointer"
         onClick={() => setIsExpanded(!isExpanded)}
       >
-        {/* A-3 上帯ダークキャップ（種別・大会名・スコア取込・勝敗ステータス） */}
-        <div className="px-3.5 py-2 bg-[#0f172a] text-slate-50 border-b-[3px] border-primary flex items-center justify-between gap-2">
+        {/* A-3 上帯ダークキャップ（左：種別・大会名 ／ 右：スコア取込・写真・動画の3状態常時表示ランプ） */}
+        <div className="px-3 sm:px-3.5 py-2 bg-[#0f172a] text-slate-50 border-b-[3px] border-primary flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 min-w-0 flex-1">
             <span
               className={cn(
-                "text-center text-[10px] font-black px-1.5 py-0.5 rounded shrink-0",
+                "text-center text-[10px] font-black px-1.5 py-0.5 rounded shrink-0 leading-tight",
                 match.matchType === "official"
                   ? "bg-amber-400 text-slate-950"
                   : match.matchType === "exchange"
@@ -467,84 +489,103 @@ export function MatchScoreCard({
                   : "bg-slate-700 text-slate-100"
               )}
             >
-              {match.matchType === "official"
-                ? "公式戦"
-                : match.matchType === "exchange"
-                ? "交流戦"
-                : practiceMatchLabel}
+              {matchTypeBadgeText}
             </span>
 
-            <span className="text-[11px] sm:text-xs font-bold text-slate-100 truncate min-w-0">
-              {match.tournamentName &&
-              !isGenericMatchTournamentName(
-                match.tournamentName,
-                practiceMatchLabel
-              )
-                ? match.tournamentName
-                : match.matchType === "official"
-                ? "大会名未登録"
-                : match.matchType === "exchange"
-                ? "交流戦"
-                : practiceMatchLabel}
-            </span>
-
-            {!isFuture && match.status !== "scheduled" && !isRainout && (
-              match.hasScorebook ? (
-                <span className="inline-flex items-center gap-0.5 text-[10px] font-black px-1.5 py-0.5 rounded bg-emerald-500 text-slate-950 shrink-0">
-                  <CheckCircle2 className="w-3 h-3 shrink-0" />
-                  <span>取込済</span>
-                </span>
-              ) : (
-                <span className="inline-flex items-center text-[10px] font-black px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700 shrink-0">
-                  未取込
-                </span>
-              )
+            {headerTournamentLabel && (
+              <span className="text-[11px] sm:text-xs font-bold text-slate-100 truncate min-w-0">
+                {headerTournamentLabel}
+              </span>
             )}
           </div>
 
-          <div className="shrink-0 flex items-center gap-1">
-            {hasMatchVideo && !photoMeltAsset && (
+          <div
+            className="shrink-0 inline-flex items-center gap-1 rounded-lg bg-[#070d19] p-0.5 border border-slate-800"
+            aria-label="スコア・写真・動画の登録状況"
+          >
+            {/* ① スコア取り込みランプ */}
+            {hasScorebook ? (
+              <Link
+                href={`/liff/matches?id=${encodeURIComponent(match.id)}&section=scorebook`}
+                onClick={(e) => e.stopPropagation()}
+                onPointerDown={() => handleDetailPointerDown(isScheduledMatch)}
+                aria-label="スコア取込済（タップで清書スコアブックへ）"
+                title="スコア取込済（タップで清書スコアブックへ）"
+                className="inline-flex items-center gap-1 px-1.5 sm:px-2 py-0.5 rounded-md bg-emerald-400 hover:bg-emerald-300 text-slate-950 border border-emerald-300 text-[10px] font-black leading-tight transition-colors active:scale-95 whitespace-nowrap"
+              >
+                <BookOpen className="w-2.5 h-2.5 shrink-0 stroke-[2.5]" />
+                <span>スコア</span>
+              </Link>
+            ) : (
+              <span
+                aria-label="スコア未取込"
+                title="スコア未取込"
+                className="inline-flex items-center gap-1 px-1.5 sm:px-2 py-0.5 rounded-md bg-[#11192c] text-slate-500 border border-slate-800 text-[10px] font-bold leading-tight select-none whitespace-nowrap"
+              >
+                <BookOpen className="w-2.5 h-2.5 shrink-0 text-slate-600" />
+                <span>スコア</span>
+              </span>
+            )}
+
+            {/* ② 写真ランプ */}
+            {hasMatchPhotos ? (
+              <Link
+                href={photoGalleryHref}
+                onClick={(e) => e.stopPropagation()}
+                onPointerDown={() => router.prefetch("/liff/gallery")}
+                aria-label={
+                  match.photoCount
+                    ? `写真 ${match.photoCount}枚登録済（タップでアルバムへ）`
+                    : "写真登録済（タップでアルバムへ）"
+                }
+                title={
+                  match.photoCount
+                    ? `写真 ${match.photoCount}枚（タップでアルバムへ）`
+                    : "写真あり（タップでアルバムへ）"
+                }
+                className="inline-flex items-center gap-1 px-1.5 sm:px-2 py-0.5 rounded-md bg-amber-400 hover:bg-amber-300 text-slate-950 border border-amber-300 text-[10px] font-black leading-tight transition-colors active:scale-95 whitespace-nowrap"
+              >
+                <Camera className="w-2.5 h-2.5 shrink-0 stroke-[2.5]" />
+                <span>写真</span>
+              </Link>
+            ) : (
+              <span
+                aria-label="写真未登録"
+                title="写真未登録"
+                className="inline-flex items-center gap-1 px-1.5 sm:px-2 py-0.5 rounded-md bg-[#11192c] text-slate-500 border border-slate-800 text-[10px] font-bold leading-tight select-none whitespace-nowrap"
+              >
+                <Camera className="w-2.5 h-2.5 shrink-0 text-slate-600" />
+                <span>写真</span>
+              </span>
+            )}
+
+            {/* ③ 動画ランプ（公式YouTubeブランドレッド #FF0000 単色ソリッド） */}
+            {hasMatchVideo ? (
               <Link
                 href={`/liff/matches?id=${encodeURIComponent(match.id)}&section=video`}
                 onClick={(e) => e.stopPropagation()}
                 onPointerDown={() => handleDetailPointerDown(isScheduledMatch)}
-                aria-label="試合動画を見る"
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#FF0000] hover:bg-[#CC0000] text-white text-[10px] font-black transition-colors"
+                aria-label="試合動画あり（タップで動画再生へ）"
+                title="試合動画あり（タップで動画再生へ）"
+                className="inline-flex items-center gap-1 px-1.5 sm:px-2 py-0.5 rounded-md bg-[#FF0000] hover:bg-[#CC0000] text-white border border-[#ff4d4d] text-[10px] font-black leading-tight transition-colors active:scale-95 whitespace-nowrap"
               >
                 <Play className="w-2.5 h-2.5 fill-current shrink-0" />
-                <span>動画あり</span>
+                <span>動画</span>
               </Link>
-            )}
-            {isLive ? (
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-rose-600 text-white text-[10px] font-black rounded">
-                <span className="w-1.5 h-1.5 rounded-full bg-white shrink-0" />
-                <span>LIVE</span>
-              </span>
-            ) : isRainout ? (
-              <span className="px-2 py-0.5 bg-sky-600 text-white text-[10px] font-black rounded">
-                雨天中止
-              </span>
-            ) : isWin ? (
-              <span className="px-2 py-0.5 bg-primary text-primary-foreground text-[10px] font-black rounded tabular-nums">
-                WIN
-              </span>
-            ) : isLoss ? (
-              <span className="px-2 py-0.5 bg-rose-600 text-white text-[10px] font-black rounded tabular-nums">
-                LOSE
-              </span>
-            ) : isDraw ? (
-              <span className="px-2 py-0.5 bg-slate-600 text-white text-[10px] font-black rounded tabular-nums">
-                DRAW
-              </span>
             ) : (
-              <span className="px-2 py-0.5 bg-slate-700 text-slate-200 text-[10px] font-black rounded">
-                予定
+              <span
+                aria-label="動画未登録"
+                title="動画未登録"
+                className="inline-flex items-center gap-1 px-1.5 sm:px-2 py-0.5 rounded-md bg-[#11192c] text-slate-500 border border-slate-800 text-[10px] font-bold leading-tight select-none whitespace-nowrap"
+              >
+                <Play className="w-2.5 h-2.5 shrink-0 text-slate-600" />
+                <span>動画</span>
               </span>
             )}
           </div>
         </div>
 
-        {/* 純白ボディ：対戦相手・日時球場・中継スコアボックス（動画の有無にかかわらず予定・試合中・終了すべて上部背景フォト染み込み表現） */}
+        {/* 純白ボディ：対戦相手・日時球場・勝敗＆点数プレート（動画の有無にかかわらず予定・試合中・終了すべて上部背景フォト染み込み表現） */}
         <div className="relative bg-card overflow-hidden">
           {photoMeltAsset && (
             <div
@@ -572,99 +613,145 @@ export function MatchScoreCard({
             </div>
           )}
 
-          {/* 📹 動画登録済みピルバッジ（写真エリア右上角・ソリッド公式ブランドレッド #FF0000、タップで試合詳細の動画セクションへ直行） */}
-          {hasMatchVideo && photoMeltAsset && (
-            <Link
-              href={`/liff/matches?id=${encodeURIComponent(match.id)}&section=video`}
-              onClick={(e) => e.stopPropagation()}
-              onPointerDown={() => handleDetailPointerDown(isScheduledMatch)}
-              aria-label="試合動画を見る"
-              className="absolute top-2.5 right-2.5 z-20 inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#FF0000] hover:bg-[#CC0000] text-white text-[10.5px] sm:text-[11px] font-black border border-white/35 shadow-sm active:scale-95 transition-all"
-            >
-              <Play className="w-3 h-3 fill-current shrink-0" />
-              <span>動画あり</span>
-            </Link>
-          )}
-
           <div
             className={cn(
               "relative z-10 p-3.5 sm:p-4",
               photoMeltAsset && "pt-34 sm:pt-38"
             )}
           >
-            <div className="flex items-center justify-between gap-3">
-            {/* 左側：対戦相手・日時球場 */}
-            <div className="flex-1 min-w-0">
-              <h3 className="text-base sm:text-lg font-black truncate text-foreground tracking-tight">
-                vs {match.opponent}
-              </h3>
+            <div className="flex items-center justify-between gap-2.5 sm:gap-3">
+              {/* 左側：対戦相手・日時球場 */}
+              <div className="flex-1 min-w-0">
+                <h3 className="text-base sm:text-lg font-black truncate text-foreground tracking-tight">
+                  vs {match.opponent}
+                </h3>
 
-              <p className="text-[10.5px] sm:text-[11.5px] font-bold text-muted-foreground flex items-center gap-1.5 mt-1 truncate">
-                <Calendar className="h-3 w-3 shrink-0 text-primary" />
-                <span>{formatSafeDate(match.date, "MM/dd(E) HH:mm")}</span>
-                <span className="text-border">|</span>
-                <MapPin className="h-3 w-3 shrink-0 text-primary" />
-                <span className="truncate">
-                  {(match.venueShortName && match.venueShortName.trim() !== "")
-                    ? match.venueShortName.trim()
-                    : (match.venueName && match.venueName.trim() !== "")
-                    ? match.venueName.trim()
-                    : (match.surfaceDetails && match.surfaceDetails.trim() !== "")
-                    ? match.surfaceDetails.trim()
-                    : "球場未設定"}
-                </span>
-              </p>
-            </div>
+                <p className="text-[10.5px] sm:text-[11.5px] font-bold text-muted-foreground flex items-center gap-1.5 mt-1 truncate">
+                  <Calendar className="h-3 w-3 shrink-0 text-primary" />
+                  <span>{formatSafeDate(match.date, "MM/dd(E) HH:mm")}</span>
+                  <span className="text-border">|</span>
+                  <MapPin className="h-3 w-3 shrink-0 text-primary" />
+                  <span className="truncate">
+                    {(match.venueShortName && match.venueShortName.trim() !== "")
+                      ? match.venueShortName.trim()
+                      : (match.venueName && match.venueName.trim() !== "")
+                      ? match.venueName.trim()
+                      : (match.surfaceDetails && match.surfaceDetails.trim() !== "")
+                      ? match.surfaceDetails.trim()
+                      : "球場未設定"}
+                  </span>
+                </p>
+              </div>
 
-            {/* 右側：スコアボックス・アコーディオンアイコン */}
-            <div className="flex items-center gap-2 shrink-0">
-              {isRainout ? (
-                <div className="px-2.5 py-1.5 bg-muted rounded-xl border border-border text-center min-w-[76px]">
-                  <p className="text-[10px] font-black text-muted-foreground">☔ 中止</p>
-                </div>
-              ) : isFuture ? (
-                <div className="px-2 py-1.5 bg-muted rounded-xl border border-border text-center min-w-[82px]">
-                  <p className="text-[8px] font-black text-muted-foreground uppercase leading-none mb-0.5">START IN</p>
-                  <MatchCountdown date={match.date} />
-                </div>
-              ) : isScheduledMatch ? (
-                <div className="px-2.5 py-1.5 bg-muted rounded-xl border border-border text-center min-w-[76px]">
-                  <p className="text-[8px] font-black text-muted-foreground uppercase leading-none mb-0.5">STATUS</p>
-                  <span className="text-xs font-black text-primary leading-none">試合予定</span>
-                </div>
-              ) : (
-                <div className="flex items-center gap-2 px-3 py-1.5 bg-muted rounded-xl border border-border">
-                  <div className="text-center min-w-[24px]">
-                    <p className="text-[8px] font-black text-muted-foreground uppercase leading-none mb-0.5">先</p>
-                    <span
+              {/* 右側：勝敗ステータス帯付き・高コントラスト点数プレート ＆ アコーディオンアイコン */}
+              <div className="flex items-center gap-1.5 shrink-0">
+                {isRainout ? (
+                  <div className="rounded-xl overflow-hidden border border-slate-300 dark:border-slate-700 bg-card shadow-xs text-center min-w-[88px]">
+                    <div className="px-2.5 py-0.5 bg-sky-700 text-white text-[9.5px] font-black tracking-wider leading-tight">
+                      {resultCapLabel}
+                    </div>
+                    <div className="px-2.5 py-1.5 bg-card">
+                      <p className="text-[11px] font-black text-muted-foreground leading-none">
+                        ☔ 中止
+                      </p>
+                    </div>
+                  </div>
+                ) : isFuture ? (
+                  <div className="rounded-xl overflow-hidden border border-slate-300 dark:border-slate-700 bg-card shadow-xs text-center min-w-[92px]">
+                    <div className="px-2.5 py-0.5 bg-[#0f172a] text-slate-100 text-[9.5px] font-black tracking-wider leading-tight">
+                      {resultCapLabel}
+                    </div>
+                    <div className="px-2.5 py-1.5 bg-card">
+                      <MatchCountdown date={match.date} />
+                    </div>
+                  </div>
+                ) : isScheduledMatch ? (
+                  <div className="rounded-xl overflow-hidden border border-slate-300 dark:border-slate-700 bg-card shadow-xs text-center min-w-[88px]">
+                    <div className="px-2.5 py-0.5 bg-[#0f172a] text-slate-100 text-[9.5px] font-black tracking-wider leading-tight">
+                      STATUS
+                    </div>
+                    <div className="px-2.5 py-1.5 bg-card">
+                      <span className="text-xs font-black text-primary leading-none">
+                        試合予定
+                      </span>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="rounded-xl overflow-hidden border border-slate-300 dark:border-slate-700 bg-card shadow-xs min-w-[100px] sm:min-w-[110px]">
+                    {/* 上段：WIN / LOSE / DRAW / LIVE ソリッドヘッダー帯 */}
+                    <div
                       className={cn(
-                        "text-lg sm:text-xl font-black tabular-nums leading-none",
-                        isMyFirst && isWin ? "text-primary" : "text-foreground"
+                        "px-2.5 py-0.5 text-center text-[10px] sm:text-[10.5px] font-black tracking-[0.14em] leading-tight flex items-center justify-center gap-1",
+                        isLive
+                          ? "bg-rose-600 text-white"
+                          : isWin
+                          ? "bg-blue-600 text-white"
+                          : isLoss
+                          ? "bg-rose-600 text-white"
+                          : "bg-slate-600 text-white"
                       )}
                     >
-                      {firstScore}
-                    </span>
-                  </div>
-                  <span className="text-xs font-black text-muted-foreground">-</span>
-                  <div className="text-center min-w-[24px]">
-                    <p className="text-[8px] font-black text-muted-foreground uppercase leading-none mb-0.5">後</p>
-                    <span
-                      className={cn(
-                        "text-lg sm:text-xl font-black tabular-nums leading-none",
-                        !isMyFirst && isWin ? "text-primary" : "text-foreground"
+                      {isLive && (
+                        <span className="w-1.5 h-1.5 rounded-full bg-white shrink-0" />
                       )}
-                    >
-                      {secondScore}
-                    </span>
-                  </div>
-                </div>
-              )}
+                      <span>{resultCapLabel}</span>
+                    </div>
 
-              <div className="text-muted-foreground">
-                {isExpanded ? <ChevronUp className="h-4 w-4 text-primary" /> : <ChevronDown className="h-4 w-4" />}
+                    {/* 下段：純白高視認の得点 - 失点 表示 */}
+                    <div className="px-2.5 sm:px-3 py-1.5 bg-card flex items-center justify-center gap-1.5">
+                      <div className="text-center min-w-[28px]">
+                        <p
+                          className={cn(
+                            "text-[8.5px] font-black leading-none mb-0.5 whitespace-nowrap",
+                            isWin
+                              ? "text-blue-600 dark:text-sky-400"
+                              : "text-slate-600 dark:text-slate-300"
+                          )}
+                        >
+                          {mySideSublabel}
+                        </p>
+                        <span
+                          className={cn(
+                            "font-mono text-[22px] sm:text-2xl font-black tabular-nums leading-none tracking-tight block",
+                            isWin
+                              ? "text-blue-600 dark:text-sky-400"
+                              : "text-slate-950 dark:text-slate-50"
+                          )}
+                        >
+                          {match.myScore}
+                        </span>
+                      </div>
+
+                      <span className="text-xs font-black text-slate-400 leading-none pt-2.5 select-none">
+                        -
+                      </span>
+
+                      <div className="text-center min-w-[28px]">
+                        <p className="text-[8.5px] font-bold text-muted-foreground leading-none mb-0.5 whitespace-nowrap">
+                          相手
+                        </p>
+                        <span
+                          className={cn(
+                            "font-mono text-[22px] sm:text-2xl font-black tabular-nums leading-none tracking-tight block",
+                            isLoss
+                              ? "text-rose-600 dark:text-rose-400"
+                              : isWin
+                              ? "text-slate-600 dark:text-slate-300"
+                              : "text-slate-950 dark:text-slate-50"
+                          )}
+                        >
+                          {match.opponentScore}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                <div className="text-muted-foreground">
+                  {isExpanded ? <ChevronUp className="h-4 w-4 text-primary" /> : <ChevronDown className="h-4 w-4" />}
+                </div>
               </div>
             </div>
-          </div>
 
           {/* 🌟 2.5 折りたたみ時のワンタップ・クイックアクション（展開後フッターとデザイン・文言を完全統一） */}
           {!isExpanded && (

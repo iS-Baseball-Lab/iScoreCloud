@@ -1380,6 +1380,7 @@ export function installLiffFastFetchCache(): void {
           } else if (rawUrl.includes("/api/liff/gallery/")) {
             invalidateLiffApiCache("/api/liff/gallery");
             invalidateLiffApiCache("/api/liff/hub");
+            invalidateLiffApiCache("/api/liff/matches");
           } else if (
             !rawUrl.includes("/api/liff/carpool-convoy") &&
             !rawUrl.includes("/api/liff/baseball-board") &&

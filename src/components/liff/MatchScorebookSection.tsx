@@ -391,7 +391,11 @@ export function MatchScorebookSection({
   }
 
   return (
-    <section className="space-y-2" aria-label="デジタルスコアブック">
+    <section
+      id="section-scorebook"
+      className="space-y-2 scroll-mt-16"
+      aria-label="デジタルスコアブック"
+    >
       {isRulesGuideOpen && (
         <OfficialBaseballRulesGuideModal
           isOpen={isRulesGuideOpen}

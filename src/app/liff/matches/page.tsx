@@ -843,31 +843,37 @@ function MatchesContent() {
   const loadedDetailMatchIdRef = useRef<string | null>(
     initialDetailCache?.match && matchId ? matchId : null
   );
-  const scrolledVideoMatchIdRef = useRef<string | null>(null);
+  const scrolledSectionKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!matchId || focusSection !== "video") {
-      scrolledVideoMatchIdRef.current = null;
+    if (
+      !matchId ||
+      (focusSection !== "video" && focusSection !== "scorebook")
+    ) {
+      scrolledSectionKeyRef.current = null;
       return;
     }
+    const targetKey = `${matchId}:${focusSection}`;
     if (
       isDetailLoading ||
       !match ||
       match.id !== matchId ||
-      !match.youtubeUrl ||
-      scrolledVideoMatchIdRef.current === matchId
+      (focusSection === "video" && !match.youtubeUrl) ||
+      scrolledSectionKeyRef.current === targetKey
     ) {
       return;
     }
+    const targetDomId =
+      focusSection === "video" ? "section-video" : "section-scorebook";
     const frameId = window.requestAnimationFrame(() => {
-      const videoEl = document.getElementById("section-video");
-      if (videoEl) {
-        scrolledVideoMatchIdRef.current = matchId;
-        videoEl.scrollIntoView({ behavior: "smooth", block: "start" });
+      const targetEl = document.getElementById(targetDomId);
+      if (targetEl) {
+        scrolledSectionKeyRef.current = targetKey;
+        targetEl.scrollIntoView({ behavior: "smooth", block: "start" });
       }
     });
     return () => window.cancelAnimationFrame(frameId);
-  }, [matchId, focusSection, isDetailLoading, match]);
+  }, [matchId, focusSection, isDetailLoading, match, isStatsLoading]);
 
   // 1. 試合詳細 ＆ 出場メンバー・成績データのロード (matchId がある場合)
   useEffect(() => {

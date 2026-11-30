@@ -303,6 +303,9 @@ export interface DemoMatchCardItem {
   opponentInningScores?: number[];
   hasLineup?: boolean;
   hasScorebook?: boolean;
+  hasPhotos?: boolean;
+  photoCount?: number;
+  galleryAlbumId?: string | null;
   matchDayOps?: MatchDayOps | null;
   scheduleSync?: LiffMatchScheduleSyncInfo | null;
 }
@@ -549,6 +552,9 @@ export const DEMO_MATCH_CARDS: DemoMatchCardItem[] = [
     opponentInningScores: [],
     hasLineup: false,
     hasScorebook: false,
+    hasPhotos: false,
+    photoCount: 0,
+    galleryAlbumId: null,
     matchDayOps: DEMO_MATCH_MAP["demo-match-3"]?.matchDayOps ?? null,
     scheduleSync: DEMO_SCHEDULED_MATCH_CARPOOL_SYNC,
   },
@@ -570,6 +576,9 @@ export const DEMO_MATCH_CARDS: DemoMatchCardItem[] = [
     opponentInningScores: [0, 1, 0, 0, 2, 1, 0],
     hasLineup: true,
     hasScorebook: true,
+    hasPhotos: true,
+    photoCount: 6,
+    galleryAlbumId: "demo-album-match-1",
     matchDayOps: DEMO_MATCH_MAP["demo-match-1"]?.matchDayOps ?? null,
   },
   {
@@ -590,6 +599,9 @@ export const DEMO_MATCH_CARDS: DemoMatchCardItem[] = [
     opponentInningScores: [1, 0, 2, 0, 1, 1, 0],
     hasLineup: true,
     hasScorebook: true,
+    hasPhotos: false,
+    photoCount: 0,
+    galleryAlbumId: null,
     matchDayOps: DEMO_MATCH_MAP["demo-match-2"]?.matchDayOps ?? null,
   },
 ];

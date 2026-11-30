@@ -665,6 +665,8 @@ function LiffGalleryContent() {
         });
 
         invalidateLiffApiCache("/api/liff/gallery");
+      invalidateLiffApiCache("/api/liff/hub");
+      invalidateLiffApiCache("/api/liff/matches");
 
         if (abortCtrl.signal.aborted) {
           toast.info("アップロードを中断しました");
@@ -679,6 +681,8 @@ function LiffGalleryContent() {
         }
       } else {
         invalidateLiffApiCache("/api/liff/gallery");
+      invalidateLiffApiCache("/api/liff/hub");
+      invalidateLiffApiCache("/api/liff/matches");
         toast.success("アルバムを作成しました");
       }
 
@@ -894,6 +898,8 @@ function LiffGalleryContent() {
           throw new Error(json.error || "削除に失敗しました");
         }
         invalidateLiffApiCache("/api/liff/gallery");
+      invalidateLiffApiCache("/api/liff/hub");
+      invalidateLiffApiCache("/api/liff/matches");
         toast.success(`${json.deletedCount || idsToDelete.length}枚の写真を削除しました`);
         setConfirmDialog(null);
         setSelectedPhotoIds(new Set());
@@ -943,6 +949,8 @@ function LiffGalleryContent() {
         throw new Error(json.error || "削除に失敗しました");
       }
       invalidateLiffApiCache("/api/liff/gallery");
+      invalidateLiffApiCache("/api/liff/hub");
+      invalidateLiffApiCache("/api/liff/matches");
       toast.success(
         `元画質データを削除し、${formatFileBytes(
           json.freedBytes || 0
@@ -1010,6 +1018,8 @@ function LiffGalleryContent() {
         throw new Error(json.error || "更新に失敗しました");
       }
       invalidateLiffApiCache("/api/liff/gallery");
+      invalidateLiffApiCache("/api/liff/hub");
+      invalidateLiffApiCache("/api/liff/matches");
       toast.success("アルバム情報を更新しました");
       setIsEditAlbumModalOpen(false);
       await Promise.all([
@@ -1058,6 +1068,8 @@ function LiffGalleryContent() {
         throw new Error(json.error || "削除に失敗しました");
       }
       invalidateLiffApiCache("/api/liff/gallery");
+      invalidateLiffApiCache("/api/liff/hub");
+      invalidateLiffApiCache("/api/liff/matches");
       toast.success("アルバムを削除しました");
       setConfirmDialog(null);
       setIsEditAlbumModalOpen(false);

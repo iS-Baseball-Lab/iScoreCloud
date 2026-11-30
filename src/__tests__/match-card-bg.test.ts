@@ -7,6 +7,7 @@ import {
   SCHEDULED_MATCH_PHOTO_MELT_ASSET,
   pickDeterministicMatchBgIndex,
   resolveMatchCardPhotoMelt,
+  resolveMatchCardStatusModel,
 } from "@/lib/liff/match-card-bg";
 
 describe("MatchScoreCard photo-melt background resolver", () => {
@@ -72,3 +73,92 @@ describe("MatchScoreCard photo-melt background resolver", () => {
     }
   });
 });
+
+describe("MatchScoreCard 3-lamp status & WIN/LOSE/DRAW score plate resolver", () => {
+  const fixedNowMs = new Date("2026-11-30T03:00:00.000Z").getTime();
+
+  it("lights up all 3 lamps (scorebook, photo, video) and resolves WIN when myScore > opponentScore", () => {
+    const status = resolveMatchCardStatusModel(
+      {
+        id: "m-win",
+        date: "2026/11/08 09:00",
+        status: "finished",
+        myScore: 7,
+        opponentScore: 4,
+        matchType: "official",
+        tournamentName: "秋季大会 準決勝",
+        battingOrder: "first",
+        hasScorebook: true,
+        hasPhotos: true,
+        photoCount: 12,
+        galleryAlbumId: "album-123",
+        youtubeUrl: "https://www.youtube.com/watch?v=qkRUcYHJ1JI",
+      },
+      "OP戦",
+      fixedNowMs
+    );
+
+    expect(status.hasScorebook).toBe(true);
+    expect(status.hasPhotos).toBe(true);
+    expect(status.hasVideo).toBe(true);
+    expect(status.photoGalleryHref).toBe("/liff/gallery?albumId=album-123");
+    expect(status.resultKind).toBe("win");
+    expect(status.resultCapLabel).toBe("WIN");
+    expect(status.mySideSublabel).toBe("自・先");
+    expect(status.headerTournamentLabel).toBe("秋季大会 準決勝");
+  });
+
+  it("keeps unlit lamps off and resolves LOSE / DRAW accurately regardless of batting order", () => {
+    const loseStatus = resolveMatchCardStatusModel(
+      {
+        id: "m-lose",
+        date: "2026/11/08 08:30",
+        status: "finished",
+        myScore: 0,
+        opponentScore: 17,
+        matchType: "practice",
+        tournamentName: "OP戦",
+        battingOrder: "second",
+        hasScorebook: true,
+        hasPhotos: false,
+        photoCount: 0,
+        youtubeUrl: null,
+      },
+      "OP戦",
+      fixedNowMs
+    );
+
+    expect(loseStatus.hasScorebook).toBe(true);
+    expect(loseStatus.hasPhotos).toBe(false);
+    expect(loseStatus.hasVideo).toBe(false);
+    expect(loseStatus.resultKind).toBe("lose");
+    expect(loseStatus.resultCapLabel).toBe("LOSE");
+    expect(loseStatus.mySideSublabel).toBe("自・後");
+    expect(loseStatus.headerTournamentLabel).toBeNull();
+
+    const drawStatus = resolveMatchCardStatusModel(
+      {
+        id: "m-draw",
+        date: "2026/10/25 13:00",
+        status: "finished",
+        myScore: 12,
+        opponentScore: 12,
+        matchType: "practice",
+        battingOrder: "second",
+        hasScorebook: false,
+        photoCount: 4,
+        youtubeUrl: "https://youtu.be/L25-Iw6kJ7w",
+      },
+      "OP戦",
+      fixedNowMs
+    );
+
+    expect(drawStatus.hasScorebook).toBe(false);
+    expect(drawStatus.hasPhotos).toBe(true);
+    expect(drawStatus.hasVideo).toBe(true);
+    expect(drawStatus.photoGalleryHref).toBe("/liff/gallery?matchId=m-draw");
+    expect(drawStatus.resultKind).toBe("draw");
+    expect(drawStatus.resultCapLabel).toBe("DRAW");
+  });
+});
+

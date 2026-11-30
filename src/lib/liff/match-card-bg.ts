@@ -1,4 +1,7 @@
 // filepath: src/lib/liff/match-card-bg.ts
+import { parseSafeMatchDate } from "@/lib/liff/demo-lineup";
+import { isGenericMatchTournamentName } from "@/lib/liff/scorebook-symbol-rules";
+import { extractYouTubeVideoId } from "@/lib/youtube";
 
 export interface MatchCardPhotoMeltAsset {
   src: string;
@@ -93,3 +96,144 @@ export function resolveMatchCardPhotoMelt({
   );
   return MATCH_RESULT_PHOTO_MELT_POOL[idx] ?? MATCH_RESULT_PHOTO_MELT_POOL[0];
 }
+
+export type MatchCardResultKind =
+  | "win"
+  | "lose"
+  | "draw"
+  | "live"
+  | "rainout"
+  | "future"
+  | "scheduled";
+
+export interface MatchCardStatusInput {
+  id: string;
+  date: string;
+  status: string;
+  myScore: number;
+  opponentScore: number;
+  matchType?: string;
+  tournamentName?: string | null;
+  battingOrder?: "first" | "second";
+  youtubeUrl?: string | null;
+  hasScorebook?: boolean;
+  hasPhotos?: boolean;
+  photoCount?: number;
+  galleryAlbumId?: string | null;
+}
+
+export interface MatchCardStatusModel {
+  hasScorebook: boolean;
+  hasPhotos: boolean;
+  hasVideo: boolean;
+  photoGalleryHref: string;
+  resultKind: MatchCardResultKind;
+  resultCapLabel: string;
+  mySideSublabel: string;
+  headerTournamentLabel: string | null;
+  isLive: boolean;
+  isRainout: boolean;
+  isFuture: boolean;
+  isScheduledMatch: boolean;
+  isWin: boolean;
+  isLoss: boolean;
+  isDraw: boolean;
+}
+
+/**
+ * 試合カード右上の3状態常時表示ランプ（スコア取込・写真・動画）および
+ * 勝敗ステータス帯付き点数プレートの表示モデルを純粋解決するヘルパー
+ */
+export function resolveMatchCardStatusModel(
+  match: MatchCardStatusInput,
+  practiceMatchLabel: string,
+  nowMs: number = Date.now()
+): MatchCardStatusModel {
+  const hasScorebook = Boolean(match.hasScorebook);
+  const hasPhotos = Boolean(
+    match.hasPhotos || (typeof match.photoCount === "number" && match.photoCount > 0)
+  );
+  const hasVideo = Boolean(extractYouTubeVideoId(match.youtubeUrl));
+  const photoGalleryHref = match.galleryAlbumId
+    ? `/liff/gallery?albumId=${encodeURIComponent(match.galleryAlbumId)}`
+    : `/liff/gallery?matchId=${encodeURIComponent(match.id)}`;
+
+  const parsedMatchDate = parseSafeMatchDate(match.date);
+  const isFuture = Boolean(
+    parsedMatchDate &&
+      parsedMatchDate.getTime() > nowMs &&
+      match.status !== "finished" &&
+      match.status !== "live"
+  );
+  const isLive = match.status === "live";
+  const isRainout = match.status === "rainout";
+  const isScheduledMatch =
+    !isLive &&
+    match.status !== "finished" &&
+    !isRainout &&
+    (match.status === "scheduled" || isFuture);
+  const isWin = match.status === "finished" && match.myScore > match.opponentScore;
+  const isLoss = match.status === "finished" && match.myScore < match.opponentScore;
+  const isDraw = match.status === "finished" && match.myScore === match.opponentScore;
+
+  const resultKind: MatchCardResultKind = isRainout
+    ? "rainout"
+    : isLive
+    ? "live"
+    : isWin
+    ? "win"
+    : isLoss
+    ? "lose"
+    : isDraw
+    ? "draw"
+    : isFuture
+    ? "future"
+    : "scheduled";
+
+  const resultCapLabel =
+    resultKind === "win"
+      ? "WIN"
+      : resultKind === "lose"
+      ? "LOSE"
+      : resultKind === "draw"
+      ? "DRAW"
+      : resultKind === "live"
+      ? "LIVE"
+      : resultKind === "rainout"
+      ? "雨天中止"
+      : "試合予定";
+
+  const mySideSublabel =
+    match.battingOrder === "second"
+      ? "自・後"
+      : match.battingOrder === "first"
+      ? "自・先"
+      : "自チーム";
+
+  const headerTournamentLabel =
+    match.tournamentName &&
+    !isGenericMatchTournamentName(match.tournamentName, practiceMatchLabel)
+      ? match.tournamentName
+      : match.matchType === "official"
+      ? "大会名未登録"
+      : null;
+
+  return {
+    hasScorebook,
+    hasPhotos,
+    hasVideo,
+    photoGalleryHref,
+    resultKind,
+    resultCapLabel,
+    mySideSublabel,
+    headerTournamentLabel,
+    isLive,
+    isRainout,
+    isFuture,
+    isScheduledMatch,
+    isWin,
+    isLoss,
+    isDraw,
+  };
+}
+

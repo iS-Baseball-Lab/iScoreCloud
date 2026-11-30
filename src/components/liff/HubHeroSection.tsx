@@ -960,9 +960,14 @@ export function HubHeroSection({
     tournamentName: "川崎市秋季大会 1回戦",
     opponent: "横浜ベイブルース",
     venueName: "市民第2球場",
+    battingOrder: "first" as const,
     myScore: 7,
     opponentScore: 4,
     status: "finished",
+    hasScorebook: true,
+    hasPhotos: true,
+    photoCount: 6,
+    galleryAlbumId: "demo-album-match-1",
     youtubeUrl: "https://www.youtube.com/watch?v=qkRUcYHJ1JI", // 2023 WBC 決勝 日本代表 優勝ハイライト (MLB公式)
   } : null);
 

@@ -948,6 +948,9 @@ const DEMO_MATCHES = [
     opponentInningScores: [0, 1, 0, 0, 2, 1, 0],
     hasLineup: true,
     hasScorebook: true,
+    hasPhotos: true,
+    photoCount: 6,
+    galleryAlbumId: "demo-album-match-1",
     matchDayOps: {
       staffRoles: [
         { roleKey: "umpire", roleLabel: "審判", assignees: ["小西 父", "中島 父"], note: "球審・塁審（当日割振）" },
@@ -976,6 +979,9 @@ const DEMO_MATCHES = [
     opponentInningScores: [1, 0, 2, 0, 1, 1, 0],
     hasLineup: true,
     hasScorebook: true,
+    hasPhotos: false,
+    photoCount: 0,
+    galleryAlbumId: null,
     matchDayOps: null,
   },
   {
@@ -997,6 +1003,9 @@ const DEMO_MATCHES = [
     opponentInningScores: [],
     hasLineup: false,
     hasScorebook: false,
+    hasPhotos: false,
+    photoCount: 0,
+    galleryAlbumId: null,
     matchDayOps: {
       gatherTime: "07:45 集合 / 08:00 出発",
       gatherPlace: "桜本小学校 正門前（乗り合い出発）",
@@ -1016,6 +1025,127 @@ const DEMO_MATCHES = [
     scheduleSync: DEMO_SCHEDULED_MATCH_CARPOOL_SYNC,
   },
 ];
+
+interface MatchCardMediaSummary {
+  scorebookIds: Set<string>;
+  photoByMatchId: Map<string, { photoCount: number; galleryAlbumId: string | null }>;
+}
+
+/**
+ * 試合カード右上の3状態ランプ（スコア取込・写真・動画）のうち、
+ * スコアブック取込状況（at_bats または非空スナップショット）と写真アルバム登録状況を
+ * D1 バインド上限（<= 80）を守りつつ一括高速収集するヘルパー
+ */
+async function collectMatchCardMediaFlags(
+  db: ReturnType<typeof drizzle>,
+  teamId: string,
+  matchIds: string[]
+): Promise<MatchCardMediaSummary> {
+  const scorebookIds = new Set<string>();
+  const photoByMatchId = new Map<
+    string,
+    { photoCount: number; galleryAlbumId: string | null; bestAlbumPhotoCount: number }
+  >();
+
+  if (matchIds.length === 0) {
+    return { scorebookIds, photoByMatchId: new Map() };
+  }
+
+  const chunks: string[][] = [];
+  for (let i = 0; i < matchIds.length; i += 80) {
+    chunks.push(matchIds.slice(i, i + 80));
+  }
+
+  const [abChunkResults, snapChunkResults, albumChunkResults] = await Promise.all([
+    Promise.all(
+      chunks.map((chunk) =>
+        db
+          .selectDistinct({ matchId: atBats.matchId })
+          .from(atBats)
+          .where(inArray(atBats.matchId, chunk))
+          .all()
+      )
+    ),
+    Promise.all(
+      chunks.map((chunk) =>
+        db
+          .select({ matchId: matchScorebookSnapshots.matchId })
+          .from(matchScorebookSnapshots)
+          .where(
+            and(
+              inArray(matchScorebookSnapshots.matchId, chunk),
+              sql`(length(coalesce(${matchScorebookSnapshots.topAtBatsJson}, '')) > 2 OR length(coalesce(${matchScorebookSnapshots.bottomAtBatsJson}, '')) > 2)`
+            )
+          )
+          .all()
+          .catch(() => [])
+      )
+    ),
+    Promise.all(
+      chunks.map((chunk) =>
+        db
+          .select({
+            id: galleryAlbums.id,
+            matchId: galleryAlbums.matchId,
+            photoCount: galleryAlbums.photoCount,
+          })
+          .from(galleryAlbums)
+          .where(
+            and(
+              eq(galleryAlbums.teamId, teamId),
+              inArray(galleryAlbums.matchId, chunk)
+            )
+          )
+          .all()
+          .catch(() => [])
+      )
+    ),
+  ]);
+
+  for (const rows of abChunkResults) {
+    for (const ab of rows) {
+      if (ab.matchId) scorebookIds.add(ab.matchId);
+    }
+  }
+  for (const rows of snapChunkResults) {
+    for (const snap of rows) {
+      if (snap.matchId) scorebookIds.add(snap.matchId);
+    }
+  }
+  for (const rows of albumChunkResults) {
+    for (const al of rows) {
+      if (!al.matchId) continue;
+      const count = Math.max(0, Number(al.photoCount) || 0);
+      const prev = photoByMatchId.get(al.matchId);
+      if (!prev) {
+        photoByMatchId.set(al.matchId, {
+          photoCount: count,
+          galleryAlbumId: al.id,
+          bestAlbumPhotoCount: count,
+        });
+      } else {
+        prev.photoCount += count;
+        if (count > prev.bestAlbumPhotoCount || !prev.galleryAlbumId) {
+          prev.galleryAlbumId = al.id;
+          prev.bestAlbumPhotoCount = count;
+        }
+      }
+    }
+  }
+
+  const normalizedPhotoMap = new Map<
+    string,
+    { photoCount: number; galleryAlbumId: string | null }
+  >();
+  for (const [mId, info] of photoByMatchId.entries()) {
+    normalizedPhotoMap.set(mId, {
+      photoCount: info.photoCount,
+      galleryAlbumId: info.galleryAlbumId,
+    });
+  }
+
+  return { scorebookIds, photoByMatchId: normalizedPhotoMap };
+}
 
 /**
  * LIFF設定情報（LIFF ID）の取得
@@ -1852,8 +1982,8 @@ app.get("/hub", async (c) => {
 
     const hubMatchIds = matchesList.map((m) => m.id);
 
-    // ⚡ 全イベント出欠一括取得・at_bats 存在確認・予定試合の配車連携・休部/故障期間マップを完全並列取得
-    const [hubAttChunkResults, abRows, hubScheduleSyncMap, hubConditionPeriodsMap] = await Promise.all([
+    // ⚡ 全イベント出欠一括取得・試合メディア状態（スコア/写真）・予定試合の配車連携・休部/故障期間マップを完全並列取得
+    const [hubAttChunkResults, hubMediaFlags, hubScheduleSyncMap, hubConditionPeriodsMap] = await Promise.all([
       Promise.all(
         hubAttChunks.map((chunk) =>
           db
@@ -1869,13 +1999,7 @@ app.get("/hub", async (c) => {
             .all()
         )
       ),
-      hubMatchIds.length > 0
-        ? db
-            .selectDistinct({ matchId: atBats.matchId })
-            .from(atBats)
-            .where(inArray(atBats.matchId, hubMatchIds))
-            .all()
-        : Promise.resolve([]),
+      collectMatchCardMediaFlags(db, teamId, hubMatchIds),
       buildScheduledMatchCarpoolSyncMap(db, teamId, matchesList, allEventsList),
       loadTeamPlayerConditionPeriodsMap(c.env.DB, teamId),
     ]);
@@ -1932,11 +2056,6 @@ app.get("/hub", async (c) => {
           userAttendances[a.eventId] = a.status;
         }
       }
-    }
-
-    const hubScorebookIds = new Set<string>();
-    for (const ab of abRows) {
-      if (ab.matchId) hubScorebookIds.add(ab.matchId);
     }
 
     const venueMap = new Map<string, string>();
@@ -2065,10 +2184,15 @@ app.get("/hub", async (c) => {
         hasLineup = Array.isArray(parsed) && parsed.some((item: { playerId?: string }) => Boolean(item?.playerId));
       } catch {}
       const { myLineup: _omittedLineup, matchDayOps: rawMatchDayOps, ...rest } = m;
+      const photoMeta = hubMediaFlags.photoByMatchId.get(m.id);
+      const photoCount = photoMeta?.photoCount || 0;
       return {
         ...rest,
         hasLineup,
-        hasScorebook: hubScorebookIds.has(m.id),
+        hasScorebook: hubMediaFlags.scorebookIds.has(m.id),
+        hasPhotos: photoCount > 0,
+        photoCount,
+        galleryAlbumId: photoMeta?.galleryAlbumId || null,
         tournamentName: m.tournamentName || (m.tournamentId && !m.tournamentId.includes("-") ? m.tournamentId : null),
         myInningScores: typeof m.myInningScores === "string" ? JSON.parse(m.myInningScores || "[]") : (m.myInningScores || []),
         opponentInningScores: typeof m.opponentInningScores === "string" ? JSON.parse(m.opponentInningScores || "[]") : (m.opponentInningScores || []),
@@ -2342,29 +2466,11 @@ app.get("/matches", async (c) => {
       .orderBy(desc(sql`replace(${matches.date}, '/', '-')`), desc(matches.createdAt))
       .all();
 
-    const listScorebookIds = new Set<string>();
     const listMatchIds = rawMatches.map((m) => m.id);
-    const chunks: string[][] = [];
-    for (let i = 0; i < listMatchIds.length; i += 80) {
-      chunks.push(listMatchIds.slice(i, i + 80));
-    }
-    const [chunkResults, listScheduleSyncMap] = await Promise.all([
-      Promise.all(
-        chunks.map((chunk) =>
-          db
-            .selectDistinct({ matchId: atBats.matchId })
-            .from(atBats)
-            .where(inArray(atBats.matchId, chunk))
-            .all()
-        )
-      ),
+    const [listMediaFlags, listScheduleSyncMap] = await Promise.all([
+      collectMatchCardMediaFlags(db, teamId, listMatchIds),
       buildScheduledMatchCarpoolSyncMap(db, teamId, rawMatches),
     ]);
-    for (const abRows of chunkResults) {
-      for (const ab of abRows) {
-        if (ab.matchId) listScorebookIds.add(ab.matchId);
-      }
-    }
 
     const formattedMatches = rawMatches.map((m) => {
       let myInnings: number[] = [];
@@ -2393,11 +2499,16 @@ app.get("/matches", async (c) => {
       } catch {}
 
       const { myLineup: _omittedLineup, matchDayOps: rawMatchDayOps, ...rest } = m;
+      const photoMeta = listMediaFlags.photoByMatchId.get(m.id);
+      const photoCount = photoMeta?.photoCount || 0;
 
       return {
         ...rest,
         hasLineup,
-        hasScorebook: listScorebookIds.has(m.id),
+        hasScorebook: listMediaFlags.scorebookIds.has(m.id),
+        hasPhotos: photoCount > 0,
+        photoCount,
+        galleryAlbumId: photoMeta?.galleryAlbumId || null,
         tournamentName: m.tournamentName || (m.tournamentId && !m.tournamentId.includes("-") ? m.tournamentId : null),
         myInningScores: myInnings,
         opponentInningScores: opponentInnings,
