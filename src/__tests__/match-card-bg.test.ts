@@ -159,6 +159,65 @@ describe("MatchScoreCard 3-lamp status & WIN/LOSE/DRAW score plate resolver", ()
     expect(drawStatus.photoGalleryHref).toBe("/liff/gallery?matchId=m-draw");
     expect(drawStatus.resultKind).toBe("draw");
     expect(drawStatus.resultCapLabel).toBe("DRAW");
+    expect(drawStatus.isFinished).toBe(true);
+    expect(drawStatus.showLineupAction).toBe(false);
+  });
+
+  it("hides lineup edit button on finished and rainout cards while keeping it for scheduled and live matches", () => {
+    const scheduled = resolveMatchCardStatusModel(
+      {
+        id: "m-sched",
+        date: "2026/12/06 09:00",
+        status: "scheduled",
+        myScore: 0,
+        opponentScore: 0,
+      },
+      "OP戦",
+      fixedNowMs
+    );
+    expect(scheduled.isFinished).toBe(false);
+    expect(scheduled.showLineupAction).toBe(true);
+
+    const live = resolveMatchCardStatusModel(
+      {
+        id: "m-live",
+        date: "2026/11/30 10:00",
+        status: "live",
+        myScore: 3,
+        opponentScore: 2,
+      },
+      "OP戦",
+      fixedNowMs
+    );
+    expect(live.isFinished).toBe(false);
+    expect(live.showLineupAction).toBe(true);
+
+    const finished = resolveMatchCardStatusModel(
+      {
+        id: "m-fin",
+        date: "2026/11/20 10:00",
+        status: "finished",
+        myScore: 5,
+        opponentScore: 3,
+      },
+      "OP戦",
+      fixedNowMs
+    );
+    expect(finished.isFinished).toBe(true);
+    expect(finished.showLineupAction).toBe(false);
+
+    const rainout = resolveMatchCardStatusModel(
+      {
+        id: "m-rain",
+        date: "2026/11/21 10:00",
+        status: "rainout",
+        myScore: 0,
+        opponentScore: 0,
+      },
+      "OP戦",
+      fixedNowMs
+    );
+    expect(rainout.showLineupAction).toBe(false);
   });
 });
 

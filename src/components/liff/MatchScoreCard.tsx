@@ -337,6 +337,7 @@ export function MatchScoreCard({
     isRainout,
     isFuture,
     isScheduledMatch,
+    showLineupAction,
     isWin,
     isLoss,
   } = resolveMatchCardStatusModel(match, practiceMatchLabel);
@@ -763,7 +764,7 @@ export function MatchScoreCard({
                 {footerStatusLabel}
               </span>
               <div className="flex items-center justify-end gap-1.5 ml-auto">
-                {canEditMatch && !isRainout && (
+                {canEditMatch && showLineupAction && (
                   <Link
                     href={`/liff/matches/lineup?id=${match.id}`}
                     onPointerDown={() => router.prefetch("/liff/matches/lineup")}
@@ -1265,7 +1266,7 @@ export function MatchScoreCard({
                   )}
 
                   <div className="flex items-center justify-end gap-1.5 ml-auto">
-                    {canEditMatch && !isRainout && (
+                    {canEditMatch && showLineupAction && (
                       <Link
                         href={`/liff/matches/lineup?id=${match.id}`}
                         onPointerDown={() => router.prefetch("/liff/matches/lineup")}

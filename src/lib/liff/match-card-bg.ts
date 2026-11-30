@@ -132,9 +132,11 @@ export interface MatchCardStatusModel {
   mySideSublabel: string;
   headerTournamentLabel: string | null;
   isLive: boolean;
+  isFinished: boolean;
   isRainout: boolean;
   isFuture: boolean;
   isScheduledMatch: boolean;
+  showLineupAction: boolean;
   isWin: boolean;
   isLoss: boolean;
   isDraw: boolean;
@@ -159,22 +161,24 @@ export function resolveMatchCardStatusModel(
     : `/liff/gallery?matchId=${encodeURIComponent(match.id)}`;
 
   const parsedMatchDate = parseSafeMatchDate(match.date);
+  const isFinished = match.status === "finished";
   const isFuture = Boolean(
     parsedMatchDate &&
       parsedMatchDate.getTime() > nowMs &&
-      match.status !== "finished" &&
+      !isFinished &&
       match.status !== "live"
   );
   const isLive = match.status === "live";
   const isRainout = match.status === "rainout";
   const isScheduledMatch =
     !isLive &&
-    match.status !== "finished" &&
+    !isFinished &&
     !isRainout &&
     (match.status === "scheduled" || isFuture);
-  const isWin = match.status === "finished" && match.myScore > match.opponentScore;
-  const isLoss = match.status === "finished" && match.myScore < match.opponentScore;
-  const isDraw = match.status === "finished" && match.myScore === match.opponentScore;
+  const showLineupAction = !isRainout && !isFinished;
+  const isWin = isFinished && match.myScore > match.opponentScore;
+  const isLoss = isFinished && match.myScore < match.opponentScore;
+  const isDraw = isFinished && match.myScore === match.opponentScore;
 
   const resultKind: MatchCardResultKind = isRainout
     ? "rainout"
@@ -228,9 +232,11 @@ export function resolveMatchCardStatusModel(
     mySideSublabel,
     headerTournamentLabel,
     isLive,
+    isFinished,
     isRainout,
     isFuture,
     isScheduledMatch,
+    showLineupAction,
     isWin,
     isLoss,
     isDraw,
