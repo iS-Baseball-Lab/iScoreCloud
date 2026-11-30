@@ -2,9 +2,10 @@
 
 ## 画像アセット
 
-- ファイル：`docs/assets/line-richmenu-compact-light.png`
+- ファイル：`docs/assets/line-richmenu-compact-stadium.jpg`
+- デザイン：A-3 上帯ダークキャップ × ナイタースタジアム斜めスラッシュ版
 - 規格：テンプレート **「小（コンパクト）」・1メニュー（全面1ボタン）**
-- 解像度：`2500 × 843 px`（PNG / 約143KB・1MB上限対応）
+- 解像度：`2500 × 843 px`（JPEG / 約234KB・1MB上限対応）
 
 ## LINE Official Account Manager での設定手順
 
@@ -16,7 +17,7 @@
    - メニューのデフォルト表示：**「表示する」**
 3. **コンテンツ設定**
    - テンプレートを選択：**サイズ「小」** → **1枠（分割なし）**
-   - 背景画像をアップロード：`line-richmenu-compact-light.png`
+   - 背景画像をアップロード：`line-richmenu-compact-stadium.jpg`
    - アクション（A）：
      - タイプ：**リンク**
      - URL：`https://liff.line.me/{LIFF_ID}`（※ `https://iscorecloud.com/liff` ではなく LIFF URL を指定）
