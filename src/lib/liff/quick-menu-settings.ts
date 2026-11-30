@@ -215,7 +215,7 @@ export interface QuickMenuConfig {
 
 export const QUICK_MENU_CATEGORIES: readonly QuickMenuCategoryDef[] = [
   { id: "schedule_match", label: "予定・試合" },
-  { id: "player_docs", label: "選手・資料" },
+  { id: "player_docs", label: "チーム・資料" },
   { id: "settings_admin", label: "設定・管理" },
 ];
 
@@ -360,7 +360,7 @@ export const QUICK_MENU_CATALOG: readonly QuickMenuItemDef[] = [
     icon: Gamepad2,
   },
 
-  // 📖 選手・資料（チーム・選手 ➔ 写真・応援 ➔ ルール・資料）
+  // 📖 チーム・資料（チーム・選手 ➔ ルール・資料）
   {
     id: "team_info",
     label: "チーム情報",

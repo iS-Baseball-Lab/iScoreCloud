@@ -67,7 +67,6 @@ type MenuSubGroup =
   | "schedule_access"
   | "match_record"
   | "team_player"
-  | "photo_cheer"
   | "docs_rules"
   | "settings_personal"
   | "settings_operation"
@@ -88,7 +87,7 @@ interface MenuItem {
 
 const MENU_TABS = [
   { id: "schedule_match" as const, label: "予定・試合", icon: Calendar },
-  { id: "player_docs" as const, label: "選手・資料", icon: IdCard },
+  { id: "player_docs" as const, label: "チーム・資料", icon: IdCard },
   { id: "settings_admin" as const, label: "設定・管理", icon: Settings },
 ];
 
@@ -109,7 +108,6 @@ const CATEGORY_SECTIONS: Record<
   ],
   player_docs: [
     { key: "team_player", label: "チーム・選手", icon: IdCard, iconTextClass: "text-primary" },
-    { key: "photo_cheer", label: "写真・応援", icon: Camera, iconTextClass: "text-primary" },
     { key: "docs_rules", label: "ルール・資料", icon: BookOpen, iconTextClass: "text-amber-600 dark:text-amber-400" },
   ],
   settings_admin: [
@@ -244,7 +242,7 @@ const MENU_ITEMS: MenuItem[] = [
     subGroup: "match_record",
   },
 
-  // 📖 タブ2: 選手・資料（① チーム・選手）
+  // 📖 タブ2: チーム・資料（① チーム・選手）
   {
     title: "チーム情報",
     subtitle: "クラブ概要・指導体制・拠点・戦績",
@@ -285,8 +283,6 @@ const MENU_ITEMS: MenuItem[] = [
     category: "player_docs" as const,
     subGroup: "team_player",
   },
-
-  // 📖 タブ2: 選手・資料（② 写真・応援）
   {
     title: "写真アルバム",
     subtitle: "試合写真の共有・一括保存",
@@ -295,7 +291,7 @@ const MENU_ITEMS: MenuItem[] = [
     colorClass: "bg-primary/12 text-primary",
     hoverBorderClass: "hover:border-primary/40",
     category: "player_docs" as const,
-    subGroup: "photo_cheer",
+    subGroup: "team_player",
   },
   {
     title: "応援歌・コール",
@@ -305,10 +301,10 @@ const MENU_ITEMS: MenuItem[] = [
     colorClass: "bg-primary/12 text-primary",
     hoverBorderClass: "hover:border-primary/40",
     category: "player_docs" as const,
-    subGroup: "photo_cheer",
+    subGroup: "team_player",
   },
 
-  // 📖 タブ2: 選手・資料（③ ルール・資料）
+  // 📖 タブ2: チーム・資料（② ルール・資料）
   {
     title: "お知らせ・回覧板",
     subtitle: "重要連絡・添付資料・既読スタンプ",
