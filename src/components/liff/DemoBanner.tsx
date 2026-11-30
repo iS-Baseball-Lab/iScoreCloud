@@ -135,12 +135,18 @@ export function DemoBanner({
             </span>
           </div>
           <p className="text-[11px] font-bold text-muted-foreground leading-snug">
-            現在はサンプルデータを表示しています。招待コードで既存チームに参加するか、代表・監督の方は新しくチームを作成してすぐに利用開始できます。
+            {onOpenCreateClubModal
+              ? "現在はサンプルデータを表示しています。招待コードで既存チームに参加するか、新しくチームを作成できます。"
+              : "現在はサンプルデータを表示しています。監督・管理者から共有された招待コードで所属チームに参加できます（新規チーム利用は現在招待制・限定運用中です）。"}
           </p>
         </div>
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+      <div
+        className={`grid grid-cols-1 ${
+          onOpenCreateClubModal ? "sm:grid-cols-2" : ""
+        } gap-2`}
+      >
         <button
           type="button"
           onClick={onOpenJoinModal}

@@ -286,7 +286,7 @@ export function CreateOrEditRelatedTeamModal({
     }
     if (isDemoMode || teamId === "demo-team") {
       setAiError(
-        "デモモードではAI自動検索を実行できません。チームを作成・参加してご利用ください"
+        "デモモードではAI自動検索を実行できません。所属チームに参加してご利用ください"
       );
       return;
     }
@@ -1228,7 +1228,7 @@ export function BulkAiDiscoverModal({
     }
     if (isDemoMode || teamId === "demo-team") {
       setErrorMsg(
-        "デモモードではAI一括収集を実行できません。チームを作成・参加してからご利用ください"
+        "デモモードではAI一括収集を実行できません。所属チームに参加してからご利用ください"
       );
       return;
     }
@@ -2371,7 +2371,7 @@ export function GroupAiEnrichModal({
     }
     if (isDemoMode || teamId === "demo-team") {
       setErrorMsg(
-        "デモモードではAI一括補完を実行できません。チームを作成・参加してご利用ください"
+        "デモモードではAI一括補完を実行できません。所属チームに参加してご利用ください"
       );
       return;
     }

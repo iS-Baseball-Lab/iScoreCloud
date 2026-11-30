@@ -1285,6 +1285,16 @@ liffAdminMgmtRouter.post("/create-club", async (c) => {
       401
     );
   }
+  if (!access.isSystemAdmin) {
+    return c.json(
+      {
+        success: false,
+        error:
+          "現在、新規チームの作成は招待制（システム管理者限定）となっています。所属チームへの参加は招待コードをご利用ください。",
+      },
+      403
+    );
+  }
   const rawUserId = access.primaryUserId;
   const rawUserName =
     (body.userName || "").trim() ||

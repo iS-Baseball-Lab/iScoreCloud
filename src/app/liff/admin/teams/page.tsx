@@ -78,6 +78,7 @@ export default function LiffAdminTeamsPage() {
     profile,
     isDemo,
     isLoggedIn,
+    isSystemAdmin,
     login,
     selectTeam,
     refreshTeams,
@@ -880,30 +881,32 @@ export default function LiffAdminTeamsPage() {
         </div>
       </section>
 
-      {/* ==================== 3. 新しい別クラブ（別団体）の立ち上げ ==================== */}
-      <section className="rounded-2xl border border-border bg-card shadow-xs overflow-hidden">
-        <div className="px-4 py-2.5 bg-[#0f172a] text-slate-50 border-b-[3px] border-amber-500 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Sparkles className="w-4 h-4 text-amber-400 shrink-0" />
-            <h2 className="text-sm font-black text-white">
-              3. 新しいクラブ（別団体）の立ち上げ
-            </h2>
+      {/* ==================== 3. 新しい別クラブ（別団体）の立ち上げ（システム管理者限定） ==================== */}
+      {isSystemAdmin && (
+        <section className="rounded-2xl border border-border bg-card shadow-xs overflow-hidden">
+          <div className="px-4 py-2.5 bg-[#0f172a] text-slate-50 border-b-[3px] border-amber-500 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-amber-400 shrink-0" />
+              <h2 className="text-sm font-black text-white">
+                3. 新しいクラブ（別団体）の立ち上げ
+              </h2>
+            </div>
           </div>
-        </div>
-        <div className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <p className="text-xs font-bold text-muted-foreground leading-relaxed">
-            体験デモからの本番チーム作成や、兼任している別の野球チーム（中学部・選抜チーム等）を新しくゼロから立ち上げる場合はこちらから作成できます。
-          </p>
-          <button
-            type="button"
-            onClick={() => setIsCreateClubOpen(true)}
-            className="h-10 px-4 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-black flex items-center justify-center gap-1.5 shrink-0 cursor-pointer transition-colors"
-          >
-            <Plus className="w-4 h-4" />
-            <span>新規クラブを立ち上げる</span>
-          </button>
-        </div>
-      </section>
+          <div className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <p className="text-xs font-bold text-muted-foreground leading-relaxed">
+              体験デモからの本番チーム作成や、兼任している別の野球チーム（中学部・選抜チーム等）を新しくゼロから立ち上げる場合はこちらから作成できます。
+            </p>
+            <button
+              type="button"
+              onClick={() => setIsCreateClubOpen(true)}
+              className="h-10 px-4 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-black flex items-center justify-center gap-1.5 shrink-0 cursor-pointer transition-colors"
+            >
+              <Plus className="w-4 h-4" />
+              <span>新規クラブを立ち上げる</span>
+            </button>
+          </div>
+        </section>
+      )}
 
       {/* ==================== モーダル1: 編成追加 ==================== */}
       {isAddSquadOpen &&
@@ -1111,7 +1114,8 @@ export default function LiffAdminTeamsPage() {
         )}
 
       {/* ==================== モーダル3: 新規クラブ立ち上げ ==================== */}
-      {isCreateClubOpen &&
+      {isSystemAdmin &&
+        isCreateClubOpen &&
         typeof document !== "undefined" &&
         createPortal(
           <div

@@ -435,6 +435,16 @@ app.post('/', async (c) => {
     }
 
     if (!targetOrgId) {
+      if (!access.isSystemAdmin) {
+        return c.json(
+          {
+            success: false,
+            error:
+              "現在、新規チームの作成は招待制（システム管理者限定）となっています。",
+          },
+          403
+        );
+      }
       targetOrgId = crypto.randomUUID()
       await db.insert(organizations).values({
         id: targetOrgId,

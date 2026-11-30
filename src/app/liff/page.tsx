@@ -134,6 +134,7 @@ export default function LiffHubPage() {
     currentTeam,
     isLoadingTeam,
     isLoggedIn,
+    isSystemAdmin,
     login,
     isDemo,
     refreshTeams,
@@ -768,10 +769,14 @@ export default function LiffHubPage() {
                   setJoinModalInitialMode("join");
                   setIsJoinModalOpen(true);
                 }}
-                onOpenCreateClubModal={() => {
-                  setJoinModalInitialMode("create");
-                  setIsJoinModalOpen(true);
-                }}
+                onOpenCreateClubModal={
+                  isSystemAdmin
+                    ? () => {
+                        setJoinModalInitialMode("create");
+                        setIsJoinModalOpen(true);
+                      }
+                    : undefined
+                }
                 pendingTeams={pendingTeams}
                 onRefreshStatus={async () => {
                   await refreshTeams();
@@ -808,7 +813,7 @@ export default function LiffHubPage() {
                   className="px-3 py-1.5 rounded-full bg-primary hover:bg-primary/90 active:scale-95 text-primary-foreground font-black text-[11px] shadow-xs transition-all flex items-center gap-1 shrink-0 cursor-pointer"
                 >
                   <UserPlus className="w-3.5 h-3.5" />
-                  <span>参加・作成</span>
+                  <span>{isSystemAdmin ? "参加・作成" : "チーム参加"}</span>
                 </button>
               )}
 

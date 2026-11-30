@@ -1738,6 +1738,7 @@ app.get("/hub", async (c) => {
       return c.json({
         success: true,
         authVerified: access.isAuthenticated,
+        isSystemAdmin: access.isSystemAdmin,
         liffId: hubLiffId,
         miniAppUrl: hubMiniAppUrl,
         sessionUser: hubSessionUser,
@@ -1774,6 +1775,7 @@ app.get("/hub", async (c) => {
       return c.json({
         success: true,
         authVerified: access.isAuthenticated,
+        isSystemAdmin: access.isSystemAdmin,
         liffId: hubLiffId,
         miniAppUrl: hubMiniAppUrl,
         sessionUser: hubSessionUser,
@@ -2351,6 +2353,7 @@ app.get("/hub", async (c) => {
     return c.json({
       success: true,
       authVerified: access.isAuthenticated,
+      isSystemAdmin: access.isSystemAdmin,
       liffId: hubLiffId,
       miniAppUrl: hubMiniAppUrl,
       sessionUser: hubSessionUser,

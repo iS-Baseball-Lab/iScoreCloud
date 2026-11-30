@@ -100,6 +100,15 @@ app.post('/', async (c) => {
   // 💡 body から isExternal と category を受け取る
   const body = await c.req.json<{ name: string; isExternal?: boolean; category?: string }>()
   const { name, isExternal, category } = body
+  if (!isExternal && !access.isSystemAdmin) {
+    return c.json(
+      {
+        success: false,
+        error: '現在、新規チームの作成は招待制（システム管理者限定）となっています。',
+      },
+      403
+    )
+  }
   const db = drizzle(c.env.DB)
   const candidateIds = access.candidateUserIds.length > 0
     ? access.candidateUserIds

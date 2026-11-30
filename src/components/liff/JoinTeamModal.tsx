@@ -60,6 +60,7 @@ export function JoinTeamModal({
   const {
     profile,
     isLoggedIn,
+    isSystemAdmin,
     login,
     selectTeam,
     pendingJoinCode,
@@ -69,7 +70,9 @@ export function JoinTeamModal({
   } = useLiff();
 
   const [mounted, setMounted] = useState(false);
-  const [mode, setMode] = useState<"join" | "create">(initialMode);
+  const [mode, setMode] = useState<"join" | "create">(
+    isSystemAdmin && initialMode === "create" ? "create" : "join"
+  );
 
   // 参加申請フォーム
   const [inviteCode, setInviteCode] = useState("");
@@ -118,12 +121,12 @@ export function JoinTeamModal({
       setIsAutoFilledFromInvite(true);
     }
 
-    if (initialMode === "create") {
+    if (isSystemAdmin && initialMode === "create") {
       setMode("create");
     } else {
       setMode("join");
     }
-  }, [initialMode, isOpen, pendingJoinCode]);
+  }, [initialMode, isOpen, isSystemAdmin, pendingJoinCode]);
 
   useEffect(() => {
     if (profile?.displayName && !name) {
@@ -231,8 +234,15 @@ export function JoinTeamModal({
     }
   };
 
+  const effectiveMode: "join" | "create" =
+    isSystemAdmin && mode === "create" ? "create" : "join";
+
   const handleSubmitCreateClub = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isSystemAdmin) {
+      setErrorMsg("現在、新規チームの作成は招待制（システム管理者限定）となっています");
+      return;
+    }
     if (!hasValidAccountId) {
       setErrorMsg("新しいチームを作成するにはLINEログインが必要です");
       return;
@@ -313,7 +323,7 @@ export function JoinTeamModal({
             />
             <div className="min-w-0">
               <h3 className="text-base font-black text-white truncate">
-                {mode === "create" ? "新しいチームを作成" : "チーム参加申請"}
+                {effectiveMode === "create" ? "新しいチームを作成" : "チーム参加申請"}
               </h3>
               <p className="text-[11px] font-bold text-slate-300 truncate">
                 iScoreCloud LINEミニアプリ
@@ -330,8 +340,8 @@ export function JoinTeamModal({
           </button>
         </div>
 
-        {/* 参加 / 新規作成 切替タブ */}
-        {!statusResult && (
+        {/* 参加 / 新規作成 切替タブ（新規チーム作成はシステム管理者限定） */}
+        {!statusResult && isSystemAdmin && (
           <div className="px-4 pt-3 pb-2 bg-muted/40 border-b border-border shrink-0">
             <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-muted border border-border">
               <button
@@ -341,12 +351,12 @@ export function JoinTeamModal({
                   setErrorMsg(null);
                 }}
                 className={`py-2 px-2.5 rounded-lg text-xs font-black flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
-                  mode === "join"
+                  effectiveMode === "join"
                     ? "bg-card text-foreground shadow-2xs border border-border"
                     : "text-muted-foreground hover:text-foreground"
                 }`}
               >
-                <UserPlus className={`w-3.5 h-3.5 ${mode === "join" ? "text-primary" : ""}`} />
+                <UserPlus className={`w-3.5 h-3.5 ${effectiveMode === "join" ? "text-primary" : ""}`} />
                 <span>招待コードで参加</span>
               </button>
 
@@ -357,12 +367,12 @@ export function JoinTeamModal({
                   setErrorMsg(null);
                 }}
                 className={`py-2 px-2.5 rounded-lg text-xs font-black flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
-                  mode === "create"
+                  effectiveMode === "create"
                     ? "bg-card text-foreground shadow-2xs border border-border"
                     : "text-muted-foreground hover:text-foreground"
                 }`}
               >
-                <Building2 className={`w-3.5 h-3.5 ${mode === "create" ? "text-primary" : ""}`} />
+                <Building2 className={`w-3.5 h-3.5 ${effectiveMode === "create" ? "text-primary" : ""}`} />
                 <span>新しくチームを作成</span>
               </button>
             </div>
@@ -414,7 +424,7 @@ export function JoinTeamModal({
                 ホームへ進む
               </button>
             </div>
-          ) : mode === "join" ? (
+          ) : effectiveMode === "join" ? (
             /* 1. 招待コード参加フォーム */
             <form onSubmit={handleSubmitJoin} className="space-y-4">
               {errorMsg && (

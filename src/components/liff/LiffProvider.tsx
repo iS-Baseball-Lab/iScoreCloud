@@ -328,6 +328,7 @@ interface HubTeamsPayload {
   success?: boolean;
   error?: string;
   authVerified?: boolean;
+  isSystemAdmin?: boolean;
   liffId?: string;
   miniAppUrl?: string;
   sessionUser?: {
@@ -356,6 +357,7 @@ interface LiffContextType {
   isReady: boolean;
   isInClient: boolean;
   isLoggedIn: boolean;
+  isSystemAdmin: boolean;
   isMock: boolean;
   reason?: string;
   profile: LiffUserProfile | null;
@@ -384,6 +386,7 @@ const LiffContext = createContext<LiffContextType>({
   isReady: false,
   isInClient: false,
   isLoggedIn: false,
+  isSystemAdmin: false,
   isMock: false,
   profile: null,
   error: null,
@@ -485,6 +488,7 @@ export function LiffProvider({
     }
     return false;
   });
+  const [isSystemAdmin, setIsSystemAdmin] = useState<boolean>(false);
 
   const [pendingTeams, setPendingTeams] = useState<LiffPendingTeamItem[]>(() => {
     if (typeof window === "undefined") return [];
@@ -732,6 +736,7 @@ export function LiffProvider({
       return;
     }
     teamsLoadFailedRef.current = false;
+    setIsSystemAdmin(Boolean(data.isSystemAdmin));
 
     if (typeof window !== "undefined" && (data.liffId || data.miniAppUrl)) {
       syncLineMiniAppConfigCache({
@@ -1444,6 +1449,7 @@ export function LiffProvider({
       isReady,
       isInClient,
       isLoggedIn,
+      isSystemAdmin,
       isMock,
       reason,
       profile,
@@ -1469,6 +1475,7 @@ export function LiffProvider({
       isReady,
       isInClient,
       isLoggedIn,
+      isSystemAdmin,
       isMock,
       reason,
       profile,
