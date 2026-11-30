@@ -5,6 +5,7 @@ import {
   DEFAULT_LINE_OFFICIAL_ACCOUNT_ID,
   buildLineOfficialAccountAddUrl,
   normalizeLineOfficialAccountId,
+  resolveCombinedOfficialAccountFriendship,
   resolveOfficialAccountFriendship,
   shouldRenderOfficialAccountHomeBanner,
 } from "@/lib/line-official-account";
@@ -58,8 +59,57 @@ describe("line-official-account helper", () => {
     expect(await resolveOfficialAccountFriendship(throwingLiff)).toBeNull();
   });
 
+  it("falls back to server Messaging API friendship check when LIFF channel is unlinked or returns false", async () => {
+    const mockFetchTrue = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ success: true, isFriend: true }),
+    }) as unknown as typeof fetch;
+
+    const mockFetchFalse = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ success: true, isFriend: false }),
+    }) as unknown as typeof fetch;
+
+    const unlinkedLiff = {
+      isLoggedIn: () => true,
+      getFriendship: vi.fn().mockRejectedValue(new Error("No linked bot")),
+    } as unknown as Liff;
+
+    // Even when LIFF channel is unlinked, server Messaging API confirms friendFlag = true
+    expect(
+      await resolveCombinedOfficialAccountFriendship({
+        liff: unlinkedLiff,
+        isLoggedIn: true,
+        fetchImpl: mockFetchTrue,
+      })
+    ).toBe(true);
+
+    // When both say not friend -> false
+    expect(
+      await resolveCombinedOfficialAccountFriendship({
+        liff: unlinkedLiff,
+        isLoggedIn: true,
+        fetchImpl: mockFetchFalse,
+      })
+    ).toBe(false);
+
+    // When LIFF itself already returns true -> short-circuits without server call
+    const friendLiff = {
+      isLoggedIn: () => true,
+      getFriendship: vi.fn().mockResolvedValue({ friendFlag: true }),
+    } as unknown as Liff;
+    const unusedFetch = vi.fn() as unknown as typeof fetch;
+    expect(
+      await resolveCombinedOfficialAccountFriendship({
+        liff: friendLiff,
+        isLoggedIn: true,
+        fetchImpl: unusedFetch,
+      })
+    ).toBe(true);
+    expect(unusedFetch).not.toHaveBeenCalled();
+  });
+
   it("prevents SSR/hydration/async reload flicker while keeping banner visible for non-friends", () => {
-    // Static HTML / pre-hydration must never render banner (zero reload flicker)
     expect(
       shouldRenderOfficialAccountHomeBanner({
         mounted: false,
@@ -70,7 +120,6 @@ describe("line-official-account helper", () => {
       })
     ).toBe(false);
 
-    // Waiting for liff.getFriendship() must hold off so friends never see a flash
     expect(
       shouldRenderOfficialAccountHomeBanner({
         mounted: true,
@@ -81,7 +130,6 @@ describe("line-official-account helper", () => {
       })
     ).toBe(false);
 
-    // Confirmed non-friend -> stays visible across reloads
     expect(
       shouldRenderOfficialAccountHomeBanner({
         mounted: true,
@@ -92,7 +140,6 @@ describe("line-official-account helper", () => {
       })
     ).toBe(true);
 
-    // Non-friend even if stale cachedConfirmedFriend was true -> live false overrides cache
     expect(
       shouldRenderOfficialAccountHomeBanner({
         mounted: true,
@@ -103,7 +150,6 @@ describe("line-official-account helper", () => {
       })
     ).toBe(true);
 
-    // Channel unlinked (friendFlag === null) after check finishes -> stays visible unless dismissed
     expect(
       shouldRenderOfficialAccountHomeBanner({
         mounted: true,
@@ -114,7 +160,6 @@ describe("line-official-account helper", () => {
       })
     ).toBe(true);
 
-    // Confirmed friend or explicitly dismissed -> hidden with zero flicker
     expect(
       shouldRenderOfficialAccountHomeBanner({
         mounted: true,

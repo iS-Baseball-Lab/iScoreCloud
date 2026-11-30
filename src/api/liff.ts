@@ -1162,6 +1162,85 @@ app.get("/config", (c) => {
 });
 
 /**
+ * iScoreCloud LINE公式アカウントとの友だち状態をサーバー側 Messaging API で確認する
+ * - LINEログインチャネルに公式アカウントが未リンクの場合や外部ブラウザ環境でも、
+ *   同一プロバイダー配下の Messaging API (`GET /v2/bot/profile/{userId}`) で確実に判定できる
+ * - 200 OK => 友だち追加済み (`isFriend: true`)
+ * - 404 Not Found => 未追加またはブロック中 (`isFriend: false`)
+ */
+app.get("/official-account-friendship", async (c) => {
+  c.header("Cache-Control", "no-store, no-cache, must-revalidate");
+  const access = await resolveCallerTeamAccess(c);
+  if (!access.isAuthenticated) {
+    return c.json({
+      success: true,
+      isFriend: null,
+      source: "unauthenticated",
+    });
+  }
+
+  const botToken = (c.env.LINE_CHANNEL_ACCESS_TOKEN || "").trim();
+  if (!botToken) {
+    return c.json({
+      success: true,
+      isFriend: null,
+      source: "no_bot_token",
+    });
+  }
+
+  const lineUserIds = Array.from(
+    new Set(
+      [access.primaryUserId, ...access.candidateUserIds].filter((id) =>
+        /^U[0-9a-f]{32}$/i.test((id || "").trim())
+      )
+    )
+  );
+
+  if (lineUserIds.length === 0) {
+    return c.json({
+      success: true,
+      isFriend: null,
+      source: "no_line_user_id",
+    });
+  }
+
+  let sawDefinitiveNotFound = false;
+  for (const lineUid of lineUserIds) {
+    try {
+      const res = await fetch(
+        `https://api.line.me/v2/bot/profile/${encodeURIComponent(lineUid)}`,
+        {
+          method: "GET",
+          headers: {
+            Authorization: `Bearer ${botToken}`,
+          },
+          signal: AbortSignal.timeout(4500),
+        }
+      );
+
+      if (res.status === 200) {
+        return c.json({
+          success: true,
+          isFriend: true,
+          source: "messaging_api",
+        });
+      }
+      if (res.status === 404) {
+        sawDefinitiveNotFound = true;
+      }
+    } catch {
+      // network/timeout error: fall through
+    }
+  }
+
+  return c.json({
+    success: true,
+    isFriend: sawDefinitiveNotFound ? false : null,
+    source: sawDefinitiveNotFound ? "messaging_api" : "messaging_api_unavailable",
+  });
+});
+
+/**
  * ユーザーの所属チームおよび参加申請ステータス取得API
  */
 app.get("/my-status", async (c) => {

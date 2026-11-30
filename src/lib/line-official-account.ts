@@ -12,7 +12,7 @@ const DISMISSED_STORAGE_KEY = "iscore_oa_friend_banner_dismissed_v2";
 const LEGACY_DISMISSED_STORAGE_KEY = "iscore_oa_friend_banner_dismissed_v1";
 
 /**
- * `liff.getFriendship()` で `friendFlag: true` を確認できたユーザーのキャッシュキー
+ * 友だち追加済みと確認できたユーザーのキャッシュキー
  */
 const CONFIRMED_FRIEND_STORAGE_KEY = "iscore_oa_friend_confirmed_v1";
 
@@ -101,7 +101,7 @@ export function dismissOfficialAccountBanner(): void {
 }
 
 /**
- * 過去に `liff.getFriendship()` で友だち追加済みと確認されたユーザーか取得する
+ * 過去に友だち追加済みと確認されたユーザーか取得する
  */
 export function readCachedOfficialAccountConfirmedFriend(
   userId?: string | null
@@ -121,7 +121,7 @@ export function readCachedOfficialAccountConfirmedFriend(
 }
 
 /**
- * `liff.getFriendship()` の確定結果をキャッシュへ同期する（`false` の場合は即時解除）
+ * 友だち状態の確定結果をキャッシュへ同期する（`false` の場合は即時解除）
  */
 export function syncCachedOfficialAccountConfirmedFriend(
   isFriend: boolean,
@@ -182,4 +182,62 @@ export async function resolveOfficialAccountFriendship(
   } catch {
     return null;
   }
+}
+
+/**
+ * サーバー側 Messaging API (`/api/liff/official-account-friendship`) 経由で
+ * 公式アカウントとの友だち状態を確認する
+ */
+export async function fetchServerOfficialAccountFriendship(
+  fetchImpl: typeof fetch = fetch
+): Promise<boolean | null> {
+  try {
+    const res = await fetchImpl("/api/liff/official-account-friendship", {
+      method: "GET",
+      cache: "no-store",
+    });
+    if (!res.ok) return null;
+    const json = (await res.json()) as {
+      success?: boolean;
+      isFriend?: boolean | null;
+    };
+    if (typeof json?.isFriend === "boolean") {
+      return json.isFriend;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * LIFF SDK (`getFriendship`) と サーバー Messaging API (`GET /v2/bot/profile/{uid}`) の
+ * 2系統で公式アカウントとの友だち状態を統合判定する
+ * - どちらかで `true` が確認できれば即座に `true`（チャネル未リンクや古いLIFFトークンでも確実に検知）
+ * - 両系統で未追加が返れば `false`
+ * - 両系統とも判定不可の場合は `null`
+ */
+export async function resolveCombinedOfficialAccountFriendship(params: {
+  liff?: Liff | null;
+  isLoggedIn: boolean;
+  fetchImpl?: typeof fetch;
+}): Promise<boolean | null> {
+  const { liff, isLoggedIn, fetchImpl = fetch } = params;
+  if (!isLoggedIn) {
+    return null;
+  }
+
+  const liffFlag = await resolveOfficialAccountFriendship(liff);
+  if (liffFlag === true) {
+    return true;
+  }
+
+  const serverFlag = await fetchServerOfficialAccountFriendship(fetchImpl);
+  if (serverFlag === true) {
+    return true;
+  }
+  if (serverFlag === false) {
+    return false;
+  }
+  return liffFlag;
 }

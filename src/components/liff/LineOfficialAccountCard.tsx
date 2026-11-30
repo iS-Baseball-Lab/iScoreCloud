@@ -15,7 +15,7 @@ import {
   getLineOfficialAccountId,
   isOfficialAccountBannerDismissed,
   readCachedOfficialAccountConfirmedFriend,
-  resolveOfficialAccountFriendship,
+  resolveCombinedOfficialAccountFriendship,
   shouldRenderOfficialAccountHomeBanner,
   syncCachedOfficialAccountConfirmedFriend,
 } from "@/lib/line-official-account";
@@ -34,10 +34,26 @@ interface LineOfficialAccountCardProps {
   className?: string;
 }
 
+const OA_FRIENDSHIP_SYNC_EVENT = "iscore:oa-friendship-sync";
+let inflightFriendshipCheck: Promise<boolean | null> | null = null;
+let lastFriendshipValue: boolean | null = null;
+let lastFriendshipCheckedAt = 0;
+
+function broadcastFriendshipUpdate(value: boolean | null): void {
+  lastFriendshipValue = value;
+  lastFriendshipCheckedAt = Date.now();
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(
+      new CustomEvent(OA_FRIENDSHIP_SYNC_EVENT, { detail: { value } })
+    );
+  }
+}
+
 /**
  * iScoreCloud LINE公式アカウント（@261gfepc）への友だち追加・トーク起動導線コンポーネント
- * - 静的HTML生成時（ハイドレーション前）および `liff.getFriendship()` 判定中はホームバナーを描画しないことで、ページ更新時のちらつきを完全防止する
- * - 友だち追加ボタンをタップしただけでは自動非表示にせず、実際に友だち追加された（`getFriendship() === true`）か明示的に「追加済み / ×」を押した時のみ非表示にする
+ * - LIFF SDK (`liff.getFriendship()`) とサーバー側 Messaging API (`GET /api/liff/official-account-friendship`) の2系統で友だち状態を自動判定
+ * - 静的HTML生成時および判定中はホームバナーを描画しないことでページ更新時のちらつきを完全防止
+ * - 友だち追加画面からアプリへ戻った際（focus / visibilitychange / WebView復帰）に自動再検証して即座に状態反映
  */
 export function LineOfficialAccountCard({
   variant,
@@ -46,8 +62,10 @@ export function LineOfficialAccountCard({
 }: LineOfficialAccountCardProps) {
   const { liff, isInClient, isLoggedIn, isReady, profile } = useLiff();
   const [mounted, setMounted] = useState(false);
-  const [friendFlag, setFriendFlag] = useState<boolean | null>(null);
-  const [friendshipResolved, setFriendshipResolved] = useState(false);
+  const [friendFlag, setFriendFlag] = useState<boolean | null>(() => lastFriendshipValue);
+  const [friendshipResolved, setFriendshipResolved] = useState<boolean>(
+    () => lastFriendshipCheckedAt > 0
+  );
   const [dismissed, setDismissed] = useState(false);
   const [cachedConfirmedFriend, setCachedConfirmedFriend] = useState(false);
 
@@ -62,64 +80,74 @@ export function LineOfficialAccountCard({
     );
   }, [profile?.userId]);
 
-  const checkFriendship = useCallback(async () => {
-    if (!isReady) return;
-    if (!liff || !isLoggedIn) {
-      setFriendshipResolved(true);
-      return;
-    }
-
-    const flag = await resolveOfficialAccountFriendship(liff);
-    setFriendFlag(flag);
-    setFriendshipResolved(true);
-    if (flag === true) {
-      syncCachedOfficialAccountConfirmedFriend(true, profile?.userId);
-      setCachedConfirmedFriend(true);
-    } else if (flag === false) {
-      syncCachedOfficialAccountConfirmedFriend(false, profile?.userId);
-      setCachedConfirmedFriend(false);
-    }
-  }, [isLoggedIn, isReady, liff, profile?.userId]);
-
+  // 同一画面内の複数インスタンス（ホームバナー・メニューバー等）で友だち状態をリアルタイム同期
   useEffect(() => {
-    let active = true;
-    if (!isReady) return () => {
-      active = false;
-    };
-
-    if (!liff || !isLoggedIn) {
+    if (typeof window === "undefined") return;
+    const onSync = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ value?: boolean | null }>).detail;
+      const nextVal = detail?.value ?? null;
+      setFriendFlag(nextVal);
       setFriendshipResolved(true);
-      return () => {
-        active = false;
-      };
-    }
-
-    void resolveOfficialAccountFriendship(liff).then((flag) => {
-      if (!active) return;
-      setFriendFlag(flag);
-      setFriendshipResolved(true);
-      if (flag === true) {
-        syncCachedOfficialAccountConfirmedFriend(true, profile?.userId);
+      if (nextVal === true) {
         setCachedConfirmedFriend(true);
-      } else if (flag === false) {
-        syncCachedOfficialAccountConfirmedFriend(false, profile?.userId);
+      } else if (nextVal === false) {
         setCachedConfirmedFriend(false);
       }
-    });
-
-    return () => {
-      active = false;
     };
-  }, [isLoggedIn, isReady, liff, profile?.userId]);
+    window.addEventListener(OA_FRIENDSHIP_SYNC_EVENT, onSync);
+    return () => {
+      window.removeEventListener(OA_FRIENDSHIP_SYNC_EVENT, onSync);
+    };
+  }, []);
 
-  // LINEの友だち追加画面からアプリへ戻ってきた際に友だち状態を再検証する
+  const runFriendshipCheck = useCallback(
+    async (forceRefresh = false) => {
+      if (!isReady) return;
+      if (!isLoggedIn) {
+        setFriendshipResolved(true);
+        return;
+      }
+
+      const now = Date.now();
+      if (!forceRefresh && lastFriendshipCheckedAt > 0 && now - lastFriendshipCheckedAt < 3000) {
+        setFriendFlag(lastFriendshipValue);
+        setFriendshipResolved(true);
+        return;
+      }
+
+      if (!inflightFriendshipCheck || forceRefresh) {
+        inflightFriendshipCheck = resolveCombinedOfficialAccountFriendship({
+          liff,
+          isLoggedIn,
+        }).finally(() => {
+          inflightFriendshipCheck = null;
+        });
+      }
+
+      const flag = await inflightFriendshipCheck;
+      if (flag === true) {
+        syncCachedOfficialAccountConfirmedFriend(true, profile?.userId);
+      } else if (flag === false) {
+        syncCachedOfficialAccountConfirmedFriend(false, profile?.userId);
+      }
+      broadcastFriendshipUpdate(flag);
+    },
+    [isLoggedIn, isReady, liff, profile?.userId]
+  );
+
   useEffect(() => {
-    if (typeof window === "undefined" || !isReady || !liff || !isLoggedIn) {
+    if (!isReady) return;
+    void runFriendshipCheck(false);
+  }, [isReady, runFriendshipCheck]);
+
+  // LINEの友だち追加画面からアプリへ戻ってきた際に友だち状態を強制再検証する
+  useEffect(() => {
+    if (typeof window === "undefined" || !isReady || !isLoggedIn) {
       return;
     }
     const handleResume = () => {
       if (document.visibilityState === "hidden") return;
-      void checkFriendship();
+      void runFriendshipCheck(true);
     };
     window.addEventListener("focus", handleResume);
     document.addEventListener("visibilitychange", handleResume);
@@ -129,7 +157,7 @@ export function LineOfficialAccountCard({
       document.removeEventListener("visibilitychange", handleResume);
       window.removeEventListener(LIFF_WEBVIEW_RESUMED_EVENT, handleResume);
     };
-  }, [checkFriendship, isLoggedIn, isReady, liff]);
+  }, [isLoggedIn, isReady, runFriendshipCheck]);
 
   const linkTargetProps = isInClient
     ? {}
@@ -141,14 +169,14 @@ export function LineOfficialAccountCard({
   };
 
   const handleAddClick = (e: React.MouseEvent<HTMLAnchorElement>) => {
-    // ※ クリックしただけでは友だち追加を完了していない可能性があるため、ここでは自動非表示にしない
+    // クリックしただけでは友だち追加を完了していない可能性があるため自動非表示にせず、復帰時の再検証で自動判定する
     onActionClick?.(e);
   };
 
   // 1. ホーム画面のスリム案内カード（ハイドレーション後・未友だち＆未非表示時のみ描画してちらつきゼロ）
   if (variant === "home-banner") {
     const isAwaitingFriendshipCheck =
-      !isReady || (isLoggedIn && Boolean(liff) && !friendshipResolved);
+      !isReady || (isLoggedIn && !friendshipResolved);
     const shouldShow = shouldRenderOfficialAccountHomeBanner({
       mounted,
       dismissed,
