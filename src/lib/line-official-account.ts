@@ -4,7 +4,25 @@ import type { Liff } from "@line/liff";
 /** iScoreCloud LINE公式アカウントのデフォルト・ベーシックID */
 export const DEFAULT_LINE_OFFICIAL_ACCOUNT_ID = "@261gfepc";
 
-const DISMISSED_STORAGE_KEY = "iscore_oa_friend_banner_dismissed_v1";
+/**
+ * ユーザーが明示的に「追加済み / ×」で閉じた場合の記憶キー（v2）
+ * ※ 旧 v1 キーは「友だち追加」リンクのクリック時点で誤保存されていたため新キーへ切り離す
+ */
+const DISMISSED_STORAGE_KEY = "iscore_oa_friend_banner_dismissed_v2";
+const LEGACY_DISMISSED_STORAGE_KEY = "iscore_oa_friend_banner_dismissed_v1";
+
+/**
+ * `liff.getFriendship()` で `friendFlag: true` を確認できたユーザーのキャッシュキー
+ */
+const CONFIRMED_FRIEND_STORAGE_KEY = "iscore_oa_friend_confirmed_v1";
+
+export interface OfficialAccountHomeBannerVisibilityInput {
+  mounted: boolean;
+  dismissed: boolean;
+  cachedConfirmedFriend: boolean;
+  friendFlag: boolean | null;
+  isAwaitingFriendshipCheck: boolean;
+}
 
 /**
  * 入力されたベーシックID（`@261gfepc` / `261gfepc`）を `@xxx` 形式へ正規化する
@@ -57,11 +75,12 @@ export function buildLineOfficialAccountAddUrl(options?: {
 }
 
 /**
- * ホーム画面の公式LINE友だち追加バナーが手動非表示（追加済み）になっているか判定する
+ * ホーム画面の公式LINE友だち追加バナーが手動非表示（追加済み／×）になっているか判定する
  */
 export function isOfficialAccountBannerDismissed(): boolean {
   if (typeof window === "undefined") return false;
   try {
+    localStorage.removeItem(LEGACY_DISMISSED_STORAGE_KEY);
     return localStorage.getItem(DISMISSED_STORAGE_KEY) === "1";
   } catch {
     return false;
@@ -69,15 +88,74 @@ export function isOfficialAccountBannerDismissed(): boolean {
 }
 
 /**
- * ホーム画面の公式LINE友だち追加バナーを非表示として記録する
+ * ホーム画面の公式LINE友だち追加バナーを手動非表示として記録する
  */
 export function dismissOfficialAccountBanner(): void {
   if (typeof window === "undefined") return;
   try {
+    localStorage.removeItem(LEGACY_DISMISSED_STORAGE_KEY);
     localStorage.setItem(DISMISSED_STORAGE_KEY, "1");
   } catch {
     // ignore storage errors
   }
+}
+
+/**
+ * 過去に `liff.getFriendship()` で友だち追加済みと確認されたユーザーか取得する
+ */
+export function readCachedOfficialAccountConfirmedFriend(
+  userId?: string | null
+): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    const saved = localStorage.getItem(CONFIRMED_FRIEND_STORAGE_KEY);
+    if (!saved) return false;
+    const cleanUid = (userId || "").trim();
+    if (cleanUid && cleanUid !== "cached-user") {
+      return saved === cleanUid || saved === "1";
+    }
+    return saved === "1" || saved.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * `liff.getFriendship()` の確定結果をキャッシュへ同期する（`false` の場合は即時解除）
+ */
+export function syncCachedOfficialAccountConfirmedFriend(
+  isFriend: boolean,
+  userId?: string | null
+): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (isFriend) {
+      const cleanUid = (userId || "").trim();
+      localStorage.setItem(
+        CONFIRMED_FRIEND_STORAGE_KEY,
+        cleanUid && cleanUid !== "cached-user" ? cleanUid : "1"
+      );
+    } else {
+      localStorage.removeItem(CONFIRMED_FRIEND_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+/**
+ * ホーム画面の公式LINE友だち追加バナーを表示すべきかを判定する（SSR/ハイドレーション・非同期判定のちらつき防止）
+ */
+export function shouldRenderOfficialAccountHomeBanner(
+  input: OfficialAccountHomeBannerVisibilityInput
+): boolean {
+  if (!input.mounted) return false;
+  if (input.dismissed) return false;
+  if (input.friendFlag === true) return false;
+  if (input.friendFlag === false) return true;
+  if (input.cachedConfirmedFriend) return false;
+  if (input.isAwaitingFriendshipCheck) return false;
+  return true;
 }
 
 /**

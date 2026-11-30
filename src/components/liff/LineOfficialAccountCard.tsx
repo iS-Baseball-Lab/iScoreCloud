@@ -1,7 +1,7 @@
 // filepath: src/components/liff/LineOfficialAccountCard.tsx
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { SiLine } from "react-icons/si";
 import {
   ArrowUpRight,
@@ -14,8 +14,12 @@ import {
   dismissOfficialAccountBanner,
   getLineOfficialAccountId,
   isOfficialAccountBannerDismissed,
+  readCachedOfficialAccountConfirmedFriend,
   resolveOfficialAccountFriendship,
+  shouldRenderOfficialAccountHomeBanner,
+  syncCachedOfficialAccountConfirmedFriend,
 } from "@/lib/line-official-account";
+import { LIFF_WEBVIEW_RESUMED_EVENT } from "@/lib/liff/runtime-recovery";
 import { useLiff } from "./LiffProvider";
 
 type OfficialAccountCardVariant =
@@ -32,26 +36,59 @@ interface LineOfficialAccountCardProps {
 
 /**
  * iScoreCloud LINE公式アカウント（@261gfepc）への友だち追加・トーク起動導線コンポーネント
- * - `liff.getFriendship()` に対応し、友だち追加済みの場合はホームバナー・申請完了案内を自動非表示にする
- * - `line.me/R/ti/p/@...` は `external-link.ts` によりLINE内ネイティブ遷移として処理される
+ * - 静的HTML生成時（ハイドレーション前）および `liff.getFriendship()` 判定中はホームバナーを描画しないことで、ページ更新時のちらつきを完全防止する
+ * - 友だち追加ボタンをタップしただけでは自動非表示にせず、実際に友だち追加された（`getFriendship() === true`）か明示的に「追加済み / ×」を押した時のみ非表示にする
  */
 export function LineOfficialAccountCard({
   variant,
   onActionClick,
   className,
 }: LineOfficialAccountCardProps) {
-  const { liff, isInClient, isLoggedIn, isReady } = useLiff();
+  const { liff, isInClient, isLoggedIn, isReady, profile } = useLiff();
+  const [mounted, setMounted] = useState(false);
   const [friendFlag, setFriendFlag] = useState<boolean | null>(null);
-  const [dismissed, setDismissed] = useState<boolean>(() =>
-    variant === "home-banner" ? isOfficialAccountBannerDismissed() : false
-  );
+  const [friendshipResolved, setFriendshipResolved] = useState(false);
+  const [dismissed, setDismissed] = useState(false);
+  const [cachedConfirmedFriend, setCachedConfirmedFriend] = useState(false);
 
   const officialAccountUrl = buildLineOfficialAccountAddUrl();
   const officialAccountId = getLineOfficialAccountId();
 
   useEffect(() => {
+    setMounted(true);
+    setDismissed(isOfficialAccountBannerDismissed());
+    setCachedConfirmedFriend(
+      readCachedOfficialAccountConfirmedFriend(profile?.userId)
+    );
+  }, [profile?.userId]);
+
+  const checkFriendship = useCallback(async () => {
+    if (!isReady) return;
+    if (!liff || !isLoggedIn) {
+      setFriendshipResolved(true);
+      return;
+    }
+
+    const flag = await resolveOfficialAccountFriendship(liff);
+    setFriendFlag(flag);
+    setFriendshipResolved(true);
+    if (flag === true) {
+      syncCachedOfficialAccountConfirmedFriend(true, profile?.userId);
+      setCachedConfirmedFriend(true);
+    } else if (flag === false) {
+      syncCachedOfficialAccountConfirmedFriend(false, profile?.userId);
+      setCachedConfirmedFriend(false);
+    }
+  }, [isLoggedIn, isReady, liff, profile?.userId]);
+
+  useEffect(() => {
     let active = true;
-    if (!isReady || !liff || !isLoggedIn) {
+    if (!isReady) return () => {
+      active = false;
+    };
+
+    if (!liff || !isLoggedIn) {
+      setFriendshipResolved(true);
       return () => {
         active = false;
       };
@@ -60,15 +97,39 @@ export function LineOfficialAccountCard({
     void resolveOfficialAccountFriendship(liff).then((flag) => {
       if (!active) return;
       setFriendFlag(flag);
+      setFriendshipResolved(true);
       if (flag === true) {
-        dismissOfficialAccountBanner();
+        syncCachedOfficialAccountConfirmedFriend(true, profile?.userId);
+        setCachedConfirmedFriend(true);
+      } else if (flag === false) {
+        syncCachedOfficialAccountConfirmedFriend(false, profile?.userId);
+        setCachedConfirmedFriend(false);
       }
     });
 
     return () => {
       active = false;
     };
-  }, [isLoggedIn, isReady, liff]);
+  }, [isLoggedIn, isReady, liff, profile?.userId]);
+
+  // LINEの友だち追加画面からアプリへ戻ってきた際に友だち状態を再検証する
+  useEffect(() => {
+    if (typeof window === "undefined" || !isReady || !liff || !isLoggedIn) {
+      return;
+    }
+    const handleResume = () => {
+      if (document.visibilityState === "hidden") return;
+      void checkFriendship();
+    };
+    window.addEventListener("focus", handleResume);
+    document.addEventListener("visibilitychange", handleResume);
+    window.addEventListener(LIFF_WEBVIEW_RESUMED_EVENT, handleResume);
+    return () => {
+      window.removeEventListener("focus", handleResume);
+      document.removeEventListener("visibilitychange", handleResume);
+      window.removeEventListener(LIFF_WEBVIEW_RESUMED_EVENT, handleResume);
+    };
+  }, [checkFriendship, isLoggedIn, isReady, liff]);
 
   const linkTargetProps = isInClient
     ? {}
@@ -80,15 +141,23 @@ export function LineOfficialAccountCard({
   };
 
   const handleAddClick = (e: React.MouseEvent<HTMLAnchorElement>) => {
-    if (variant === "home-banner") {
-      dismissOfficialAccountBanner();
-    }
+    // ※ クリックしただけでは友だち追加を完了していない可能性があるため、ここでは自動非表示にしない
     onActionClick?.(e);
   };
 
-  // 1. ホーム画面のスリム案内カード（未友だち＆未非表示時のみ）
+  // 1. ホーム画面のスリム案内カード（ハイドレーション後・未友だち＆未非表示時のみ描画してちらつきゼロ）
   if (variant === "home-banner") {
-    if (dismissed || friendFlag === true) {
+    const isAwaitingFriendshipCheck =
+      !isReady || (isLoggedIn && Boolean(liff) && !friendshipResolved);
+    const shouldShow = shouldRenderOfficialAccountHomeBanner({
+      mounted,
+      dismissed,
+      cachedConfirmedFriend,
+      friendFlag,
+      isAwaitingFriendshipCheck,
+    });
+
+    if (!shouldShow) {
       return null;
     }
 
@@ -154,7 +223,7 @@ export function LineOfficialAccountCard({
 
   // 2. チーム参加申請・完了モーダル内の案内カード（友だち済み確定時は非表示）
   if (variant === "join-complete") {
-    if (friendFlag === true) {
+    if (friendFlag === true || (friendFlag === null && cachedConfirmedFriend)) {
       return null;
     }
 
@@ -185,6 +254,9 @@ export function LineOfficialAccountCard({
     );
   }
 
+  const isConfirmedFriend =
+    friendFlag === true || (friendFlag === null && cachedConfirmedFriend);
+
   // 3. ボトムナビ「メニュー」シート内の常設スリムバー
   if (variant === "menu-bar") {
     return (
@@ -204,7 +276,7 @@ export function LineOfficialAccountCard({
                 <p className="text-xs font-black text-foreground truncate leading-tight">
                   iScoreCloud 公式LINE
                 </p>
-                {friendFlag === true && (
+                {isConfirmedFriend && (
                   <span className="px-1.5 py-0.2 rounded-full bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 border border-emerald-500/25 text-[9px] font-black shrink-0 inline-flex items-center gap-0.5">
                     <CheckCircle2 className="w-2.5 h-2.5" />
                     <span>追加済</span>
@@ -212,14 +284,14 @@ export function LineOfficialAccountCard({
                 )}
               </div>
               <p className="text-[10px] font-bold text-muted-foreground truncate leading-tight mt-0.5">
-                {friendFlag === true
+                {isConfirmedFriend
                   ? `トークのピン留めで下部ボタンから1タップ起動（${officialAccountId}）`
                   : `友だち追加＆ピン留めで次回すぐ開けます（${officialAccountId}）`}
               </p>
             </div>
           </div>
           <span className="px-2.5 py-1.5 rounded-xl bg-[#06C755] text-white text-[11px] font-black inline-flex items-center gap-1 shrink-0">
-            <span>{friendFlag === true ? "開く" : "追加"}</span>
+            <span>{isConfirmedFriend ? "開く" : "追加"}</span>
             <ArrowUpRight className="w-3 h-3" />
           </span>
         </a>
@@ -241,7 +313,7 @@ export function LineOfficialAccountCard({
             iScoreCloud 公式LINE
           </h2>
         </div>
-        {friendFlag === true ? (
+        {isConfirmedFriend ? (
           <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/35 text-[10px] font-black inline-flex items-center gap-1 shrink-0">
             <CheckCircle2 className="w-3 h-3" />
             <span>友だち追加済み</span>
@@ -266,7 +338,7 @@ export function LineOfficialAccountCard({
         >
           <SiLine className="w-4 h-4 shrink-0" />
           <span>
-            {friendFlag === true
+            {isConfirmedFriend
               ? "公式LINEアカウントを開く"
               : "公式LINEを友だち追加する"}
           </span>

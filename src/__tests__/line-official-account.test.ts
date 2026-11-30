@@ -6,6 +6,7 @@ import {
   buildLineOfficialAccountAddUrl,
   normalizeLineOfficialAccountId,
   resolveOfficialAccountFriendship,
+  shouldRenderOfficialAccountHomeBanner,
 } from "@/lib/line-official-account";
 
 describe("line-official-account helper", () => {
@@ -55,5 +56,83 @@ describe("line-official-account helper", () => {
       getFriendship: vi.fn().mockRejectedValue(new Error("OA not linked")),
     } as unknown as Liff;
     expect(await resolveOfficialAccountFriendship(throwingLiff)).toBeNull();
+  });
+
+  it("prevents SSR/hydration/async reload flicker while keeping banner visible for non-friends", () => {
+    // Static HTML / pre-hydration must never render banner (zero reload flicker)
+    expect(
+      shouldRenderOfficialAccountHomeBanner({
+        mounted: false,
+        dismissed: false,
+        cachedConfirmedFriend: false,
+        friendFlag: null,
+        isAwaitingFriendshipCheck: false,
+      })
+    ).toBe(false);
+
+    // Waiting for liff.getFriendship() must hold off so friends never see a flash
+    expect(
+      shouldRenderOfficialAccountHomeBanner({
+        mounted: true,
+        dismissed: false,
+        cachedConfirmedFriend: false,
+        friendFlag: null,
+        isAwaitingFriendshipCheck: true,
+      })
+    ).toBe(false);
+
+    // Confirmed non-friend -> stays visible across reloads
+    expect(
+      shouldRenderOfficialAccountHomeBanner({
+        mounted: true,
+        dismissed: false,
+        cachedConfirmedFriend: false,
+        friendFlag: false,
+        isAwaitingFriendshipCheck: false,
+      })
+    ).toBe(true);
+
+    // Non-friend even if stale cachedConfirmedFriend was true -> live false overrides cache
+    expect(
+      shouldRenderOfficialAccountHomeBanner({
+        mounted: true,
+        dismissed: false,
+        cachedConfirmedFriend: true,
+        friendFlag: false,
+        isAwaitingFriendshipCheck: false,
+      })
+    ).toBe(true);
+
+    // Channel unlinked (friendFlag === null) after check finishes -> stays visible unless dismissed
+    expect(
+      shouldRenderOfficialAccountHomeBanner({
+        mounted: true,
+        dismissed: false,
+        cachedConfirmedFriend: false,
+        friendFlag: null,
+        isAwaitingFriendshipCheck: false,
+      })
+    ).toBe(true);
+
+    // Confirmed friend or explicitly dismissed -> hidden with zero flicker
+    expect(
+      shouldRenderOfficialAccountHomeBanner({
+        mounted: true,
+        dismissed: false,
+        cachedConfirmedFriend: false,
+        friendFlag: true,
+        isAwaitingFriendshipCheck: false,
+      })
+    ).toBe(false);
+
+    expect(
+      shouldRenderOfficialAccountHomeBanner({
+        mounted: true,
+        dismissed: true,
+        cachedConfirmedFriend: false,
+        friendFlag: false,
+        isAwaitingFriendshipCheck: false,
+      })
+    ).toBe(false);
   });
 });
