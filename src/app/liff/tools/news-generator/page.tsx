@@ -4831,10 +4831,10 @@ function LiffNewsGeneratorContent() {
               <button
                 type="button"
                 onClick={() => setActiveTab("lineup")}
-                className="flex-1 h-10 px-3 rounded-xl border border-border bg-muted hover:bg-accent text-xs font-black text-foreground flex items-center justify-center gap-1.5 transition-all active:scale-95 cursor-pointer"
+                className="flex-1 min-w-0 h-10 px-2.5 sm:px-3 rounded-xl border border-border bg-muted hover:bg-accent text-xs font-black text-foreground flex items-center justify-center gap-1.5 transition-all active:scale-95 cursor-pointer whitespace-nowrap"
               >
                 <Users className="w-3.5 h-3.5 text-primary shrink-0" />
-                <span>
+                <span className="truncate">
                   {isReadOnlyViewer
                     ? `スタメン確認 (${filledLineupCount}/${doc.lineup.length})`
                     : `スタメン編成 (${filledLineupCount}/${doc.lineup.length})`}
@@ -4844,17 +4844,17 @@ function LiffNewsGeneratorContent() {
               <button
                 type="button"
                 onClick={() => setActiveTab("pad")}
-                className="flex-1 h-10 px-3 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-black flex items-center justify-center gap-1.5 shadow-xs transition-all active:scale-95 cursor-pointer"
+                className="flex-1 min-w-0 h-10 px-2.5 sm:px-3 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-black flex items-center justify-center gap-1.5 shadow-xs transition-all active:scale-95 cursor-pointer whitespace-nowrap"
               >
                 {isReadOnlyViewer ? (
                   <>
                     <Eye className="w-3.5 h-3.5 text-sky-200 shrink-0" />
-                    <span>ライブ閲覧へ</span>
+                    <span className="truncate">ライブ閲覧へ</span>
                   </>
                 ) : (
                   <>
                     <Zap className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-                    <span>入力パッドへ</span>
+                    <span className="truncate">入力パッドへ</span>
                   </>
                 )}
               </button>
@@ -4862,7 +4862,7 @@ function LiffNewsGeneratorContent() {
               <button
                 type="button"
                 onClick={handleShareLine}
-                className="h-10 px-3.5 rounded-xl bg-[#06C755] hover:bg-[#05b34c] text-white text-xs font-black flex items-center justify-center gap-1.5 shadow-xs transition-all active:scale-95 cursor-pointer shrink-0"
+                className="h-10 px-3.5 rounded-xl bg-[#06C755] hover:bg-[#05b34c] text-white text-xs font-black flex items-center justify-center gap-1.5 shadow-xs transition-all active:scale-95 cursor-pointer shrink-0 whitespace-nowrap"
               >
                 <Share2 className="w-4 h-4 shrink-0" />
                 <span>LINE</span>
