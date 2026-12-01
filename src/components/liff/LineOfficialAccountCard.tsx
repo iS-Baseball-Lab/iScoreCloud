@@ -360,10 +360,10 @@ export function LineOfficialAccountCard({
 
         <div className="rounded-xl bg-muted border border-border px-3 py-2.5 space-y-1">
           <p className="text-[11px] font-black text-foreground">
-            💬 1対1トークで出欠確認・1タップ回答に対応
+            💬 1対1トークで確認・ワンタップ回答に対応
           </p>
           <p className="text-[11px] font-bold text-muted-foreground leading-snug">
-            公式LINEのトーク画面で「<span className="text-foreground">出欠</span>」「<span className="text-foreground">未回答</span>」「<span className="text-foreground">予定</span>」「<span className="text-foreground">メニュー</span>」と送ると、予定の確認やワンタップでの出欠回答ができます。
+            公式LINEのトークで「<span className="text-foreground">今週末</span>」「<span className="text-foreground">出欠</span>」「<span className="text-foreground">配車</span>」「<span className="text-foreground">試合</span>」「<span className="text-foreground">当番</span>」「<span className="text-foreground">お知らせ</span>」「<span className="text-foreground">球場</span>」「<span className="text-foreground">集金</span>」「<span className="text-foreground">成績</span>」「<span className="text-foreground">メニュー</span>」と送るとすぐ応答します。
           </p>
         </div>
 

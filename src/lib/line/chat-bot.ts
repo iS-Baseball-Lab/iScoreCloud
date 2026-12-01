@@ -1,6 +1,6 @@
 // filepath: src/lib/line/chat-bot.ts
-/* 💡 iScoreCloud LINE公式アカウント 1対1トーク応答＆ワンタップ出欠回答エンジン
-   1. キーワード・ボタン（Postback / Quick Reply）で出欠確認・未回答チェック・予定確認・チーム切替に即時応答（Reply API＝無料通数対象外）。
+/* 💡 iScoreCloud LINE公式アカウント 1対1トーク応答＆ワンタップ出欠回答・全部入りオーケストレーター
+   1. キーワード・ボタン（Postback / Quick Reply）で出欠・今週末まとめ・配車・試合・当番・お知らせ既読・球場・集金・成績・特別イベント・ルール/FAQへ即時応答。
    2. チームごとの `attendanceStatusConfig`・親子紐付け・休部期間除外（`classifyTeamAttendanceRosters`）を LIFF 本編と100%一致させる。
    3. 厳格なマルチチーム隔離：送信者の `lineUserId` に紐づく承認済み（active）所属チーム＆本人/家族メンバーのみ参照・更新を許可する。 */
 
@@ -14,7 +14,6 @@ import {
   computeEventGroupAttendance,
   normalizeGroupStatusSummaryConfig,
   type AttendanceGroupKey,
-  type EventGroupAttendanceMap,
   type GroupStatusConfigSummary,
   type GroupStatusLabelItem,
   type NormalizedAttendanceBucket,
@@ -29,6 +28,60 @@ import { loadTeamPlayerConditionPeriodsMap } from "@/lib/player-roster-cleanup";
 import { expandLinkedUserIds } from "@/lib/team-access";
 import type { WorkerEnv } from "@/types/api";
 import type { LineWebhookEvent } from "@/types/match";
+import {
+  acknowledgeNoticeAndBuildReply,
+  loadAndBuildCarpoolMessage,
+  loadAndBuildDutyMessage,
+  loadAndBuildFaqRulesMessage,
+  loadAndBuildFeesMessage,
+  loadAndBuildMatchesMessage,
+  loadAndBuildNoticesMessage,
+  loadAndBuildPlayerStatsMessage,
+  loadAndBuildSpecialEventsMessage,
+  loadAndBuildVenuesMessage,
+  loadAndBuildWeekendSummaryMessage,
+  type FeatureHandlerContext,
+} from "./chat-bot-features";
+import {
+  buildAccentBar,
+  buildDarkHeader,
+  buildLiffAppUrl,
+  buildStandardQuickReply,
+  COLOR_ABSENT,
+  COLOR_AMBER,
+  COLOR_BORDER,
+  COLOR_LINE_GREEN,
+  COLOR_MUTED,
+  COLOR_PRIMARY,
+  COLOR_SLATE_BTN,
+  COLOR_SURFACE,
+  COLOR_TEAL,
+  COLOR_TEXT,
+  decodeChatPostback,
+  encodeChatPostback,
+  formatNameList,
+  JST_OFFSET_MS,
+  MAX_CAROUSEL_EVENTS,
+  normalizeChatBucket,
+  parseDirectChatIntent,
+  resolveDefaultAttendStatusForGroup,
+  resolveEnabledStatusOptionsForGroup,
+  resolveStatusBadgeInfo,
+  sendLineReplyMessages,
+  truncateLabel,
+  type ActiveTeamSummary,
+  type ChatAttendanceStatusValue,
+  type DirectChatEventRosterEntry,
+  type DirectChatEventSummary,
+  type DirectChatFamilyTarget,
+  type DirectChatIntent,
+  type DirectChatTeamSnapshot,
+  type LineFlexMessage,
+  type TeamScopedMenuAction,
+} from "./chat-bot-shared";
+
+export * from "./chat-bot-shared";
+export * from "./chat-bot-features";
 
 const {
   teams,
@@ -42,631 +95,6 @@ const {
   eventCarpools,
   user: authUsers,
 } = schema;
-
-const JST_OFFSET_MS = 9 * 3600_000;
-const MAX_CAROUSEL_EVENTS = 5;
-const MAX_LINE_POSTBACK_BYTES = 300;
-
-// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-// A-3 ソリッドカラー定数（LINE Flex 用）
-// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-const COLOR_DARK_CAP = "#0F172A";
-const COLOR_DARK_TEXT = "#F8FAFC";
-const COLOR_DARK_SUB = "#CBD5E1";
-const COLOR_LINE_GREEN = "#06C755";
-const COLOR_PRIMARY = "#2563EB";
-const COLOR_ABSENT = "#DC2626";
-const COLOR_AMBER = "#D97706";
-const COLOR_SLATE_BTN = "#475569";
-const COLOR_SURFACE = "#F1F5F9";
-const COLOR_BORDER = "#CBD5E1";
-const COLOR_TEXT = "#0F172A";
-const COLOR_MUTED = "#64748B";
-
-// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-// 型定義
-// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
-export type DirectChatIntent =
-  | "attendance"
-  | "unanswered"
-  | "teams"
-  | "menu"
-  | "unknown";
-
-export type ChatAttendanceStatusValue =
-  | "duty"
-  | "help"
-  | "setup"
-  | "game"
-  | "absent"
-  | "pending";
-
-export type ChatPostbackAction =
-  | { action: "events"; teamId: string }
-  | { action: "unanswered"; teamId: string }
-  | { action: "detail"; teamId: string; eventId: string }
-  | { action: "pick"; teamId: string; eventId: string }
-  | {
-      action: "set";
-      teamId: string;
-      eventId: string;
-      targetKind: "p" | "m";
-      targetId: string;
-      status: ChatAttendanceStatusValue;
-    }
-  | {
-      action: "set_all";
-      teamId: string;
-      eventId: string;
-      mode: "attend" | "absent";
-    }
-  | { action: "teams" }
-  | { action: "menu"; teamId?: string };
-
-export interface ActiveTeamSummary {
-  id: string;
-  teamName: string;
-  orgName: string | null;
-  displayName: string;
-}
-
-export interface DirectChatFamilyTarget {
-  kind: "p" | "m";
-  id: string;
-  name: string;
-  groupKey: AttendanceGroupKey;
-  uniformNumber?: string | null;
-  role?: string | null;
-}
-
-export interface DirectChatEventRosterEntry {
-  kind: "p" | "m";
-  id: string;
-  name: string;
-  groupKey: AttendanceGroupKey;
-  status: NormalizedAttendanceBucket;
-  statusMark: string;
-  statusLabel: string;
-  hasCar: boolean;
-}
-
-export interface DirectChatEventSummary {
-  id: string;
-  teamId: string;
-  title: string;
-  dateLabel: string;
-  timeLabel: string;
-  isoDate: string;
-  location: string | null;
-  targetGroup: string | null;
-  dutyGroup: string | null;
-  needsLunch: boolean;
-  importantNotice: string | null;
-  carCount: number;
-  carOfferCount: number;
-  groupCounts: EventGroupAttendanceMap;
-  familyStatuses: Array<{
-    target: DirectChatFamilyTarget;
-    status: NormalizedAttendanceBucket;
-    statusMark: string;
-    statusLabel: string;
-  }>;
-  unansweredPlayerNames: string[];
-  rosterEntries: DirectChatEventRosterEntry[];
-}
-
-export interface DirectChatTeamSnapshot {
-  team: ActiveTeamSummary;
-  statusConfig: GroupStatusConfigSummary;
-  familyTargets: DirectChatFamilyTarget[];
-  events: DirectChatEventSummary[];
-}
-
-export type LineAction =
-  | {
-      type: "postback";
-      label: string;
-      data: string;
-      displayText?: string;
-    }
-  | {
-      type: "message";
-      label: string;
-      text: string;
-    }
-  | {
-      type: "uri";
-      label: string;
-      uri: string;
-    };
-
-export interface LineQuickReplyItem {
-  type: "action";
-  action: LineAction;
-}
-
-export interface LineQuickReply {
-  items: LineQuickReplyItem[];
-}
-
-export interface LineFlexMessage {
-  type: "flex";
-  altText: string;
-  contents: Record<string, unknown>;
-  quickReply?: LineQuickReply;
-}
-
-export interface LineTextMessage {
-  type: "text";
-  text: string;
-  quickReply?: LineQuickReply;
-}
-
-export type LineReplyMessage = LineFlexMessage | LineTextMessage;
-
-// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-// 文字列・URL・ステータス共通ユーティリティ
-// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
-export function safeFlexText(raw: string | null | undefined, fallback = "-"): string {
-  const cleaned = (raw ?? "").trim();
-  return cleaned.length > 0 ? cleaned : fallback;
-}
-
-export function truncateLabel(raw: string, maxLen: number): string {
-  const clean = raw.trim();
-  if (clean.length <= maxLen) return clean;
-  if (maxLen <= 1) return clean.slice(0, maxLen);
-  return `${clean.slice(0, maxLen - 1)}…`;
-}
-
-export function normalizeChatBucket(
-  raw: string | null | undefined
-): NormalizedAttendanceBucket {
-  switch ((raw || "").trim()) {
-    case "duty":
-      return "duty";
-    case "help":
-    case "present":
-      return "help";
-    case "setup":
-    case "late":
-    case "partial":
-      return "setup";
-    case "game":
-      return "game";
-    case "absent":
-      return "absent";
-    default:
-      return "pending";
-  }
-}
-
-export function resolveStatusBadgeInfo(
-  groupKey: AttendanceGroupKey,
-  status: NormalizedAttendanceBucket,
-  config: GroupStatusConfigSummary
-): { mark: string; label: string; isAttending: boolean } {
-  if (status === "pending") {
-    return { mark: "⏳", label: "未回答", isAttending: false };
-  }
-  const items = config[groupKey] || [];
-  const found = items.find((it) => it.id === status);
-  if (found) {
-    return {
-      mark: found.mark,
-      label: found.label,
-      isAttending: status !== "absent",
-    };
-  }
-  if (status === "absent") {
-    return { mark: "×", label: "欠席", isAttending: false };
-  }
-  return { mark: "◎", label: "参加", isAttending: true };
-}
-
-export function resolveEnabledStatusOptionsForGroup(
-  groupKey: AttendanceGroupKey,
-  config: GroupStatusConfigSummary
-): GroupStatusLabelItem[] {
-  const items = (config[groupKey] || []).filter((it) => it.enabled);
-  if (items.length > 0) return items;
-  return [
-    { id: "duty", mark: "◎", label: "出席", enabled: true },
-    { id: "absent", mark: "×", label: "欠席", enabled: true },
-  ];
-}
-
-/**
- * 「全員まとめて参加」時に各メンバーへ割り当てる既定の参加ステータスを決定する。
- * - 選手：有効な先頭の参加ステータス（通常 `duty` = ◎出席）
- * - 大人（母/父/スタッフ）：意図せず「◎当番」へ入らないよう `help`（○ヘルプ／指導参加）が有効なら優先し、なければ先頭の参加ステータス
- */
-export function resolveDefaultAttendStatusForGroup(
-  groupKey: AttendanceGroupKey,
-  config: GroupStatusConfigSummary
-): ChatAttendanceStatusValue {
-  const enabledNonAbsent = resolveEnabledStatusOptionsForGroup(
-    groupKey,
-    config
-  ).filter((it) => it.id !== "absent");
-
-  if (groupKey !== "player") {
-    const helpOpt = enabledNonAbsent.find((it) => it.id === "help");
-    if (helpOpt) return helpOpt.id;
-  }
-  if (enabledNonAbsent.length > 0) {
-    return enabledNonAbsent[0].id;
-  }
-  return groupKey === "player" ? "duty" : "help";
-}
-
-export function buildLiffAppUrl(
-  env: Pick<
-    WorkerEnv,
-    | "NEXT_PUBLIC_LINE_MINIAPP_URL"
-    | "LINE_MINIAPP_URL"
-    | "NEXT_PUBLIC_LIFF_ID"
-    | "LIFF_ID"
-    | "BETTER_AUTH_URL"
-    | "NEXT_PUBLIC_API_URL"
-  >,
-  subPath = "",
-  teamId?: string | null
-): string {
-  const cleanSub = subPath
-    ? subPath.startsWith("/")
-      ? subPath
-      : `/${subPath}`
-    : "";
-  const query =
-    teamId && teamId.trim()
-      ? `?teamId=${encodeURIComponent(teamId.trim())}`
-      : "";
-
-  const miniAppUrl = (
-    env.NEXT_PUBLIC_LINE_MINIAPP_URL ||
-    env.LINE_MINIAPP_URL ||
-    ""
-  )
-    .trim()
-    .replace(/\/+$/, "");
-  if (miniAppUrl && /^https:\/\//i.test(miniAppUrl)) {
-    return `${miniAppUrl}${cleanSub}${query}`;
-  }
-
-  const liffId = (env.NEXT_PUBLIC_LIFF_ID || env.LIFF_ID || "").trim();
-  if (liffId) {
-    return `https://liff.line.me/${encodeURIComponent(liffId)}${cleanSub}${query}`;
-  }
-
-  const origin = (
-    env.BETTER_AUTH_URL ||
-    env.NEXT_PUBLIC_API_URL ||
-    "https://iscorecloud.com"
-  )
-    .trim()
-    .replace(/\/+$/, "");
-  return `${origin}/liff${cleanSub}${query}`;
-}
-
-// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-// キーワード判定（純粋関数）
-// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
-export function parseDirectChatIntent(rawText: string): DirectChatIntent {
-  const normalized = (rawText || "")
-    .normalize("NFKC")
-    .trim()
-    .toLowerCase();
-
-  if (!normalized) return "menu";
-
-  // 1. 未回答チェック
-  if (
-    /(未回答|未入力|未提出|リマインド|誰が未|まだの人)/.test(normalized)
-  ) {
-    return "unanswered";
-  }
-
-  // 2. チーム切替
-  if (
-    /(チーム切替|チーム変更|チーム選択|チーム一覧|チームを変|チームを切|^チーム$)/.test(
-      normalized
-    )
-  ) {
-    return "teams";
-  }
-
-  // 3. メニュー・ヘルプ
-  if (
-    /(メニュー|ヘルプ|^help$|使い方|ガイド|スタート|はじめ|\?|？)/.test(
-      normalized
-    )
-  ) {
-    return "menu";
-  }
-
-  // 4. 出欠・予定確認＆回答
-  if (
-    /(出欠|出席|欠席|予定|スケジュール|今週末|今週|来週|次回|次の試合|次の予定|回答|参加|不参加)/.test(
-      normalized
-    )
-  ) {
-    return "attendance";
-  }
-
-  return "unknown";
-}
-
-// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-// Postback エンコード / デコード（300バイト制限厳守）
-// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
-const VALID_POSTBACK_STATUSES = new Set<ChatAttendanceStatusValue>([
-  "duty",
-  "help",
-  "setup",
-  "game",
-  "absent",
-  "pending",
-]);
-
-export function encodeChatPostback(payload: ChatPostbackAction): string {
-  const params = new URLSearchParams();
-  switch (payload.action) {
-    case "events":
-      params.set("a", "ev");
-      params.set("t", payload.teamId);
-      break;
-    case "unanswered":
-      params.set("a", "un");
-      params.set("t", payload.teamId);
-      break;
-    case "detail":
-      params.set("a", "dt");
-      params.set("t", payload.teamId);
-      params.set("e", payload.eventId);
-      break;
-    case "pick":
-      params.set("a", "pk");
-      params.set("t", payload.teamId);
-      params.set("e", payload.eventId);
-      break;
-    case "set":
-      params.set("a", "st");
-      params.set("t", payload.teamId);
-      params.set("e", payload.eventId);
-      params.set("k", payload.targetKind);
-      params.set("id", payload.targetId);
-      params.set("s", payload.status);
-      break;
-    case "set_all":
-      params.set("a", "sa");
-      params.set("t", payload.teamId);
-      params.set("e", payload.eventId);
-      params.set("s", payload.mode);
-      break;
-    case "teams":
-      params.set("a", "tm");
-      break;
-    case "menu":
-      params.set("a", "mn");
-      if (payload.teamId) params.set("t", payload.teamId);
-      break;
-  }
-  const encoded = params.toString();
-  if (encoded.length > MAX_LINE_POSTBACK_BYTES) {
-    throw new Error(`Postback data exceeds ${MAX_LINE_POSTBACK_BYTES} bytes`);
-  }
-  return encoded;
-}
-
-export function decodeChatPostback(raw: string): ChatPostbackAction | null {
-  if (!raw || raw.length > MAX_LINE_POSTBACK_BYTES) return null;
-  try {
-    const params = new URLSearchParams(raw);
-    const a = (params.get("a") || "").trim();
-    const t = (params.get("t") || "").trim();
-    const e = (params.get("e") || "").trim();
-
-    switch (a) {
-      case "ev":
-        return t ? { action: "events", teamId: t } : null;
-      case "un":
-        return t ? { action: "unanswered", teamId: t } : null;
-      case "dt":
-        return t && e ? { action: "detail", teamId: t, eventId: e } : null;
-      case "pk":
-        return t && e ? { action: "pick", teamId: t, eventId: e } : null;
-      case "st": {
-        const k = (params.get("k") || "").trim();
-        const id = (params.get("id") || "").trim();
-        const s = (params.get("s") || "").trim() as ChatAttendanceStatusValue;
-        if (
-          !t ||
-          !e ||
-          !id ||
-          (k !== "p" && k !== "m") ||
-          !VALID_POSTBACK_STATUSES.has(s)
-        ) {
-          return null;
-        }
-        return {
-          action: "set",
-          teamId: t,
-          eventId: e,
-          targetKind: k,
-          targetId: id,
-          status: s,
-        };
-      }
-      case "sa": {
-        const s = (params.get("s") || "").trim();
-        if (!t || !e || (s !== "attend" && s !== "absent")) {
-          return null;
-        }
-        return {
-          action: "set_all",
-          teamId: t,
-          eventId: e,
-          mode: s,
-        };
-      }
-      case "tm":
-        return { action: "teams" };
-      case "mn":
-        return t ? { action: "menu", teamId: t } : { action: "menu" };
-      default:
-        return null;
-    }
-  } catch {
-    return null;
-  }
-}
-
-// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-// Quick Reply ビルダー
-// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
-export function buildStandardQuickReply(params: {
-  teamId?: string | null;
-  hasMultipleTeams?: boolean;
-}): LineQuickReply {
-  const items: LineQuickReplyItem[] = [];
-
-  if (params.teamId) {
-    items.push({
-      type: "action",
-      action: {
-        type: "postback",
-        label: "📅 出欠確認・回答",
-        data: encodeChatPostback({ action: "events", teamId: params.teamId }),
-        displayText: "出欠確認・回答",
-      },
-    });
-    items.push({
-      type: "action",
-      action: {
-        type: "postback",
-        label: "⏳ 未回答チェック",
-        data: encodeChatPostback({
-          action: "unanswered",
-          teamId: params.teamId,
-        }),
-        displayText: "未回答チェック",
-      },
-    });
-  } else {
-    items.push({
-      type: "action",
-      action: {
-        type: "message",
-        label: "📅 出欠確認・回答",
-        text: "出欠",
-      },
-    });
-    items.push({
-      type: "action",
-      action: {
-        type: "message",
-        label: "⏳ 未回答チェック",
-        text: "未回答",
-      },
-    });
-  }
-
-  if (params.hasMultipleTeams) {
-    items.push({
-      type: "action",
-      action: {
-        type: "postback",
-        label: "🔄 チーム切替",
-        data: encodeChatPostback({ action: "teams" }),
-        displayText: "チーム切替",
-      },
-    });
-  }
-
-  items.push({
-    type: "action",
-    action: params.teamId
-      ? {
-          type: "postback",
-          label: "❓ メニュー",
-          data: encodeChatPostback({ action: "menu", teamId: params.teamId }),
-          displayText: "メニュー",
-        }
-      : {
-          type: "message",
-          label: "❓ メニュー",
-          text: "メニュー",
-        },
-  });
-
-  return { items };
-}
-
-// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-// Flex Message UI ビルダー（A-3 ソリッド規格）
-// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
-function buildDarkHeader(params: {
-  eyebrow: string;
-  title: string;
-  subtitle?: string | null;
-  accentColor?: string;
-}): Record<string, unknown> {
-  const accent = params.accentColor || COLOR_PRIMARY;
-  const headerContents: Record<string, unknown>[] = [
-    {
-      type: "text",
-      text: safeFlexText(params.eyebrow),
-      size: "xs",
-      weight: "bold",
-      color: accent === COLOR_LINE_GREEN ? "#4ADE80" : "#93C5FD",
-      wrap: true,
-    },
-    {
-      type: "text",
-      text: safeFlexText(params.title),
-      size: "md",
-      weight: "bold",
-      color: COLOR_DARK_TEXT,
-      wrap: true,
-      margin: "xs",
-    },
-  ];
-  if (params.subtitle && params.subtitle.trim()) {
-    headerContents.push({
-      type: "text",
-      text: params.subtitle.trim(),
-      size: "xs",
-      color: COLOR_DARK_SUB,
-      wrap: true,
-      margin: "xs",
-    });
-  }
-  return {
-    type: "box",
-    layout: "vertical",
-    backgroundColor: COLOR_DARK_CAP,
-    paddingAll: "14px",
-    borderColor: accent,
-    contents: headerContents,
-  };
-}
-
-function buildAccentBar(color: string): Record<string, unknown> {
-  return {
-    type: "box",
-    layout: "vertical",
-    height: "3px",
-    backgroundColor: color,
-    contents: [],
-  };
-}
 
 function resolveButtonColorForStatus(
   statusId: ChatAttendanceStatusValue,
@@ -687,6 +115,10 @@ function resolveButtonColorForStatus(
   return isSelected ? "#0F172A" : "#334155";
 }
 
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// Flex Message ビルダー（未連携・全部入りメニュー・チーム切替・出欠）
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
 export function buildUnlinkedUserFlexMessage(
   appUrl: string,
   isFollowEvent = false
@@ -695,8 +127,8 @@ export function buildUnlinkedUserFlexMessage(
     ? "友だち追加ありがとうございます！"
     : "チーム連携がまだ完了していません";
   const bodyLines = isFollowEvent
-    ? "iScoreCloud公式LINEでは、トーク上からチームの出欠確認・未回答チェック・1タップ出欠回答ができます。\nまずは下のボタンからアプリを開いてチームに参加（またはログイン）してください。"
-    : "このLINEアカウントに紐づく承認済みチームが見つかりませんでした。\n下のボタンからアプリを開き、チーム招待リンクでの参加（または承認完了）後に「出欠」と送ってください。";
+    ? "iScoreCloud公式LINEでは、トーク上から出欠確認＆1タップ回答・今週末まとめ・配車・試合結果・当番・お知らせ確認まで完結できます。\nまずは下のボタンからアプリを開いてチームに参加（またはログイン）してください。"
+    : "このLINEアカウントに紐づく承認済みチームが見つかりませんでした。\n下のボタンからアプリを開き、チーム招待リンクでの参加（または承認完了）後に「メニュー」と送ってください。";
 
   return {
     type: "flex",
@@ -769,41 +201,77 @@ export function buildMenuFlexMessage(params: {
       : "⚾ iScoreCloud チャットメニュー";
 
   const leadText = params.isFallback
-    ? "下のボタンをタップするか、「出欠」「未回答」「予定」などのキーワードを送ると、トーク上で確認・1タップ回答ができます。"
-    : "下のボタンから、直近予定の出欠確認や1タップ出欠回答がすぐに行えます。";
+    ? "下のボタンをタップするか、「今週末」「出欠」「配車」「試合」「当番」「お知らせ」などのキーワードを送るだけで確認・回答できます。"
+    : "知りたい項目を1タップしてください。トーク上ですぐに確認・回答できます。";
 
-  const footerButtons: Record<string, unknown>[] = [
-    {
-      type: "button",
-      style: "primary",
-      color: COLOR_LINE_GREEN,
-      height: "sm",
-      action: {
-        type: "postback",
-        label: "📅 出欠確認・1タップ回答",
-        data: encodeChatPostback({ action: "events", teamId: params.team.id }),
-        displayText: "出欠確認・回答",
+  const makeRow = (
+    left: { label: string; action: TeamScopedMenuAction; displayText: string; color?: string },
+    right: { label: string; action: TeamScopedMenuAction; displayText: string; color?: string }
+  ): Record<string, unknown> => ({
+    type: "box",
+    layout: "horizontal",
+    spacing: "xs",
+    contents: [
+      {
+        type: "button",
+        style: left.color ? "primary" : "secondary",
+        ...(left.color ? { color: left.color } : {}),
+        height: "sm",
+        flex: 1,
+        adjustMode: "shrink-to-fit",
+        action: {
+          type: "postback",
+          label: truncateLabel(left.label, 14),
+          data: encodeChatPostback({ action: left.action, teamId: params.team.id }),
+          displayText: left.displayText,
+        },
       },
-    },
-    {
-      type: "button",
-      style: "primary",
-      color: COLOR_PRIMARY,
-      height: "sm",
-      action: {
-        type: "postback",
-        label: "⏳ 未回答メンバー確認",
-        data: encodeChatPostback({
-          action: "unanswered",
-          teamId: params.team.id,
-        }),
-        displayText: "未回答チェック",
+      {
+        type: "button",
+        style: right.color ? "primary" : "secondary",
+        ...(right.color ? { color: right.color } : {}),
+        height: "sm",
+        flex: 1,
+        adjustMode: "shrink-to-fit",
+        action: {
+          type: "postback",
+          label: truncateLabel(right.label, 14),
+          data: encodeChatPostback({ action: right.action, teamId: params.team.id }),
+          displayText: right.displayText,
+        },
       },
-    },
+    ],
+  });
+
+  const footerContents: Record<string, unknown>[] = [
+    makeRow(
+      { label: "🎒 今週末まとめ", action: "weekend", displayText: "今週末まとめ", color: COLOR_LINE_GREEN },
+      { label: "📅 出欠・1タップ", action: "events", displayText: "出欠確認・回答", color: COLOR_PRIMARY }
+    ),
+    makeRow(
+      { label: "🚗 配車確認", action: "carpool", displayText: "配車確認", color: COLOR_TEAL },
+      { label: "⚾ 試合結果・予定", action: "matches", displayText: "試合結果・予定", color: COLOR_PRIMARY }
+    ),
+    makeRow(
+      { label: "🧢 当番・役割", action: "duty", displayText: "当番・役割" },
+      { label: "📢 お知らせ・未読", action: "notices", displayText: "お知らせ確認" }
+    ),
+    makeRow(
+      { label: "🏟️ 球場マップ", action: "venues", displayText: "球場・駐車場" },
+      { label: "⏳ 未回答チェック", action: "unanswered", displayText: "未回答チェック" }
+    ),
+    makeRow(
+      { label: "💴 集金・会費", action: "fees", displayText: "集金・会費確認" },
+      { label: "📊 個人成績", action: "stats", displayText: "個人成績確認" }
+    ),
+    makeRow(
+      { label: "🎉 特別イベント", action: "special_events", displayText: "特別イベント" },
+      { label: "❓ ルール・FAQ", action: "faq_rules", displayText: "ルール・FAQ" }
+    ),
   ];
 
   if (params.hasMultipleTeams) {
-    footerButtons.push({
+    footerContents.push({
       type: "button",
       style: "secondary",
       height: "sm",
@@ -816,7 +284,7 @@ export function buildMenuFlexMessage(params: {
     });
   }
 
-  footerButtons.push({
+  footerContents.push({
     type: "button",
     style: "secondary",
     height: "sm",
@@ -829,7 +297,7 @@ export function buildMenuFlexMessage(params: {
 
   return {
     type: "flex",
-    altText: `【${params.team.displayName}】出欠確認・回答メニュー`,
+    altText: `【${params.team.displayName}】チャットメニュー`,
     contents: {
       type: "bubble",
       header: buildDarkHeader({
@@ -846,41 +314,15 @@ export function buildMenuFlexMessage(params: {
           {
             type: "box",
             layout: "vertical",
-            paddingAll: "14px",
+            paddingAll: "12px",
             spacing: "sm",
             contents: [
               {
                 type: "text",
                 text: leadText,
-                size: "sm",
+                size: "xs",
                 color: COLOR_TEXT,
                 wrap: true,
-              },
-              {
-                type: "box",
-                layout: "vertical",
-                backgroundColor: COLOR_SURFACE,
-                cornerRadius: "8px",
-                paddingAll: "10px",
-                margin: "sm",
-                spacing: "xs",
-                contents: [
-                  {
-                    type: "text",
-                    text: "💬 対応キーワード",
-                    size: "xs",
-                    weight: "bold",
-                    color: COLOR_MUTED,
-                  },
-                  {
-                    type: "text",
-                    text: "「出欠」「予定」「未回答」「チーム」「メニュー」",
-                    size: "xs",
-                    weight: "bold",
-                    color: COLOR_TEXT,
-                    wrap: true,
-                  },
-                ],
               },
             ],
           },
@@ -889,9 +331,9 @@ export function buildMenuFlexMessage(params: {
       footer: {
         type: "box",
         layout: "vertical",
-        spacing: "sm",
-        paddingAll: "12px",
-        contents: footerButtons,
+        spacing: "xs",
+        paddingAll: "10px",
+        contents: footerContents,
       },
     },
     quickReply: buildStandardQuickReply({
@@ -901,17 +343,29 @@ export function buildMenuFlexMessage(params: {
   };
 }
 
+const TEAM_PICKER_TITLE_BY_ACTION: Record<TeamScopedMenuAction, string> = {
+  weekend: "今週末まとめを見るチームを選択",
+  events: "出欠確認・回答するチームを選択",
+  unanswered: "未回答を確認するチームを選択",
+  carpool: "配車を確認するチームを選択",
+  matches: "試合結果・予定を見るチームを選択",
+  duty: "当番・役割を確認するチームを選択",
+  notices: "お知らせを見るチームを選択",
+  venues: "球場・アクセスを見るチームを選択",
+  fees: "集金・会費を確認するチームを選択",
+  stats: "成績を確認するチームを選択",
+  special_events: "特別イベントを見るチームを選択",
+  faq_rules: "ルール・FAQを見るチームを選択",
+  menu: "表示するチームを選択",
+};
+
 export function buildTeamPickerFlexMessage(params: {
   teams: ActiveTeamSummary[];
-  targetAction: "events" | "unanswered" | "menu";
+  targetAction: TeamScopedMenuAction;
   appUrl: string;
 }): LineFlexMessage {
   const actionTitle =
-    params.targetAction === "unanswered"
-      ? "未回答を確認するチームを選択"
-      : params.targetAction === "menu"
-        ? "表示するチームを選択"
-        : "出欠確認・回答するチームを選択";
+    TEAM_PICKER_TITLE_BY_ACTION[params.targetAction] || "チームを選択";
 
   const buttons: Record<string, unknown>[] = params.teams
     .slice(0, 8)
@@ -1004,7 +458,6 @@ function buildEventBubble(params: {
 
   const bodyItems: Record<string, unknown>[] = [];
 
-  // 特記事項があれば最上部に強調
   if (ev.importantNotice && ev.importantNotice.trim()) {
     bodyItems.push({
       type: "box",
@@ -1025,7 +478,6 @@ function buildEventBubble(params: {
     });
   }
 
-  // チーム全体の出欠集計
   const pc = ev.groupCounts.player;
   const adultPresent =
     ev.groupCounts.mother.present +
@@ -1089,7 +541,6 @@ function buildEventBubble(params: {
     contents: summaryRows,
   });
 
-  // 自分・家族の現在ステータス
   if (ev.familyStatuses.length > 0) {
     const familyRows: Record<string, unknown>[] = [
       {
@@ -1144,7 +595,6 @@ function buildEventBubble(params: {
     });
   }
 
-  // フッター：1タップ出欠回答ボタン
   const footerContents: Record<string, unknown>[] = [];
 
   if (ev.familyStatuses.length === 1) {
@@ -1153,7 +603,6 @@ function buildEventBubble(params: {
       single.target.groupKey,
       statusConfig
     );
-    // 1行に最大3つ（参加系先頭1〜2個 + 欠席）を並べて真の1タップ回答にする
     const nonAbsent = options.filter((o) => o.id !== "absent");
     const absentOpt = options.find((o) => o.id === "absent") || {
       id: "absent" as const,
@@ -1456,7 +905,6 @@ export function buildFamilyPickerFlexMessage(params: {
             ? COLOR_ABSENT
             : "#059669";
 
-      // 3個ずつ行に分割して崩れ防止
       const rows: GroupStatusLabelItem[][] = [];
       for (let i = 0; i < options.length; i += 3) {
         rows.push(options.slice(i, i + 3));
@@ -1686,7 +1134,6 @@ export function buildAttendanceConfirmFlexMessage(params: {
     },
   ];
 
-  // ほかに未回答の家族がいれば案内する
   const remainingUnanswered = ev.familyStatuses.filter(
     (fs) => fs.status === "pending"
   );
@@ -1822,12 +1269,6 @@ export function buildAttendanceConfirmFlexMessage(params: {
       hasMultipleTeams,
     }),
   };
-}
-
-function formatNameList(names: string[], limit = 18): string {
-  if (names.length === 0) return "なし";
-  if (names.length <= limit) return names.join("・");
-  return `${names.slice(0, limit).join("・")} ほか${names.length - limit}名`;
 }
 
 export function buildEventDetailFlexMessage(params: {
@@ -2287,6 +1728,7 @@ async function resolveLineUserActiveTeams(
       id: teams.id,
       name: teams.name,
       year: teams.year,
+      organizationId: teams.organizationId,
       orgName: organizations.name,
     })
     .from(teams)
@@ -2300,6 +1742,7 @@ async function resolveLineUserActiveTeams(
       id: t.id,
       teamName: t.name,
       orgName: t.orgName || null,
+      organizationId: t.organizationId || null,
       displayName: t.orgName ? `${t.orgName}（${t.name}）` : t.name,
     }));
 
@@ -2460,7 +1903,6 @@ async function loadDirectChatTeamSnapshot(params: {
     return "father";
   };
 
-  // 本人・家族の回答対象を特定（選手優先、次いで保護者/スタッフ本人）
   const ownMembers = rosterMembersRaw.filter(
     (m) =>
       m.userId &&
@@ -2613,6 +2055,7 @@ async function loadDirectChatTeamSnapshot(params: {
       targetGroup: ev.targetGroup || null,
       dutyGroup: ev.dutyGroup || null,
       needsLunch: Boolean(ev.needsLunch),
+      needsSnack: Boolean(ev.needsSnack),
       importantNotice: ev.importantNotice || null,
       carCount: carCountByEvent.get(ev.id) || 0,
       carOfferCount,
@@ -2631,9 +2074,6 @@ async function loadDirectChatTeamSnapshot(params: {
   };
 }
 
-/**
- * 出欠1件を非破壊 Upsert（既存の carId / hasCar / comment / selectedGroupId を保持）
- */
 async function upsertDirectChatAttendanceRecord(params: {
   d1: D1Database;
   eventId: string;
@@ -2732,42 +2172,144 @@ async function upsertDirectChatAttendanceRecord(params: {
 }
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-// LINE Reply API 送信
+// チーム向け機能ディスパッチ共通関数
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-export async function sendLineReplyMessages(
-  replyToken: string,
-  messages: LineReplyMessage[],
-  accessToken: string
-): Promise<{ success: boolean; error?: string }> {
-  if (!replyToken || !accessToken || messages.length === 0) {
-    return { success: false, error: "Missing replyToken, accessToken, or messages" };
+async function executeTeamFeatureAction(params: {
+  action: TeamScopedMenuAction;
+  team: ActiveTeamSummary;
+  env: WorkerEnv;
+  candidateUserIds: string[];
+  validDbUserId: string | null;
+  hasMultipleTeams: boolean;
+  now: Date;
+  rawText?: string;
+  explicitQuery?: string;
+}): Promise<LineFlexMessage | null> {
+  const {
+    action,
+    team,
+    env,
+    candidateUserIds,
+    validDbUserId,
+    hasMultipleTeams,
+    now,
+    rawText,
+    explicitQuery,
+  } = params;
+  const scheduleUrl = buildLiffAppUrl(env, "/schedule", team.id);
+
+  if (action === "menu") {
+    return buildMenuFlexMessage({
+      team,
+      hasMultipleTeams,
+      appUrl: scheduleUrl,
+    });
   }
 
-  try {
-    const res = await fetch("https://api.line.me/v2/bot/message/reply", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${accessToken}`,
-      },
-      body: JSON.stringify({
-        replyToken,
-        messages: messages.slice(0, 5),
-      }),
-    });
+  // 出欠・家族情報が必要な機能はスナップショットを読み込む
+  const needsSnapshot =
+    action === "events" ||
+    action === "unanswered" ||
+    action === "weekend" ||
+    action === "carpool" ||
+    action === "matches" ||
+    action === "duty" ||
+    action === "venues" ||
+    action === "fees" ||
+    action === "stats" ||
+    action === "special_events";
 
-    if (!res.ok) {
-      const errBody = await res.text();
-      console.error(`[LINE Reply Error]: ${res.status} - ${errBody}`);
-      return { success: false, error: `LINE Reply Error: ${res.status}` };
-    }
+  const snapshot = needsSnapshot
+    ? await loadDirectChatTeamSnapshot({
+        d1: env.DB,
+        team,
+        candidateUserIds,
+        now,
+      })
+    : null;
 
-    return { success: true };
-  } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : "Unknown network error";
-    console.error(`[LINE Reply Exception]: ${msg}`);
-    return { success: false, error: msg };
+  const featureCtx: FeatureHandlerContext = {
+    env,
+    team,
+    candidateUserIds,
+    validDbUserId,
+    hasMultipleTeams,
+    now,
+    snapshot,
+    rawText,
+  };
+
+  switch (action) {
+    case "events":
+      return snapshot
+        ? buildUpcomingEventsCarouselMessage({
+            snapshot,
+            hasMultipleTeams,
+            scheduleUrl,
+          })
+        : null;
+    case "unanswered":
+      return snapshot
+        ? buildUnansweredSummaryMessage({
+            snapshot,
+            hasMultipleTeams,
+            scheduleUrl,
+          })
+        : null;
+    case "weekend":
+      return loadAndBuildWeekendSummaryMessage(featureCtx);
+    case "carpool":
+      return loadAndBuildCarpoolMessage(featureCtx);
+    case "matches":
+      return loadAndBuildMatchesMessage(featureCtx);
+    case "duty":
+      return loadAndBuildDutyMessage(featureCtx);
+    case "notices":
+      return loadAndBuildNoticesMessage(featureCtx);
+    case "venues":
+      return loadAndBuildVenuesMessage(featureCtx);
+    case "fees":
+      return loadAndBuildFeesMessage(featureCtx);
+    case "stats":
+      return loadAndBuildPlayerStatsMessage(featureCtx);
+    case "special_events":
+      return loadAndBuildSpecialEventsMessage(featureCtx);
+    case "faq_rules":
+      return loadAndBuildFaqRulesMessage(featureCtx, explicitQuery);
+  }
+}
+
+function mapIntentToMenuAction(intent: DirectChatIntent): TeamScopedMenuAction | null {
+  switch (intent) {
+    case "weekend":
+      return "weekend";
+    case "attendance":
+      return "events";
+    case "unanswered":
+      return "unanswered";
+    case "carpool":
+      return "carpool";
+    case "matches":
+      return "matches";
+    case "duty":
+      return "duty";
+    case "notices":
+      return "notices";
+    case "venues":
+      return "venues";
+    case "fees":
+      return "fees";
+    case "stats":
+      return "stats";
+    case "special_events":
+      return "special_events";
+    case "faq_rules":
+      return "faq_rules";
+    case "menu":
+      return "menu";
+    default:
+      return null;
   }
 }
 
@@ -2788,7 +2330,6 @@ export async function handleLineDirectUserEvent(
     return;
   }
 
-  // 対応イベント種別のみ処理
   const isFollow = event.type === "follow";
   const isTextMessage =
     event.type === "message" && event.message?.type === "text";
@@ -2803,7 +2344,6 @@ export async function handleLineDirectUserEvent(
     await resolveLineUserActiveTeams(env.DB, lineUserId);
   const rootAppUrl = buildLiffAppUrl(env, "");
 
-  // 未連携・未所属ユーザーは安全にアプリ誘導のみ返却（実チーム情報ゼロ）
   if (activeTeams.length === 0) {
     await sendLineReplyMessages(
       replyToken,
@@ -2855,7 +2395,7 @@ export async function handleLineDirectUserEvent(
         [
           buildTeamPickerFlexMessage({
             teams: activeTeams,
-            targetAction: "events",
+            targetAction: "menu",
             appUrl: rootAppUrl,
           }),
         ],
@@ -2898,31 +2438,57 @@ export async function handleLineDirectUserEvent(
       return;
     }
 
-    const scheduleUrl = buildLiffAppUrl(env, "/schedule", team.id);
-
-    if (action.action === "events" || action.action === "unanswered") {
-      const snapshot = await loadDirectChatTeamSnapshot({
-        d1: env.DB,
-        team,
-        candidateUserIds,
-        now,
-      });
-      if (!snapshot) return;
-      const msg =
-        action.action === "unanswered"
-          ? buildUnansweredSummaryMessage({
-              snapshot,
-              hasMultipleTeams,
-              scheduleUrl,
-            })
-          : buildUpcomingEventsCarouselMessage({
-              snapshot,
-              hasMultipleTeams,
-              scheduleUrl,
-            });
+    // お知らせ 1タップ既読スタンプ
+    if (action.action === "notice_ack") {
+      const msg = await acknowledgeNoticeAndBuildReply(
+        {
+          env,
+          team,
+          candidateUserIds,
+          validDbUserId,
+          hasMultipleTeams,
+          now,
+          snapshot: null,
+        },
+        action.noticeId
+      );
       await sendLineReplyMessages(replyToken, [msg], accessToken);
       return;
     }
+
+    // チーム共通メニュー系アクション一括処理
+    if (
+      action.action === "weekend" ||
+      action.action === "events" ||
+      action.action === "unanswered" ||
+      action.action === "carpool" ||
+      action.action === "matches" ||
+      action.action === "duty" ||
+      action.action === "notices" ||
+      action.action === "venues" ||
+      action.action === "fees" ||
+      action.action === "stats" ||
+      action.action === "special_events" ||
+      action.action === "faq_rules"
+    ) {
+      const msg = await executeTeamFeatureAction({
+        action: action.action,
+        team,
+        env,
+        candidateUserIds,
+        validDbUserId,
+        hasMultipleTeams,
+        now,
+        explicitQuery:
+          action.action === "faq_rules" ? action.query : undefined,
+      });
+      if (msg) {
+        await sendLineReplyMessages(replyToken, [msg], accessToken);
+      }
+      return;
+    }
+
+    const scheduleUrl = buildLiffAppUrl(env, "/schedule", team.id);
 
     if (action.action === "detail" || action.action === "pick") {
       const snapshot = await loadDirectChatTeamSnapshot({
@@ -2997,7 +2563,6 @@ export async function handleLineDirectUserEvent(
         return;
       }
 
-      // 厳格認可：本人・家族対象リストに含まれている場合のみ更新を許可
       const authorizedTarget = snapshot.familyTargets.find(
         (t) => t.kind === action.targetKind && t.id === action.targetId
       );
@@ -3153,7 +2718,8 @@ export async function handleLineDirectUserEvent(
 
   // 3. テキストキーワード応答
   if (isTextMessage) {
-    const intent = parseDirectChatIntent(event.message?.text || "");
+    const rawText = event.message?.text || "";
+    const intent = parseDirectChatIntent(rawText);
 
     if (intent === "teams") {
       if (hasMultipleTeams) {
@@ -3162,7 +2728,7 @@ export async function handleLineDirectUserEvent(
           [
             buildTeamPickerFlexMessage({
               teams: activeTeams,
-              targetAction: "events",
+              targetAction: "menu",
               appUrl: rootAppUrl,
             }),
           ],
@@ -3185,14 +2751,15 @@ export async function handleLineDirectUserEvent(
       return;
     }
 
-    if (intent === "attendance" || intent === "unanswered") {
+    const mappedAction = mapIntentToMenuAction(intent);
+    if (mappedAction && mappedAction !== "menu") {
       if (hasMultipleTeams) {
         await sendLineReplyMessages(
           replyToken,
           [
             buildTeamPickerFlexMessage({
               teams: activeTeams,
-              targetAction: intent === "unanswered" ? "unanswered" : "events",
+              targetAction: mappedAction,
               appUrl: rootAppUrl,
             }),
           ],
@@ -3201,29 +2768,19 @@ export async function handleLineDirectUserEvent(
         return;
       }
 
-      const team = activeTeams[0];
-      const scheduleUrl = buildLiffAppUrl(env, "/schedule", team.id);
-      const snapshot = await loadDirectChatTeamSnapshot({
-        d1: env.DB,
-        team,
+      const msg = await executeTeamFeatureAction({
+        action: mappedAction,
+        team: activeTeams[0],
+        env,
         candidateUserIds,
+        validDbUserId,
+        hasMultipleTeams: false,
         now,
+        rawText,
       });
-      if (!snapshot) return;
-
-      const msg =
-        intent === "unanswered"
-          ? buildUnansweredSummaryMessage({
-              snapshot,
-              hasMultipleTeams: false,
-              scheduleUrl,
-            })
-          : buildUpcomingEventsCarouselMessage({
-              snapshot,
-              hasMultipleTeams: false,
-              scheduleUrl,
-            });
-      await sendLineReplyMessages(replyToken, [msg], accessToken);
+      if (msg) {
+        await sendLineReplyMessages(replyToken, [msg], accessToken);
+      }
       return;
     }
 

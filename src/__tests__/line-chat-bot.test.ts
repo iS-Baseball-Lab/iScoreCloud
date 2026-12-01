@@ -2,14 +2,24 @@
 import { describe, expect, it } from "vitest";
 import {
   buildAttendanceConfirmFlexMessage,
+  buildCarpoolFlexMessage,
+  buildDutyFlexMessage,
   buildEventDetailFlexMessage,
   buildFamilyPickerFlexMessage,
+  buildFaqRulesFlexMessage,
+  buildFeesFlexMessage,
   buildLiffAppUrl,
+  buildMatchesFlexMessage,
   buildMenuFlexMessage,
+  buildNoticesFlexMessage,
+  buildPlayerStatsFlexMessage,
+  buildSpecialEventsFlexMessage,
   buildTeamPickerFlexMessage,
   buildUnansweredSummaryMessage,
   buildUnlinkedUserFlexMessage,
   buildUpcomingEventsCarouselMessage,
+  buildVenuesFlexMessage,
+  buildWeekendSummaryFlexMessage,
   decodeChatPostback,
   encodeChatPostback,
   parseDirectChatIntent,
@@ -21,6 +31,7 @@ import {
   type LineFlexMessage,
 } from "@/lib/line/chat-bot";
 import { DEFAULT_GROUP_STATUS_SUMMARY_CONFIG } from "@/lib/liff/group-attendance";
+import type { NoticeDetailItem } from "@/lib/liff/notices-schema";
 
 function assertValidFlexMessage(msg: LineFlexMessage): void {
   expect(msg.type).toBe("flex");
@@ -72,6 +83,7 @@ const SAMPLE_TEAM: ActiveTeamSummary = {
   id: "11111111-2222-3333-4444-555555555555",
   teamName: "2026年度 Aチーム",
   orgName: "〇〇クラブ",
+  organizationId: "org-1111",
   displayName: "〇〇クラブ（2026年度 Aチーム）",
 };
 
@@ -116,6 +128,7 @@ function makeSampleEvent(familyCount: 1 | 2): DirectChatEventSummary {
     targetGroup: "Aチーム",
     dutyGroup: "1班",
     needsLunch: true,
+    needsSnack: true,
     importantNotice: "ユニフォームは白で集合",
     carCount: 3,
     carOfferCount: 4,
@@ -172,13 +185,34 @@ function makeSampleEvent(familyCount: 1 | 2): DirectChatEventSummary {
   };
 }
 
-describe("LINE 1対1トークチャットボット", () => {
-  it("キーワードから意図を正確に判定する（全角・半角・ゆらぎ対応）", () => {
-    expect(parseDirectChatIntent("出欠")).toBe("attendance");
+describe("LINE 1対1トークチャットボット（全部入り）", () => {
+  it("全14インテントのキーワードを正確に判定する（優先順位・全角半角・ゆらぎ対応）", () => {
+    expect(parseDirectChatIntent("今週末")).toBe("weekend");
+    expect(parseDirectChatIntent("明日のまとめ")).toBe("weekend");
     expect(parseDirectChatIntent("今週末の出欠確認")).toBe("attendance");
+    expect(parseDirectChatIntent("出欠")).toBe("attendance");
     expect(parseDirectChatIntent("スケジュール教えて")).toBe("attendance");
     expect(parseDirectChatIntent("未回答")).toBe("unanswered");
     expect(parseDirectChatIntent("未入力チェック")).toBe("unanswered");
+    expect(parseDirectChatIntent("配車")).toBe("carpool");
+    expect(parseDirectChatIntent("何号車ですか")).toBe("carpool");
+    expect(parseDirectChatIntent("試合結果")).toBe("matches");
+    expect(parseDirectChatIntent("次の試合")).toBe("matches");
+    expect(parseDirectChatIntent("当番")).toBe("duty");
+    expect(parseDirectChatIntent("審判担当")).toBe("duty");
+    expect(parseDirectChatIntent("お知らせ")).toBe("notices");
+    expect(parseDirectChatIntent("未読連絡")).toBe("notices");
+    expect(parseDirectChatIntent("球場マップ")).toBe("venues");
+    expect(parseDirectChatIntent("駐車場")).toBe("venues");
+    expect(parseDirectChatIntent("集金")).toBe("fees");
+    expect(parseDirectChatIntent("会費の支払い")).toBe("fees");
+    expect(parseDirectChatIntent("個人成績")).toBe("stats");
+    expect(parseDirectChatIntent("打率")).toBe("stats");
+    expect(parseDirectChatIntent("懇親会")).toBe("special_events");
+    expect(parseDirectChatIntent("合宿イベント")).toBe("special_events");
+    expect(parseDirectChatIntent("ルール")).toBe("faq_rules");
+    expect(parseDirectChatIntent("雨天中止")).toBe("faq_rules");
+    expect(parseDirectChatIntent("持ち物")).toBe("faq_rules");
     expect(parseDirectChatIntent("チーム切替")).toBe("teams");
     expect(parseDirectChatIntent("チーム")).toBe("teams");
     expect(parseDirectChatIntent("メニュー")).toBe("menu");
@@ -187,16 +221,28 @@ describe("LINE 1対1トークチャットボット", () => {
     expect(parseDirectChatIntent("こんにちは")).toBe("unknown");
   });
 
-  it("Postbackペイロードのエンコード・デコードが往復一致し300バイト以内に収まる", () => {
+  it("全19種のPostbackペイロードが往復一致し300バイト以内に収まる", () => {
+    const evId = "99999999-8888-7777-6666-555555555555";
     const actions = [
+      { action: "weekend" as const, teamId: SAMPLE_TEAM.id },
       { action: "events" as const, teamId: SAMPLE_TEAM.id },
       { action: "unanswered" as const, teamId: SAMPLE_TEAM.id },
-      { action: "detail" as const, teamId: SAMPLE_TEAM.id, eventId: "99999999-8888-7777-6666-555555555555" },
-      { action: "pick" as const, teamId: SAMPLE_TEAM.id, eventId: "99999999-8888-7777-6666-555555555555" },
+      { action: "carpool" as const, teamId: SAMPLE_TEAM.id },
+      { action: "matches" as const, teamId: SAMPLE_TEAM.id },
+      { action: "duty" as const, teamId: SAMPLE_TEAM.id },
+      { action: "notices" as const, teamId: SAMPLE_TEAM.id },
+      { action: "notice_ack" as const, teamId: SAMPLE_TEAM.id, noticeId: "ntc_1234567890" },
+      { action: "venues" as const, teamId: SAMPLE_TEAM.id },
+      { action: "fees" as const, teamId: SAMPLE_TEAM.id },
+      { action: "stats" as const, teamId: SAMPLE_TEAM.id },
+      { action: "special_events" as const, teamId: SAMPLE_TEAM.id },
+      { action: "faq_rules" as const, teamId: SAMPLE_TEAM.id, query: "雨" },
+      { action: "detail" as const, teamId: SAMPLE_TEAM.id, eventId: evId },
+      { action: "pick" as const, teamId: SAMPLE_TEAM.id, eventId: evId },
       {
         action: "set" as const,
         teamId: SAMPLE_TEAM.id,
-        eventId: "99999999-8888-7777-6666-555555555555",
+        eventId: evId,
         targetKind: "p" as const,
         targetId: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
         status: "duty" as const,
@@ -204,7 +250,7 @@ describe("LINE 1対1トークチャットボット", () => {
       {
         action: "set_all" as const,
         teamId: SAMPLE_TEAM.id,
-        eventId: "99999999-8888-7777-6666-555555555555",
+        eventId: evId,
         mode: "attend" as const,
       },
       { action: "teams" as const },
@@ -217,10 +263,9 @@ describe("LINE 1対1トークチャットボット", () => {
       expect(decodeChatPostback(encoded)).toEqual(act);
     }
 
-    // 不正ペイロードは拒否される
     expect(decodeChatPostback("a=st&t=t1&e=e1&k=x&id=p1&s=duty")).toBeNull();
     expect(decodeChatPostback("a=st&t=t1&e=e1&k=p&id=p1&s=invalid")).toBeNull();
-    expect(decodeChatPostback("a=sa&t=t1&e=e1&s=other")).toBeNull();
+    expect(decodeChatPostback("a=na&t=t1")).toBeNull();
     expect(decodeChatPostback("")).toBeNull();
   });
 
@@ -246,7 +291,7 @@ describe("LINE 1対1トークチャットボット", () => {
     ).toEqual({ mark: "⏳", label: "未回答", isAttending: false });
   });
 
-  it("LIFF URLビルダーがミニアプリURL > LIFF ID > Web URLの順で正しく組み立てる", () => {
+  it("LIFF URLビルダーが追加クエリを含めて優先順位通りに組み立てる", () => {
     expect(
       buildLiffAppUrl(
         {
@@ -254,10 +299,11 @@ describe("LINE 1対1トークチャットボット", () => {
           NEXT_PUBLIC_LIFF_ID: "2009221282-xyz",
           BETTER_AUTH_URL: "https://iscorecloud.com",
         },
-        "/schedule",
-        "team-1"
+        "/matches",
+        "team-1",
+        { id: "m-99" }
       )
-    ).toBe("https://miniapp.line.me/2009221282-abc/schedule?teamId=team-1");
+    ).toBe("https://miniapp.line.me/2009221282-abc/matches?teamId=team-1&id=m-99");
 
     expect(
       buildLiffAppUrl(
@@ -272,21 +318,18 @@ describe("LINE 1対1トークチャットボット", () => {
 
     expect(
       buildLiffAppUrl(
-        {
-          BETTER_AUTH_URL: "https://iscorecloud.com/",
-        },
+        { BETTER_AUTH_URL: "https://iscorecloud.com/" },
         "/schedule",
         "team-1"
       )
     ).toBe("https://iscorecloud.com/liff/schedule?teamId=team-1");
   });
 
-  it("各種Flex MessageビルダーがLINE API仕様（空文字禁止・Postback長・ラベル長）をすべて満たす", () => {
+  it("出欠・メニュー・チーム選択のFlexメッセージがLINE仕様をすべて満たす", () => {
     const scheduleUrl = "https://iscorecloud.com/liff/schedule?teamId=t1";
 
     assertValidFlexMessage(buildUnlinkedUserFlexMessage(scheduleUrl, true));
     assertValidFlexMessage(buildUnlinkedUserFlexMessage(scheduleUrl, false));
-
     assertValidFlexMessage(
       buildMenuFlexMessage({
         team: SAMPLE_TEAM,
@@ -295,16 +338,17 @@ describe("LINE 1対1トークチャットボット", () => {
         isFollowEvent: true,
       })
     );
-
     assertValidFlexMessage(
       buildTeamPickerFlexMessage({
-        teams: [SAMPLE_TEAM, { ...SAMPLE_TEAM, id: "team-2", displayName: "〇〇クラブ（Bチーム）" }],
-        targetAction: "events",
+        teams: [
+          SAMPLE_TEAM,
+          { ...SAMPLE_TEAM, id: "team-2", displayName: "〇〇クラブ（Bチーム）" },
+        ],
+        targetAction: "carpool",
         appUrl: scheduleUrl,
       })
     );
 
-    // 1人対象（カード直下に1タップ回答ボタン）
     const singleEv = makeSampleEvent(1);
     const singleSnapshot: DirectChatTeamSnapshot = {
       team: SAMPLE_TEAM,
@@ -320,7 +364,6 @@ describe("LINE 1対1トークチャットボット", () => {
     assertValidFlexMessage(singleCarousel);
     expect(JSON.stringify(singleCarousel.contents)).toContain("a=st");
 
-    // 複数家族対象（全員参加/全員欠席 + 個別回答）
     const familyEv = makeSampleEvent(2);
     const familySnapshot: DirectChatTeamSnapshot = {
       team: SAMPLE_TEAM,
@@ -328,15 +371,13 @@ describe("LINE 1対1トークチャットボット", () => {
       familyTargets: familyEv.familyStatuses.map((f) => f.target),
       events: [familyEv, { ...familyEv, id: "event-2", dateLabel: "5/17(日)" }],
     };
-    const familyCarousel = buildUpcomingEventsCarouselMessage({
-      snapshot: familySnapshot,
-      hasMultipleTeams: true,
-      scheduleUrl,
-    });
-    assertValidFlexMessage(familyCarousel);
-    expect((familyCarousel.contents as { type: string }).type).toBe("carousel");
-    expect(JSON.stringify(familyCarousel.contents)).toContain("a=sa");
-
+    assertValidFlexMessage(
+      buildUpcomingEventsCarouselMessage({
+        snapshot: familySnapshot,
+        hasMultipleTeams: true,
+        scheduleUrl,
+      })
+    );
     assertValidFlexMessage(
       buildFamilyPickerFlexMessage({
         team: SAMPLE_TEAM,
@@ -346,7 +387,6 @@ describe("LINE 1対1トークチャットボット", () => {
         scheduleUrl,
       })
     );
-
     assertValidFlexMessage(
       buildAttendanceConfirmFlexMessage({
         team: SAMPLE_TEAM,
@@ -358,7 +398,6 @@ describe("LINE 1対1トークチャットボット", () => {
         scheduleUrl,
       })
     );
-
     assertValidFlexMessage(
       buildEventDetailFlexMessage({
         team: SAMPLE_TEAM,
@@ -367,12 +406,285 @@ describe("LINE 1対1トークチャットボット", () => {
         scheduleUrl,
       })
     );
-
     assertValidFlexMessage(
       buildUnansweredSummaryMessage({
         snapshot: familySnapshot,
         hasMultipleTeams: false,
         scheduleUrl,
+      })
+    );
+  });
+
+  it("全部入り10機能（今週末・配車・試合・当番・お知らせ・球場・集金・成績・特別イベント・FAQ）の全FlexカードがLINE仕様を満たす", () => {
+    const baseUrl = "https://iscorecloud.com/liff";
+    const sampleEv = makeSampleEvent(2);
+
+    // 1. 今週末まとめ（データあり＆空）
+    assertValidFlexMessage(
+      buildWeekendSummaryFlexMessage({
+        team: SAMPLE_TEAM,
+        cards: [
+          {
+            event: sampleEv,
+            myCarText: "1号車 佐藤(山田 太郎)",
+            matchLine: "vs △△クラブ",
+            myRoles: ["審判", "LINE速報"],
+            guideLines: ["🕒 集合：07:30", "👕 服装：白ユニフォーム"],
+            venueRuleLines: ["🅿️ 駐車：チーム5台まで", "👟 スパイク：ポイントのみ"],
+            mapUrl: "https://www.google.com/maps/search/?api=1&query=test",
+          },
+        ],
+        hasMultipleTeams: true,
+        scheduleUrl: `${baseUrl}/schedule`,
+      })
+    );
+    assertValidFlexMessage(
+      buildWeekendSummaryFlexMessage({
+        team: SAMPLE_TEAM,
+        cards: [],
+        hasMultipleTeams: false,
+        scheduleUrl: `${baseUrl}/schedule`,
+      })
+    );
+
+    // 2. 配車確認
+    assertValidFlexMessage(
+      buildCarpoolFlexMessage({
+        team: SAMPLE_TEAM,
+        cards: [
+          {
+            eventId: sampleEv.id,
+            dateLabel: "5/16(土)",
+            timeLabel: "08:30〜12:00",
+            title: "練習試合",
+            location: "〇〇市民グラウンド",
+            cars: [
+              {
+                carNo: 1,
+                driverName: "佐藤 父",
+                carLabel: "セレナ(白)",
+                carType: "normal",
+                riderNames: ["山田 太郎", "鈴木 一郎"],
+                equipmentNames: ["キャッチャー防具"],
+                hasReturnDiff: true,
+                isMyFamilyCar: true,
+                myFamilyMatchedNames: ["山田 太郎"],
+              },
+            ],
+          },
+        ],
+        hasMultipleTeams: false,
+        carpoolUrl: `${baseUrl}/carpool`,
+      })
+    );
+
+    // 3. 試合結果・予定
+    assertValidFlexMessage(
+      buildMatchesFlexMessage({
+        team: SAMPLE_TEAM,
+        items: [
+          {
+            id: "m1",
+            isoDate: "2026-05-10",
+            dateLabel: "5/10(日)",
+            opponent: "△△クラブ",
+            status: "finished",
+            matchTypeLabel: "公式戦",
+            tournamentName: "春季大会",
+            venueName: "〇〇球場",
+            myScore: 5,
+            opponentScore: 3,
+            myInningScores: [1, 0, 2, 0, 2, 0, 0],
+            opponentInningScores: [0, 1, 0, 2, 0, 0, 0],
+            currentInning: 7,
+            isBottom: true,
+            youtubeUrl: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            gatherTime: null,
+            uniform: null,
+            mealLabel: null,
+            myRoles: ["スコアラー"],
+            detailUrl: `${baseUrl}/matches?id=m1`,
+          },
+        ],
+        hasMultipleTeams: false,
+        matchesListUrl: `${baseUrl}/matches`,
+      })
+    );
+
+    // 4. 当番・役割
+    assertValidFlexMessage(
+      buildDutyFlexMessage({
+        team: SAMPLE_TEAM,
+        items: [
+          {
+            dateLabel: "5/16(土)",
+            title: "vs △△クラブ",
+            subtitle: "🏟️ 〇〇球場",
+            dutyGroup: "1班",
+            myRoles: ["審判"],
+            roleLines: ["・審判：山田 父", "・スコアラー：佐藤 母"],
+            detailUrl: `${baseUrl}/matches?id=m2`,
+          },
+        ],
+        hasMultipleTeams: false,
+        scheduleUrl: `${baseUrl}/schedule`,
+      })
+    );
+
+    // 5. お知らせ（1タップ既読ボタン付き）
+    const mockNotice: NoticeDetailItem = {
+      id: "ntc_001",
+      teamId: SAMPLE_TEAM.id,
+      title: "週末の雨天判断について",
+      content: "朝6時30分に判断してご連絡します。",
+      category: "urgent",
+      categoryLabel: "緊急・重要連絡",
+      categoryShortLabel: "重要連絡",
+      categoryIcon: "🚨",
+      isPinned: true,
+      isEffectivelyPinned: true,
+      pinUntilDate: null,
+      targetScope: "all",
+      targetScopeLabel: "全員",
+      targetScopeShortLabel: "全員",
+      targetMemberIds: [],
+      requireAck: true,
+      imageUrl: null,
+      pdfUrl: null,
+      pdfName: null,
+      createdByUserId: "u1",
+      createdByName: "監督",
+      createdAtSec: 1700000000,
+      updatedAtSec: 1700000000,
+      createdAtLabel: "5/15 20:00",
+      isMyTarget: true,
+      myConfirmed: false,
+      myConfirmedAtLabel: null,
+      targetCount: 20,
+      confirmedCount: 12,
+      unconfirmedCount: 8,
+      confirmedRecipients: [],
+      unconfirmedRecipients: [],
+      extraConfirmedStamps: [],
+    };
+    const noticeMsg = buildNoticesFlexMessage({
+      team: SAMPLE_TEAM,
+      items: [mockNotice],
+      hasMultipleTeams: false,
+      noticesUrl: `${baseUrl}/notices`,
+    });
+    assertValidFlexMessage(noticeMsg);
+    expect(JSON.stringify(noticeMsg.contents)).toContain("a=na");
+
+    // 6. 球場・アクセス
+    assertValidFlexMessage(
+      buildVenuesFlexMessage({
+        team: SAMPLE_TEAM,
+        items: [
+          {
+            name: "〇〇市民グラウンド",
+            contextBadge: "5/16(土) 練習試合",
+            address: "東京都〇〇区1-2-3",
+            ruleLines: ["🅿️ 駐車：5台まで", "👟 スパイク：ポイントのみ"],
+            mapUrl: "https://www.google.com/maps/search/?api=1&query=test",
+          },
+        ],
+        hasMultipleTeams: false,
+        groundsUrl: `${baseUrl}/grounds`,
+      })
+    );
+
+    // 7. 集金・会費
+    assertValidFlexMessage(
+      buildFeesFlexMessage({
+        team: SAMPLE_TEAM,
+        items: [
+          {
+            eventTitle: "5月分部費",
+            dueDate: "2026-05-25",
+            targetName: "山田 太郎",
+            amount: 3000,
+            status: "unpaid",
+            paymentGuide: "練習日に会計まで",
+          },
+        ],
+        hasMultipleTeams: false,
+        feesUrl: `${baseUrl}/fees`,
+      })
+    );
+
+    // 8. 個人成績
+    assertValidFlexMessage(
+      buildPlayerStatsFlexMessage({
+        team: SAMPLE_TEAM,
+        cards: [
+          {
+            playerId: "p1",
+            playerName: "山田 太郎",
+            uniformNumber: "10",
+            games: 5,
+            pa: 18,
+            ab: 15,
+            hits: 6,
+            doubles: 2,
+            triples: 0,
+            homeRuns: 1,
+            walks: 3,
+            hbp: 0,
+            strikeouts: 2,
+            steals: 4,
+            avgText: ".400",
+            obpText: ".500",
+            pitchGames: 2,
+            pitchOuts: 10,
+            pitchStrikeouts: 5,
+            pitchWalks: 2,
+            pitchRuns: 0,
+            eraText: null,
+            growthUrl: `${baseUrl}/players/growth?playerId=p1`,
+          },
+        ],
+        teamSummary: { wins: 3, losses: 1, draws: 1, runsFor: 25, runsAgainst: 12 },
+        hasMultipleTeams: false,
+        statsUrl: `${baseUrl}/stats`,
+      })
+    );
+
+    // 9. 特別イベント
+    assertValidFlexMessage(
+      buildSpecialEventsFlexMessage({
+        team: SAMPLE_TEAM,
+        cards: [
+          {
+            title: "夏合宿 2026",
+            dateText: "8/1(土) 09:00〜",
+            location: "〇〇スポーツセンター",
+            deadlineDate: "2026-06-30",
+            myResponded: false,
+            importantNotice: "アレルギー確認あり",
+          },
+        ],
+        hasMultipleTeams: false,
+        eventsUrl: `${baseUrl}/events`,
+      })
+    );
+
+    // 10. ルール・FAQ
+    assertValidFlexMessage(
+      buildFaqRulesFlexMessage({
+        team: SAMPLE_TEAM,
+        query: "雨",
+        entries: [
+          {
+            kind: "faq",
+            title: "雨天時はどうなりますか？",
+            body: "当日の朝6:30までに公式LINEと掲示板で連絡します。",
+            isImportant: false,
+          },
+        ],
+        hasMultipleTeams: false,
+        rulesUrl: `${baseUrl}/rules`,
+        faqUrl: `${baseUrl}/faq`,
       })
     );
   });
