@@ -836,14 +836,14 @@ export default function LiffHubPage() {
           {/* 📌 ピン留め重要連絡・回覧板（登録がある場合のみホーム最上部に A-3 ソリッド表示） */}
           {topPinnedNotices.length > 0 && (
             <section className="rounded-2xl border border-border bg-card shadow-xs overflow-hidden">
-              <div className="px-3 py-1.5 bg-[#0f172a] text-slate-50 border-b-2 border-rose-500 flex items-center justify-between gap-2">
+              <div className="px-3.5 py-2 bg-[#0f172a] text-slate-50 border-b-[3px] border-rose-500 flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5 min-w-0">
                   <Pin className="w-3.5 h-3.5 text-rose-400 shrink-0" />
-                  <h3 className="text-[11px] font-black text-white truncate">
+                  <h3 className="text-xs font-black text-white truncate">
                     重要なお知らせ・回覧板
                   </h3>
                   {unconfirmedPinnedCount > 0 && (
-                    <span className="px-1.5 py-0.2 rounded-full bg-rose-600 text-white text-[9.5px] font-black shrink-0">
+                    <span className="px-2 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-black shrink-0 tabular-nums">
                       未確認 {unconfirmedPinnedCount}
                     </span>
                   )}
@@ -852,96 +852,126 @@ export default function LiffHubPage() {
                 <Link
                   href="/liff/notices"
                   onPointerDown={() => warmupLiffEndpointForHref("/liff/notices")}
-                  className="text-[10px] font-black text-rose-300 hover:text-white inline-flex items-center gap-0.5 shrink-0"
+                  className="min-h-[28px] px-2 rounded-lg text-[11px] font-black text-rose-300 hover:text-white hover:bg-slate-800 inline-flex items-center gap-0.5 shrink-0 transition-colors"
                 >
                   <span>一覧・投稿</span>
-                  <ChevronRight className="w-3 h-3" />
+                  <ChevronRight className="w-3.5 h-3.5" />
                 </Link>
               </div>
 
               <div className="divide-y divide-border bg-card">
                 {topPinnedNotices.map((pn) => {
                   const isBusy = busyHubNoticeAckId === pn.id;
+                  const canQuickAck = pn.requireAck && pn.isMyTarget;
                   return (
-                    <Link
-                      key={pn.id}
-                      href={`/liff/notices?id=${encodeURIComponent(pn.id)}`}
-                      onPointerDown={() =>
-                        warmupLiffEndpointForHref("/liff/notices")
-                      }
-                      className="flex items-center gap-2.5 px-3 py-2.5 hover:bg-muted/45 active:bg-muted/70 transition-colors group"
-                    >
-                      {/* 左: カテゴリピル */}
-                      <div className="w-[52px] min-w-[52px] max-w-[52px] shrink-0 py-1 px-1 rounded-lg flex flex-col items-center justify-center border bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/30">
-                        <span className="text-xs leading-none">
-                          {pn.categoryIcon}
-                        </span>
-                        <span className="text-[8.5px] font-black leading-tight mt-1 truncate max-w-full">
-                          {pn.categoryShortLabel}
-                        </span>
-                      </div>
+                    <div key={pn.id} className="p-3 space-y-2.5">
+                      {/* 上段: お知らせ詳細リンク領域 */}
+                      <Link
+                        href={`/liff/notices?id=${encodeURIComponent(pn.id)}`}
+                        onPointerDown={() =>
+                          warmupLiffEndpointForHref("/liff/notices")
+                        }
+                        className="flex items-start gap-2.5 rounded-xl -m-1 p-1 hover:bg-muted/45 active:bg-muted/70 transition-colors group"
+                      >
+                        {/* 左: カテゴリピル */}
+                        <div className="w-[54px] min-w-[54px] max-w-[54px] shrink-0 py-1.5 px-1 rounded-xl flex flex-col items-center justify-center border bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/30">
+                          <span className="text-sm leading-none">
+                            {pn.categoryIcon}
+                          </span>
+                          <span className="text-[9px] font-black leading-tight mt-1 truncate max-w-full">
+                            {pn.categoryShortLabel}
+                          </span>
+                        </div>
 
-                      {/* 中央: タイトル＋本文1行＋添付/既読カウント */}
-                      <div className="min-w-0 flex-1 space-y-0.5">
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          <h4 className="text-xs font-black text-foreground group-hover:text-primary transition-colors truncate">
+                        {/* 中央: タイトル（最大2行）＋本文プレビュー＋メタ情報 */}
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <h4 className="text-[13px] font-black text-foreground group-hover:text-primary transition-colors leading-snug line-clamp-2">
                             {pn.title}
                           </h4>
-                        </div>
-                        <p className="text-[10.5px] font-medium text-muted-foreground truncate">
-                          {pn.contentPreview}
-                        </p>
-                        <div className="flex items-center gap-2 flex-wrap text-[9.5px] font-bold text-muted-foreground">
-                          <span>対象：{pn.targetScopeShortLabel}</span>
-                          {pn.requireAck && (
-                            <span className="tabular-nums text-foreground font-black">
-                              確認 {pn.confirmedCount}/{pn.targetCount}名
-                            </span>
-                          )}
-                          {pn.hasPdf && (
-                            <span className="inline-flex items-center gap-0.5 text-amber-700 dark:text-amber-300 font-black">
-                              <FileText className="w-2.5 h-2.5" />
-                              PDF
-                            </span>
-                          )}
-                          {pn.hasImage && (
-                            <span className="inline-flex items-center gap-0.5 text-primary font-black">
-                              <ImageIcon className="w-2.5 h-2.5" />
-                              画像
-                            </span>
-                          )}
-                        </div>
-                      </div>
-
-                      {/* 右: 1タップ「確認しました」ボタン */}
-                      <div className="flex items-center gap-1 shrink-0">
-                        {pn.requireAck ? (
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={(e) =>
-                              void handleQuickAckPinnedNotice(e, pn)
-                            }
-                            className={`px-2.5 py-1.5 rounded-xl text-[10px] font-black inline-flex items-center gap-1 border transition-colors cursor-pointer ${
-                              pn.myConfirmed
-                                ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/35"
-                                : "bg-primary text-primary-foreground border-primary shadow-2xs"
-                            }`}
-                          >
-                            {isBusy ? (
-                              <Loader2 className="w-3 h-3 animate-spin" />
-                            ) : pn.myConfirmed ? (
-                              <Check className="w-3 h-3" />
-                            ) : (
-                              <ThumbsUp className="w-3 h-3" />
+                          <p className="text-[11px] font-medium text-muted-foreground line-clamp-1">
+                            {pn.contentPreview}
+                          </p>
+                          <div className="flex items-center gap-2 flex-wrap text-[10.5px] font-bold text-muted-foreground">
+                            <span>対象：{pn.targetScopeShortLabel}</span>
+                            {pn.requireAck && (
+                              <span className="tabular-nums text-foreground font-black">
+                                確認 {pn.confirmedCount}/{pn.targetCount}名
+                              </span>
                             )}
-                            <span>{pn.myConfirmed ? "確認済" : "確認する"}</span>
-                          </button>
+                            {pn.hasPdf && (
+                              <span className="inline-flex items-center gap-0.5 text-amber-700 dark:text-amber-300 font-black">
+                                <FileText className="w-3 h-3" />
+                                PDF
+                              </span>
+                            )}
+                            {pn.hasImage && (
+                              <span className="inline-flex items-center gap-0.5 text-primary font-black">
+                                <ImageIcon className="w-3 h-3" />
+                                画像
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <ChevronRight className="w-4 h-4 text-muted-foreground group-hover:text-primary transition-colors shrink-0 mt-1" />
+                      </Link>
+
+                      {/* 下段: 独立した 44px+ の「確認しました」ボタン */}
+                      {canQuickAck && (
+                        pn.myConfirmed ? (
+                          <div className="min-h-[40px] px-3 py-1.5 rounded-xl border border-emerald-600/35 bg-emerald-600/10 flex items-center justify-between gap-2">
+                            <span className="inline-flex items-center gap-1.5 text-xs font-black text-emerald-800 dark:text-emerald-300">
+                              <span className="w-5 h-5 rounded-full bg-emerald-600 text-white inline-flex items-center justify-center shrink-0">
+                                {isBusy ? (
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                ) : (
+                                  <Check className="w-3 h-3 stroke-[3]" />
+                                )}
+                              </span>
+                              <span>確認しました（既読済）</span>
+                            </span>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={(e) =>
+                                void handleQuickAckPinnedNotice(e, pn)
+                              }
+                              className="min-h-[32px] px-2.5 rounded-lg border border-emerald-600/30 bg-card hover:bg-emerald-600/10 text-[11px] font-black text-emerald-800 dark:text-emerald-300 cursor-pointer disabled:opacity-55 shrink-0"
+                            >
+                              取消
+                            </button>
+                          </div>
                         ) : (
-                          <ChevronRight className="w-4 h-4 text-muted-foreground group-hover:text-primary transition-colors" />
-                        )}
-                      </div>
-                    </Link>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={(e) =>
+                                void handleQuickAckPinnedNotice(e, pn)
+                              }
+                              className="flex-1 min-h-[46px] px-4 rounded-xl bg-primary hover:bg-primary/90 active:scale-[0.98] text-primary-foreground text-xs sm:text-sm font-black inline-flex items-center justify-center gap-2 shadow-xs transition-all cursor-pointer disabled:opacity-55"
+                            >
+                              {isBusy ? (
+                                <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                              ) : (
+                                <ThumbsUp className="w-4 h-4 shrink-0" />
+                              )}
+                              <span>確認しました</span>
+                            </button>
+                            <Link
+                              href={`/liff/notices?id=${encodeURIComponent(pn.id)}`}
+                              onPointerDown={() =>
+                                warmupLiffEndpointForHref("/liff/notices")
+                              }
+                              className="min-h-[46px] px-3.5 rounded-xl border border-border bg-muted/45 hover:bg-muted text-xs font-black text-foreground inline-flex items-center justify-center gap-1 shrink-0"
+                            >
+                              <span>詳細</span>
+                              <ChevronRight className="w-3.5 h-3.5 text-muted-foreground" />
+                            </Link>
+                          </div>
+                        )
+                      )}
+                    </div>
                   );
                 })}
               </div>

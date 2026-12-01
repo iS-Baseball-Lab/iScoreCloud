@@ -654,15 +654,15 @@ export function HubTopNewsTicker({
                 <button
                   type="button"
                   onClick={() => setDetailItem(null)}
-                  className="w-8 h-8 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white flex items-center justify-center cursor-pointer"
+                  className="w-10 h-10 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white flex items-center justify-center cursor-pointer"
                   aria-label="閉じる"
                 >
-                  <X className="w-4 h-4" />
+                  <X className="w-5 h-5" />
                 </button>
               </div>
 
               <div className="p-4 space-y-3 bg-card overflow-y-auto flex-1 min-h-0 overscroll-contain">
-                <p className="text-sm font-black text-foreground whitespace-pre-wrap leading-relaxed">
+                <p className="text-[15px] font-black text-foreground whitespace-pre-wrap leading-relaxed">
                   {detailItem.manualItem?.text || detailItem.text}
                 </p>
 
@@ -681,7 +681,7 @@ export function HubTopNewsTicker({
                 )}
               </div>
 
-              <div className="px-4 pt-2.5 pb-[max(env(safe-area-inset-bottom),20px)] sm:pb-3.5 border-t border-border bg-muted/40 flex items-center gap-2 shrink-0">
+              <div className="px-4 pt-3 pb-[max(env(safe-area-inset-bottom),20px)] sm:pb-3.5 border-t border-border bg-muted/40 flex items-center gap-2.5 shrink-0">
                 {canManage && (
                   <button
                     type="button"
@@ -689,16 +689,16 @@ export function HubTopNewsTicker({
                       setDetailItem(null);
                       setIsEditorOpen(true);
                     }}
-                    className="h-9 px-3 rounded-xl border border-border bg-card hover:bg-muted text-xs font-black text-primary inline-flex items-center gap-1 cursor-pointer"
+                    className="min-h-[48px] px-4 rounded-xl border border-border bg-card hover:bg-muted text-sm font-black text-primary inline-flex items-center gap-1.5 cursor-pointer"
                   >
-                    <Pencil className="w-3.5 h-3.5" />
+                    <Pencil className="w-4 h-4" />
                     <span>編集する</span>
                   </button>
                 )}
                 <button
                   type="button"
                   onClick={() => setDetailItem(null)}
-                  className="flex-1 h-9 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-black cursor-pointer"
+                  className="flex-1 min-h-[48px] rounded-xl bg-primary hover:bg-primary/90 active:scale-[0.99] text-primary-foreground text-sm font-black cursor-pointer transition-transform"
                 >
                   確認しました
                 </button>

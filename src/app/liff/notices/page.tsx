@@ -17,8 +17,8 @@ import {
   BellRing,
   Check,
   CheckCircle2,
+  ChevronDown,
   ChevronRight,
-  Copy,
   ExternalLink,
   Eye,
   FileText,
@@ -26,8 +26,10 @@ import {
   Pencil,
   Pin,
   Plus,
+  RotateCcw,
   Search,
   Send,
+  SlidersHorizontal,
   ThumbsUp,
   Users,
   X,
@@ -305,6 +307,7 @@ function LiffNoticesContent() {
   >("all");
   const [categoryFilter, setCategoryFilter] = useState<string>("all");
   const [searchQuery, setSearchQuery] = useState<string>("");
+  const [isSearchOpen, setIsSearchOpen] = useState<boolean>(false);
 
   const [isEditorOpen, setIsEditorOpen] = useState<boolean>(false);
   const [editingNotice, setEditingNotice] = useState<NoticeDetailItem | null>(
@@ -865,6 +868,14 @@ function LiffNoticesContent() {
     });
   }, [sharingNotice, scoreTeamName]);
 
+  const hasActiveSearchFilter =
+    categoryFilter !== "all" || searchQuery.trim().length > 0;
+  const activeCategoryLabel = useMemo(() => {
+    if (categoryFilter === "all") return null;
+    const meta = getNoticeCategoryMeta(categoryFilter);
+    return `${meta.icon} ${meta.shortLabel}`;
+  }, [categoryFilter]);
+
   return (
     <div className="flex flex-col flex-1">
       <LiffHeader
@@ -874,7 +885,7 @@ function LiffNoticesContent() {
         }}
       />
 
-      <div className="p-4 space-y-4">
+      <div className="p-4 space-y-3.5">
         <LiffPageHeader
           title="お知らせ・回覧板"
           subtitle="重要連絡のピン留め・資料添付・1タップ既読スタンプ"
@@ -891,87 +902,196 @@ function LiffNoticesContent() {
                   setEditingNotice(null);
                   setIsEditorOpen(true);
                 }}
-                className="h-9 px-3.5 rounded-xl bg-primary hover:bg-primary/90 active:scale-95 text-primary-foreground text-xs font-black flex items-center gap-1.5 shadow-xs cursor-pointer shrink-0"
+                className="min-h-[42px] px-4 rounded-xl bg-primary hover:bg-primary/90 active:scale-[0.98] text-primary-foreground text-xs sm:text-sm font-black flex items-center gap-1.5 shadow-xs cursor-pointer shrink-0 transition-transform"
               >
-                <Plus className="w-4 h-4" />
+                <Plus className="w-4 h-4 shrink-0" />
                 <span>新規投稿</span>
               </button>
             ) : undefined
           }
         />
 
-        {/* フィルター ＆ 検索バー（A-3 ソリッドカード） */}
-        <section className="rounded-2xl border border-border bg-card p-3 shadow-xs space-y-2.5">
-          <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-muted border border-border">
+        {/* 未確認アラートバナー（本人が未確認の回覧板がある場合のみ表示） */}
+        {myUnconfirmedCount > 0 && (
+          <div className="rounded-2xl border-2 border-primary/45 bg-card p-3 shadow-xs flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="w-10 h-10 rounded-xl bg-primary text-primary-foreground flex items-center justify-center shrink-0">
+                <BellRing className="w-5 h-5" />
+              </span>
+              <div className="min-w-0">
+                <p className="text-sm font-black text-foreground leading-tight">
+                  未確認の回覧板が{" "}
+                  <span className="text-primary tabular-nums">
+                    {myUnconfirmedCount}件
+                  </span>{" "}
+                  あります
+                </p>
+                <p className="text-[11px] font-bold text-muted-foreground mt-0.5">
+                  内容を確認して下の「確認しました」をタップ
+                </p>
+              </div>
+            </div>
+
+            {statusFilter !== "unconfirmed" ? (
+              <button
+                type="button"
+                onClick={() => setStatusFilter("unconfirmed")}
+                className="min-h-[42px] px-3.5 rounded-xl bg-primary hover:bg-primary/90 active:scale-[0.98] text-primary-foreground text-xs font-black shrink-0 cursor-pointer transition-transform"
+              >
+                未確認を見る
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setStatusFilter("all")}
+                className="min-h-[42px] px-3 rounded-xl border border-border bg-muted/60 hover:bg-muted text-foreground text-xs font-black shrink-0 cursor-pointer"
+              >
+                すべて表示
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* フィルター ＆ 折りたたみ検索バー（A-3 ソリッドカード） */}
+        <section className="rounded-2xl border border-border bg-card p-2.5 shadow-xs space-y-2">
+          <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-muted border border-border">
             <button
               type="button"
               onClick={() => setStatusFilter("all")}
               className={cn(
-                "py-1.5 px-2 rounded-lg text-[11px] font-black transition-colors cursor-pointer",
+                "min-h-[44px] px-2 rounded-lg text-xs font-black flex items-center justify-center gap-1 transition-colors cursor-pointer",
                 statusFilter === "all"
-                  ? "bg-card text-foreground shadow-2xs"
+                  ? "bg-card text-foreground shadow-xs border border-border/60"
                   : "text-muted-foreground hover:text-foreground"
               )}
             >
-              すべて ({notices.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setStatusFilter("pinned")}
-              className={cn(
-                "py-1.5 px-2 rounded-lg text-[11px] font-black transition-colors cursor-pointer",
-                statusFilter === "pinned"
-                  ? "bg-card text-rose-600 dark:text-rose-400 shadow-2xs"
-                  : "text-muted-foreground hover:text-foreground"
-              )}
-            >
-              📌 ピン留め ({pinnedCount})
+              <span>すべて</span>
+              <span className="text-[11px] tabular-nums opacity-80">
+                ({notices.length})
+              </span>
             </button>
             <button
               type="button"
               onClick={() => setStatusFilter("unconfirmed")}
               className={cn(
-                "py-1.5 px-2 rounded-lg text-[11px] font-black transition-colors cursor-pointer",
+                "min-h-[44px] px-2 rounded-lg text-xs font-black flex items-center justify-center gap-1.5 transition-colors cursor-pointer",
                 statusFilter === "unconfirmed"
-                  ? "bg-card text-amber-700 dark:text-amber-300 shadow-2xs"
+                  ? "bg-card text-primary shadow-xs border border-primary/35"
                   : "text-muted-foreground hover:text-foreground"
               )}
             >
-              🔔 未確認 ({myUnconfirmedCount})
+              <span>未確認</span>
+              <span
+                className={cn(
+                  "min-w-[20px] h-5 px-1.5 rounded-full text-[11px] font-black tabular-nums inline-flex items-center justify-center",
+                  myUnconfirmedCount > 0
+                    ? "bg-rose-600 text-white"
+                    : "bg-muted-foreground/15 text-muted-foreground"
+                )}
+              >
+                {myUnconfirmedCount}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setStatusFilter("pinned")}
+              className={cn(
+                "min-h-[44px] px-2 rounded-lg text-xs font-black flex items-center justify-center gap-1 transition-colors cursor-pointer",
+                statusFilter === "pinned"
+                  ? "bg-card text-rose-600 dark:text-rose-400 shadow-xs border border-rose-500/35"
+                  : "text-muted-foreground hover:text-foreground"
+              )}
+            >
+              <Pin className="w-3.5 h-3.5 shrink-0" />
+              <span>重要</span>
+              <span className="text-[11px] tabular-nums opacity-80">
+                ({pinnedCount})
+              </span>
             </button>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            <LiffSelect
-              value={categoryFilter}
-              onChange={(val) => setCategoryFilter(val)}
-              options={CATEGORY_FILTER_OPTIONS}
-              title="カテゴリで絞り込み"
-              accent="amber"
-              size="sm"
-              className="w-full"
-            />
-            <div className="relative">
-              <Search className="w-3.5 h-3.5 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="キーワードでお知らせを検索..."
-                className="w-full h-9 pl-8 pr-8 rounded-xl border border-border bg-background text-xs font-bold text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/30"
-              />
-              {searchQuery && (
-                <button
-                  type="button"
-                  onClick={() => setSearchQuery("")}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground cursor-pointer"
-                  aria-label="検索条件をクリア"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
+          {/* カテゴリ・キーワード絞り込みトグル */}
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setIsSearchOpen((prev) => !prev)}
+              aria-expanded={isSearchOpen}
+              className={cn(
+                "flex-1 min-h-[42px] px-3 rounded-xl border text-xs font-black flex items-center justify-between gap-2 transition-colors cursor-pointer",
+                isSearchOpen || hasActiveSearchFilter
+                  ? "border-amber-500/50 bg-amber-500/8 text-foreground"
+                  : "border-border bg-muted/40 hover:bg-muted text-muted-foreground"
               )}
-            </div>
+            >
+              <span className="flex items-center gap-2 min-w-0">
+                <SlidersHorizontal className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                <span className="truncate">
+                  {hasActiveSearchFilter
+                    ? [
+                        activeCategoryLabel,
+                        searchQuery.trim() ? `「${searchQuery.trim()}」` : null,
+                      ]
+                        .filter(Boolean)
+                        .join(" / ")
+                    : "カテゴリ・キーワードで絞り込む"}
+                </span>
+              </span>
+              <ChevronDown
+                className={cn(
+                  "w-4 h-4 shrink-0 transition-transform",
+                  isSearchOpen && "rotate-180"
+                )}
+              />
+            </button>
+
+            {hasActiveSearchFilter && (
+              <button
+                type="button"
+                onClick={() => {
+                  setCategoryFilter("all");
+                  setSearchQuery("");
+                }}
+                className="min-h-[42px] px-3 rounded-xl border border-border bg-card hover:bg-muted text-xs font-black text-muted-foreground hover:text-foreground inline-flex items-center gap-1 shrink-0 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+                <span>解除</span>
+              </button>
+            )}
           </div>
+
+          {isSearchOpen && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+              <LiffSelect
+                value={categoryFilter}
+                onChange={(val) => setCategoryFilter(val)}
+                options={CATEGORY_FILTER_OPTIONS}
+                title="カテゴリで絞り込み"
+                accent="amber"
+                size="md"
+                className="w-full"
+              />
+              <div className="relative">
+                <Search className="w-4 h-4 text-muted-foreground absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="キーワードでお知らせを検索..."
+                  className="w-full h-11 pl-10 pr-10 rounded-xl border border-border bg-background text-sm font-bold text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/30"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery("")}
+                    className="w-9 h-9 rounded-lg absolute right-1 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground flex items-center justify-center cursor-pointer"
+                    aria-label="検索条件をクリア"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
         </section>
 
         {/* エラー状態 */}
@@ -993,11 +1113,15 @@ function LiffNoticesContent() {
             title={
               notices.length === 0
                 ? "お知らせはまだありません"
+                : statusFilter === "unconfirmed" && myUnconfirmedCount === 0
+                ? "未確認の回覧板はありません"
                 : "条件に一致するお知らせがありません"
             }
             description={
               notices.length === 0
                 ? "指導者・管理者から連絡や回覧板を投稿できます"
+                : statusFilter === "unconfirmed" && myUnconfirmedCount === 0
+                ? "対象の回覧板はすべて確認済みです！"
                 : "フィルターまたは検索ワードを変更してください"
             }
             action={
@@ -1008,7 +1132,7 @@ function LiffNoticesContent() {
                     setEditingNotice(null);
                     setIsEditorOpen(true);
                   }}
-                  className="h-10 px-4 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-black inline-flex items-center gap-1.5 shadow-xs cursor-pointer"
+                  className="min-h-[48px] px-5 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground text-sm font-black inline-flex items-center gap-2 shadow-xs cursor-pointer"
                 >
                   <Plus className="w-4 h-4" />
                   <span>最初のお知らせを投稿する</span>
@@ -1021,9 +1145,9 @@ function LiffNoticesContent() {
                     setCategoryFilter("all");
                     setSearchQuery("");
                   }}
-                  className="h-9 px-4 rounded-xl border border-border bg-muted/60 hover:bg-muted text-xs font-black text-foreground cursor-pointer"
+                  className="min-h-[46px] px-5 rounded-xl border border-border bg-card hover:bg-muted text-sm font-black text-foreground cursor-pointer"
                 >
-                  絞り込みをリセット
+                  すべてのお知らせを表示
                 </button>
               ) : undefined
             }
@@ -1033,6 +1157,10 @@ function LiffNoticesContent() {
             {filteredNotices.map((notice) => {
               const catMeta = getNoticeCategoryMeta(notice.category);
               const isHighlighted = focusNoticeId === notice.id;
+              const isNeedsMyAck =
+                notice.requireAck && notice.isMyTarget && !notice.myConfirmed;
+              const isMyConfirmedAck =
+                notice.requireAck && notice.isMyTarget && notice.myConfirmed;
               const progressPct =
                 notice.targetCount > 0
                   ? Math.min(
@@ -1051,14 +1179,18 @@ function LiffNoticesContent() {
                   className={cn(
                     "rounded-2xl border bg-card shadow-xs overflow-hidden scroll-mt-16",
                     isHighlighted
-                      ? "border-primary ring-2 ring-primary/30"
+                      ? "border-primary ring-2 ring-primary/35"
+                      : isNeedsMyAck
+                      ? notice.isEffectivelyPinned
+                        ? "border-rose-500/70 ring-1 ring-rose-500/20"
+                        : "border-primary/65 ring-1 ring-primary/15"
                       : "border-border"
                   )}
                 >
-                  {/* A-3 上帯ダークキャップ */}
+                  {/* A-3 上帯ダークキャップ（視認情報に特化してスッキリ配置） */}
                   <div
                     className={cn(
-                      "px-3.5 py-2.5 bg-[#0f172a] text-slate-50 border-b-[3px] flex items-center justify-between gap-2",
+                      "px-4 py-2.5 bg-[#0f172a] text-slate-50 border-b-[3px] flex items-center justify-between gap-2 flex-wrap",
                       notice.isEffectivelyPinned
                         ? "border-rose-500"
                         : catMeta.capBorderClass
@@ -1066,69 +1198,50 @@ function LiffNoticesContent() {
                   >
                     <div className="flex items-center gap-1.5 flex-wrap min-w-0">
                       {notice.isEffectivelyPinned && (
-                        <span className="px-2 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-black inline-flex items-center gap-1 shrink-0">
-                          <Pin className="w-2.5 h-2.5" />
-                          <span>重要ピン留め</span>
+                        <span className="px-2 py-0.5 rounded-full bg-rose-600 text-white text-[10.5px] font-black inline-flex items-center gap-1 shrink-0">
+                          <Pin className="w-3 h-3" />
+                          <span>重要</span>
                         </span>
                       )}
-                      <span className="px-2 py-0.5 rounded-md bg-slate-800 border border-slate-700 text-slate-100 text-[10.5px] font-black shrink-0">
+                      <span className="px-2 py-0.5 rounded-md bg-slate-800 border border-slate-700 text-slate-100 text-[11px] font-black shrink-0">
                         {catMeta.icon} {catMeta.shortLabel}
                       </span>
-                      <span className="px-2 py-0.5 rounded-md bg-slate-800/80 text-slate-300 text-[10px] font-bold shrink-0">
+                      <span className="px-2 py-0.5 rounded-md bg-slate-800/80 text-slate-300 text-[10.5px] font-bold shrink-0">
                         対象：{notice.targetScopeShortLabel}
                       </span>
                     </div>
 
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      {notice.createdAtLabel && (
-                        <span className="text-[10.5px] font-bold text-slate-300 tabular-nums">
-                          {notice.createdAtLabel}
+                    <div className="flex items-center gap-2 shrink-0 ml-auto">
+                      {isNeedsMyAck && (
+                        <span className="px-2 py-0.5 rounded-full bg-amber-400 text-slate-950 text-[10.5px] font-black inline-flex items-center gap-1 shrink-0">
+                          <span className="w-1.5 h-1.5 rounded-full bg-rose-600" />
+                          <span>要確認</span>
                         </span>
                       )}
-                      {canPost && (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => void handleQuickTogglePin(notice)}
-                            title={
-                              notice.isEffectivelyPinned
-                                ? "ピン留めを解除"
-                                : "ホーム上部にピン留め"
-                            }
-                            className={cn(
-                              "w-7 h-7 rounded-lg border flex items-center justify-center transition-colors cursor-pointer",
-                              notice.isEffectivelyPinned
-                                ? "bg-rose-600 border-rose-500 text-white"
-                                : "bg-slate-800 border-slate-700 text-slate-300 hover:text-white"
-                            )}
-                            aria-label="ピン留め切替"
-                          >
-                            <Pin className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setEditingNotice(notice);
-                              setIsEditorOpen(true);
-                            }}
-                            className="w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 flex items-center justify-center cursor-pointer"
-                            aria-label="お知らせを編集"
-                          >
-                            <Pencil className="w-3.5 h-3.5" />
-                          </button>
-                        </>
+                      {isMyConfirmedAck && (
+                        <span className="px-2 py-0.5 rounded-full bg-emerald-600 text-white text-[10.5px] font-black inline-flex items-center gap-1 shrink-0">
+                          <Check className="w-3 h-3" />
+                          <span>確認済</span>
+                        </span>
+                      )}
+                      {notice.createdAtLabel && (
+                        <span className="text-[11px] font-bold text-slate-300 tabular-nums">
+                          {notice.createdAtLabel}
+                        </span>
                       )}
                     </div>
                   </div>
 
                   {/* カード本体 */}
-                  <div className="p-4 space-y-3.5 bg-card">
-                    <div className="space-y-1">
-                      <h3 className="text-base font-black text-foreground leading-snug">
+                  <div className="p-4 space-y-4 bg-card">
+                    {/* タイトル ＆ 投稿者 */}
+                    <div className="space-y-1.5">
+                      <h3 className="text-[16px] sm:text-[17px] font-black text-foreground leading-snug">
                         {notice.title}
                       </h3>
-                      {(notice.createdByName || notice.pinUntilDate) && (
-                        <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] font-bold text-muted-foreground">
+                      {(notice.createdByName ||
+                        (notice.isEffectivelyPinned && notice.pinUntilDate)) && (
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-bold text-muted-foreground">
                           {notice.createdByName && (
                             <span>投稿：{notice.createdByName}</span>
                           )}
@@ -1141,7 +1254,8 @@ function LiffNoticesContent() {
                       )}
                     </div>
 
-                    <div className="text-sm font-medium text-foreground whitespace-pre-wrap leading-relaxed break-words">
+                    {/* 本文（屋外でも読みやすいサイズ＆行間） */}
+                    <div className="text-[14.5px] font-medium text-foreground whitespace-pre-wrap leading-[1.75] break-words">
                       {renderBodyWithSafeLinks(notice.content)}
                     </div>
 
@@ -1159,32 +1273,32 @@ function LiffNoticesContent() {
                             loading="lazy"
                             className="w-full max-h-72 object-contain bg-slate-950/5 dark:bg-slate-950/40"
                           />
-                          <span className="px-2.5 py-1 rounded-lg bg-[#0f172a] text-white text-[10.5px] font-black inline-flex items-center gap-1 absolute bottom-2 right-2 shadow-xs">
-                            <Eye className="w-3 h-3" />
+                          <span className="min-h-[34px] px-3 py-1 rounded-xl bg-[#0f172a] text-white text-xs font-black inline-flex items-center gap-1.5 absolute bottom-2.5 right-2.5 shadow-sm">
+                            <Eye className="w-3.5 h-3.5" />
                             <span>タップで拡大</span>
                           </span>
                         </button>
                       </div>
                     )}
 
-                    {/* 添付PDF表示 */}
+                    {/* 添付PDF表示（スマホで確実に押せる44px 2列ボタン） */}
                     {notice.pdfUrl && (
-                      <div className="p-3 rounded-xl border border-amber-500/35 bg-amber-500/8 flex items-center justify-between gap-2 flex-wrap">
-                        <div className="flex items-center gap-2 min-w-0">
-                          <span className="w-8 h-8 rounded-lg bg-amber-500 text-slate-950 flex items-center justify-center shrink-0">
-                            <FileText className="w-4 h-4" />
+                      <div className="p-3.5 rounded-xl border border-amber-500/40 bg-amber-500/8 space-y-2.5">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span className="w-10 h-10 rounded-xl bg-amber-500 text-slate-950 flex items-center justify-center shrink-0">
+                            <FileText className="w-5 h-5" />
                           </span>
                           <div className="min-w-0">
-                            <p className="text-xs font-black text-foreground truncate">
+                            <p className="text-xs sm:text-sm font-black text-foreground break-all line-clamp-2">
                               {notice.pdfName || "添付資料.pdf"}
                             </p>
-                            <p className="text-[10px] font-bold text-muted-foreground">
+                            <p className="text-[11px] font-bold text-muted-foreground">
                               PDF添付資料
                             </p>
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-1.5 shrink-0">
+                        <div className="grid grid-cols-2 gap-2">
                           <button
                             type="button"
                             onClick={() =>
@@ -1193,9 +1307,9 @@ function LiffNoticesContent() {
                                 name: notice.pdfName || "添付資料.pdf",
                               })
                             }
-                            className="h-8 px-3 rounded-lg bg-[#0f172a] hover:bg-slate-800 text-white text-[11px] font-black inline-flex items-center gap-1 cursor-pointer"
+                            className="min-h-[44px] px-3 rounded-xl bg-[#0f172a] hover:bg-slate-800 active:scale-[0.98] text-white text-xs font-black inline-flex items-center justify-center gap-1.5 cursor-pointer transition-transform"
                           >
-                            <Eye className="w-3.5 h-3.5" />
+                            <Eye className="w-4 h-4 shrink-0" />
                             <span>アプリ内表示</span>
                           </button>
                           <button
@@ -1205,102 +1319,153 @@ function LiffNoticesContent() {
                                 resolveAbsoluteAssetUrl(notice.pdfUrl)
                               )
                             }
-                            className="h-8 px-2.5 rounded-lg border border-border bg-card hover:bg-muted text-foreground text-[11px] font-black inline-flex items-center gap-1 cursor-pointer"
+                            className="min-h-[44px] px-3 rounded-xl border border-border bg-card hover:bg-muted active:scale-[0.98] text-foreground text-xs font-black inline-flex items-center justify-center gap-1.5 cursor-pointer transition-transform"
                           >
-                            <ExternalLink className="w-3.5 h-3.5" />
-                            <span>ブラウザ</span>
+                            <ExternalLink className="w-4 h-4 shrink-0" />
+                            <span>ブラウザで開く</span>
                           </button>
                         </div>
                       </div>
                     )}
 
-                    {/* 1タップ既読確認スタンプ ＆ 確認状況一覧導線 */}
+                    {/* 1タップ「確認しました」大型CTA ＆ 統合確認状況パネル */}
                     {notice.requireAck && (
-                      <div className="rounded-xl border border-border bg-muted/35 p-3 space-y-2.5">
-                        <div className="flex flex-col sm:flex-row sm:items-center gap-2">
-                          {notice.isMyTarget ? (
+                      <div className="rounded-2xl border border-border bg-muted/40 p-3 space-y-2.5">
+                        {notice.isMyTarget ? (
+                          notice.myConfirmed ? (
+                            /* 確認済み：誤タップ取消を防ぐ安心デザイン＋独立「取消」ボタン */
+                            <div className="w-full min-h-[56px] px-4 py-3 rounded-xl border-2 border-emerald-600/45 bg-emerald-600/10 flex items-center justify-between gap-3">
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <span className="w-8 h-8 rounded-full bg-emerald-600 text-white flex items-center justify-center shrink-0">
+                                  {isStampBusy ? (
+                                    <Loader2 className="w-4 h-4 animate-spin" />
+                                  ) : (
+                                    <Check className="w-4 h-4 stroke-[3]" />
+                                  )}
+                                </span>
+                                <div className="min-w-0">
+                                  <p className="text-sm font-black text-emerald-800 dark:text-emerald-300 leading-tight">
+                                    確認しました（既読済）
+                                  </p>
+                                  {notice.myConfirmedAtLabel && (
+                                    <p className="text-[11px] font-bold text-emerald-700/85 dark:text-emerald-300/85 tabular-nums mt-0.5">
+                                      {notice.myConfirmedAtLabel} に確認
+                                    </p>
+                                  )}
+                                </div>
+                              </div>
+
+                              <button
+                                type="button"
+                                disabled={!canStamp || isStampBusy}
+                                onClick={() => void handleToggleSelfAck(notice)}
+                                className="min-h-[40px] px-3 rounded-xl border border-emerald-600/35 bg-card hover:bg-emerald-600/10 active:scale-[0.97] text-xs font-black text-emerald-800 dark:text-emerald-300 inline-flex items-center gap-1 shrink-0 cursor-pointer disabled:opacity-55 transition-transform"
+                              >
+                                <RotateCcw className="w-3.5 h-3.5" />
+                                <span>取消</span>
+                              </button>
+                            </div>
+                          ) : (
+                            /* 未確認：絶対に押し間違えない特大 54px プライマリボタン */
                             <button
                               type="button"
                               disabled={!canStamp || isStampBusy}
                               onClick={() => void handleToggleSelfAck(notice)}
-                              className={cn(
-                                "flex-1 h-11 px-4 rounded-xl text-xs font-black flex items-center justify-center gap-2 transition-all active:scale-[0.99] cursor-pointer disabled:opacity-55",
-                                notice.myConfirmed
-                                  ? "bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs"
-                                  : "bg-primary hover:bg-primary/90 text-primary-foreground shadow-xs"
-                              )}
+                              className="w-full min-h-[54px] px-5 py-3.5 rounded-xl bg-primary hover:bg-primary/90 active:scale-[0.98] text-primary-foreground text-[15px] font-black flex items-center justify-center gap-2.5 shadow-sm transition-all cursor-pointer disabled:opacity-55"
                             >
                               {isStampBusy ? (
-                                <Loader2 className="w-4 h-4 animate-spin" />
-                              ) : notice.myConfirmed ? (
-                                <Check className="w-4 h-4" />
+                                <Loader2 className="w-5 h-5 animate-spin shrink-0" />
                               ) : (
-                                <ThumbsUp className="w-4 h-4" />
+                                <ThumbsUp className="w-5 h-5 shrink-0" />
                               )}
-                              <span>
-                                {notice.myConfirmed
-                                  ? `確認済み${
-                                      notice.myConfirmedAtLabel
-                                        ? `（${notice.myConfirmedAtLabel}）`
-                                        : ""
-                                    }`
-                                  : "確認しました（1タップ既読）"}
-                              </span>
+                              <span>確認しました</span>
                             </button>
-                          ) : (
-                            <div className="flex-1 h-11 px-4 rounded-xl border border-border bg-card text-muted-foreground text-xs font-black flex items-center justify-center gap-1.5">
-                              <span>対象外（閲覧のみ）</span>
+                          )
+                        ) : (
+                          <div className="w-full min-h-[46px] px-4 py-2.5 rounded-xl border border-border bg-card text-muted-foreground text-xs font-black flex items-center justify-center gap-1.5">
+                            <span>対象外のお知らせ（閲覧のみ）</span>
+                          </div>
+                        )}
+
+                        {/* 確認状況（既読・未確認一覧への統合カードボタン） */}
+                        <button
+                          type="button"
+                          onClick={() => setStatusModalNoticeId(notice.id)}
+                          className="w-full min-h-[60px] p-3.5 rounded-xl border border-border bg-card hover:bg-muted/60 active:scale-[0.99] transition-all text-left space-y-2 cursor-pointer"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="flex items-center gap-2 text-xs font-black text-foreground min-w-0">
+                              <Users className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                              <span className="truncate">既読・未確認メンバー</span>
+                            </span>
+
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <span className="text-xs font-black text-foreground tabular-nums">
+                                {notice.confirmedCount}/{notice.targetCount}名
+                              </span>
+                              {notice.unconfirmedCount > 0 ? (
+                                <span className="px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/35 text-amber-800 dark:text-amber-300 text-[10.5px] font-black tabular-nums">
+                                  未確認 {notice.unconfirmedCount}
+                                </span>
+                              ) : (
+                                <span className="px-2 py-0.5 rounded-full bg-emerald-600/15 border border-emerald-600/35 text-emerald-700 dark:text-emerald-300 text-[10.5px] font-black">
+                                  全員確認済
+                                </span>
+                              )}
+                              <ChevronRight className="w-4 h-4 text-muted-foreground" />
                             </div>
-                          )}
+                          </div>
 
-                          <button
-                            type="button"
-                            onClick={() => setStatusModalNoticeId(notice.id)}
-                            className="h-11 px-3.5 rounded-xl border border-border bg-card hover:bg-muted text-xs font-black text-foreground flex items-center justify-between sm:justify-center gap-2 shrink-0 cursor-pointer"
-                          >
-                            <span className="flex items-center gap-1.5">
-                              <Users className="w-3.5 h-3.5 text-amber-600" />
-                              <span>確認状況</span>
-                            </span>
-                            <span className="px-2 py-0.5 rounded-full bg-muted text-[11px] font-black tabular-nums">
-                              {notice.confirmedCount}/{notice.targetCount}名
-                            </span>
-                            <ChevronRight className="w-3.5 h-3.5 text-muted-foreground" />
-                          </button>
-                        </div>
-
-                        <div className="space-y-1">
-                          <div className="h-2 w-full rounded-full bg-card border border-border overflow-hidden">
+                          <div className="h-2.5 w-full rounded-full bg-muted border border-border overflow-hidden">
                             <div
                               className="h-full bg-emerald-600 transition-all duration-300"
                               style={{ width: `${progressPct}%` }}
                             />
                           </div>
-                          <div className="flex items-center justify-between text-[10.5px] font-bold text-muted-foreground">
-                            <span>
-                              確認済 {notice.confirmedCount}名 ／ 未確認{" "}
-                              {notice.unconfirmedCount}名
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => setStatusModalNoticeId(notice.id)}
-                              className="text-primary font-black hover:underline cursor-pointer"
-                            >
-                              既読・未確認メンバーを見る
-                            </button>
-                          </div>
-                        </div>
+                        </button>
                       </div>
                     )}
 
-                    {/* 下部アクション（確認・編集・コピー・LINE共有モーダル起動） */}
-                    <div className="pt-1 flex items-center justify-end gap-2">
+                    {/* 下部アクションバー（管理者：ピン留め・編集 / 全員：LINE共有・コピー すべて 44px以上） */}
+                    <div className="pt-3 border-t border-border flex flex-wrap items-center gap-2">
+                      {canPost && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => void handleQuickTogglePin(notice)}
+                            className={cn(
+                              "min-h-[44px] px-3.5 rounded-xl border text-xs font-black inline-flex items-center justify-center gap-1.5 active:scale-[0.98] transition-all cursor-pointer",
+                              notice.isEffectivelyPinned
+                                ? "bg-rose-600/12 border-rose-500/40 text-rose-700 dark:text-rose-300 hover:bg-rose-600/18"
+                                : "bg-muted/45 border-border text-foreground hover:bg-muted"
+                            )}
+                          >
+                            <Pin className="w-4 h-4 shrink-0" />
+                            <span>
+                              {notice.isEffectivelyPinned ? "ピン留め中" : "ピン留め"}
+                            </span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingNotice(notice);
+                              setIsEditorOpen(true);
+                            }}
+                            className="min-h-[44px] px-3.5 rounded-xl border border-border bg-muted/45 hover:bg-muted text-foreground text-xs font-black inline-flex items-center justify-center gap-1.5 active:scale-[0.98] transition-all cursor-pointer"
+                          >
+                            <Pencil className="w-4 h-4 shrink-0" />
+                            <span>編集</span>
+                          </button>
+                        </>
+                      )}
+
                       <button
                         type="button"
                         onClick={() => setSharingNotice(notice)}
-                        className="h-8 px-3.5 rounded-lg bg-[#06C755] hover:bg-[#05b34c] text-white text-[11px] font-black inline-flex items-center gap-1.5 shadow-2xs active:scale-95 transition-all cursor-pointer"
+                        className="flex-1 sm:flex-none sm:ml-auto min-h-[44px] px-4 rounded-xl bg-[#06C755] hover:bg-[#05b34c] text-white text-xs sm:text-sm font-black inline-flex items-center justify-center gap-1.5 shadow-2xs active:scale-[0.98] transition-all cursor-pointer"
                       >
-                        <Send className="w-3.5 h-3.5" />
+                        <Send className="w-4 h-4 shrink-0" />
                         <span>LINE共有・コピー</span>
                       </button>
                     </div>
@@ -1374,16 +1539,16 @@ function LiffNoticesContent() {
               onClick={(e) => e.stopPropagation()}
             >
               <div className="px-4 py-2.5 border-b border-slate-700 flex items-center justify-between">
-                <span className="text-xs font-black text-white">
+                <span className="text-sm font-black text-white">
                   添付画像プレビュー
                 </span>
                 <button
                   type="button"
                   onClick={() => setPreviewImageUrl(null)}
-                  className="w-8 h-8 rounded-full bg-slate-800 hover:bg-slate-700 text-white flex items-center justify-center cursor-pointer"
+                  className="w-10 h-10 rounded-full bg-slate-800 hover:bg-slate-700 text-white flex items-center justify-center cursor-pointer"
                   aria-label="閉じる"
                 >
-                  <X className="w-4 h-4" />
+                  <X className="w-5 h-5" />
                 </button>
               </div>
               <div className="p-2 max-h-[80dvh] overflow-y-auto overscroll-contain flex items-center justify-center bg-slate-950">
@@ -1413,11 +1578,11 @@ function LiffNoticesContent() {
               <div className="px-4 py-3 bg-[#0f172a] text-slate-50 border-b-[3px] border-amber-500 flex items-center justify-between gap-2 shrink-0">
                 <div className="flex items-center gap-2 min-w-0">
                   <FileText className="w-4 h-4 text-amber-400 shrink-0" />
-                  <span className="text-xs font-black text-white truncate">
+                  <span className="text-xs sm:text-sm font-black text-white truncate">
                     {previewPdf.name}
                   </span>
                 </div>
-                <div className="flex items-center gap-1.5 shrink-0">
+                <div className="flex items-center gap-2 shrink-0">
                   <button
                     type="button"
                     onClick={() =>
@@ -1425,18 +1590,18 @@ function LiffNoticesContent() {
                         resolveAbsoluteAssetUrl(previewPdf.url)
                       )
                     }
-                    className="h-8 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 text-[11px] font-black inline-flex items-center gap-1 cursor-pointer"
+                    className="min-h-[38px] px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-100 text-xs font-black inline-flex items-center gap-1.5 cursor-pointer"
                   >
                     <ExternalLink className="w-3.5 h-3.5" />
-                    <span>ブラウザで開く</span>
+                    <span>ブラウザ</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => setPreviewPdf(null)}
-                    className="w-8 h-8 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-200 flex items-center justify-center cursor-pointer"
+                    className="w-10 h-10 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-200 flex items-center justify-center cursor-pointer"
                     aria-label="閉じる"
                   >
-                    <X className="w-4 h-4" />
+                    <X className="w-5 h-5" />
                   </button>
                 </div>
               </div>

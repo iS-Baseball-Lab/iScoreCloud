@@ -10,7 +10,6 @@ import {
   Check,
   CheckCircle2,
   Clock,
-  Copy,
   FileText,
   Image as ImageIcon,
   Loader2,
@@ -576,15 +575,15 @@ export function CreateOrEditNoticeModal(props: {
       >
         {/* A-3 上帯ダークキャップ */}
         <div className="px-4 py-3 bg-[#0f172a] text-slate-50 border-b-[3px] border-amber-500 flex items-center justify-between gap-2 shrink-0">
-          <div className="flex items-center gap-2 min-w-0">
-            <span className="w-7 h-7 rounded-xl bg-slate-800 border border-slate-700 text-amber-400 flex items-center justify-center shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="w-8 h-8 rounded-xl bg-slate-800 border border-slate-700 text-amber-400 flex items-center justify-center shrink-0">
               <BellRing className="w-4 h-4" />
             </span>
             <div className="min-w-0">
               <h2 className="text-sm font-black text-white truncate">
                 {editingNotice ? "お知らせ・回覧板を編集" : "お知らせ・回覧板を投稿"}
               </h2>
-              <p className="text-[10.5px] font-bold text-slate-300 truncate">
+              <p className="text-[11px] font-bold text-slate-300 truncate">
                 ピン留め・添付資料・1タップ既読確認に対応
               </p>
             </div>
@@ -593,10 +592,10 @@ export function CreateOrEditNoticeModal(props: {
           <button
             type="button"
             onClick={handleCloseModal}
-            className="w-8 h-8 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white flex items-center justify-center shrink-0 cursor-pointer"
+            className="w-10 h-10 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white flex items-center justify-center shrink-0 cursor-pointer"
             aria-label="閉じる"
           >
-            <X className="w-4 h-4" />
+            <X className="w-5 h-5" />
           </button>
         </div>
 
@@ -615,17 +614,17 @@ export function CreateOrEditNoticeModal(props: {
 
           {/* 新規作成時：1タップ定型ひな形チップ */}
           {!editingNotice && (
-            <div className="space-y-1.5">
-              <span className="text-[11px] font-black text-muted-foreground block">
+            <div className="space-y-2">
+              <span className="text-xs font-black text-muted-foreground block">
                 定型ひな形（1タップ入力）
               </span>
-              <div className="flex flex-wrap gap-1.5">
+              <div className="grid grid-cols-2 gap-2">
                 {NOTICE_QUICK_TEMPLATES.map((tpl) => (
                   <button
                     key={tpl.id}
                     type="button"
                     onClick={() => applyQuickTemplate(tpl.id)}
-                    className="px-2.5 py-1.5 rounded-lg border border-border bg-muted/50 hover:bg-muted text-[11px] font-black text-foreground transition-colors cursor-pointer"
+                    className="min-h-[42px] px-3 py-2 rounded-xl border border-border bg-muted/45 hover:bg-muted active:scale-[0.98] text-xs font-black text-foreground transition-all cursor-pointer text-left truncate"
                   >
                     {tpl.chipLabel}
                   </button>
@@ -636,7 +635,7 @@ export function CreateOrEditNoticeModal(props: {
 
           {/* カテゴリ ＆ 対象範囲（LiffSelect） */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div className="space-y-1">
+            <div className="space-y-1.5">
               <label className="text-xs font-black text-foreground block">
                 カテゴリ
               </label>
@@ -646,12 +645,12 @@ export function CreateOrEditNoticeModal(props: {
                 options={NOTICE_CATEGORY_SELECT_OPTIONS}
                 title="お知らせのカテゴリを選択"
                 accent="amber"
-                size="sm"
+                size="md"
                 className="w-full"
               />
             </div>
 
-            <div className="space-y-1">
+            <div className="space-y-1.5">
               <label className="text-xs font-black text-foreground block">
                 対象範囲（既読確認の対象）
               </label>
@@ -663,7 +662,7 @@ export function CreateOrEditNoticeModal(props: {
                 options={NOTICE_TARGET_SCOPE_OPTIONS}
                 title="回覧・確認対象の範囲を選択"
                 accent="amber"
-                size="sm"
+                size="md"
                 className="w-full"
               />
             </div>
@@ -674,10 +673,10 @@ export function CreateOrEditNoticeModal(props: {
             <div className="rounded-xl border border-border bg-muted/35 p-3 space-y-2.5">
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <span className="text-xs font-black text-foreground flex items-center gap-1.5">
-                  <Users className="w-3.5 h-3.5 text-primary" />
+                  <Users className="w-4 h-4 text-primary" />
                   <span>対象メンバー選択（{selectedMemberIds.length}名選択中）</span>
                 </span>
-                <div className="flex items-center gap-1">
+                <div className="flex items-center gap-1.5">
                   <button
                     type="button"
                     onClick={() =>
@@ -687,7 +686,7 @@ export function CreateOrEditNoticeModal(props: {
                           .map((r) => r.memberKey)
                       )
                     }
-                    className="px-2 py-1 rounded-md bg-card border border-border text-[10.5px] font-black text-foreground hover:bg-muted cursor-pointer"
+                    className="min-h-[36px] px-3 rounded-lg bg-card border border-border text-xs font-black text-foreground hover:bg-muted cursor-pointer"
                   >
                     全員選択
                   </button>
@@ -700,14 +699,14 @@ export function CreateOrEditNoticeModal(props: {
                           .map((r) => r.memberKey)
                       )
                     }
-                    className="px-2 py-1 rounded-md bg-card border border-border text-[10.5px] font-black text-foreground hover:bg-muted cursor-pointer"
+                    className="min-h-[36px] px-3 rounded-lg bg-card border border-border text-xs font-black text-foreground hover:bg-muted cursor-pointer"
                   >
                     保護者
                   </button>
                   <button
                     type="button"
                     onClick={() => setSelectedMemberIds([])}
-                    className="px-2 py-1 rounded-md bg-card border border-border text-[10.5px] font-black text-muted-foreground hover:bg-muted cursor-pointer"
+                    className="min-h-[36px] px-3 rounded-lg bg-card border border-border text-xs font-black text-muted-foreground hover:bg-muted cursor-pointer"
                   >
                     解除
                   </button>
@@ -715,19 +714,19 @@ export function CreateOrEditNoticeModal(props: {
               </div>
 
               <div className="relative">
-                <Search className="w-3.5 h-3.5 text-muted-foreground absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <Search className="w-4 h-4 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
                   value={memberSearch}
                   onChange={(e) => setMemberSearch(e.target.value)}
                   placeholder="名前・役職・お子様名で検索..."
-                  className="w-full h-8 pl-8 pr-3 rounded-lg border border-border bg-card text-xs font-bold text-foreground focus:outline-none focus:ring-2 focus:ring-primary/30"
+                  className="w-full h-10 pl-9 pr-3 rounded-xl border border-border bg-card text-sm font-bold text-foreground focus:outline-none focus:ring-2 focus:ring-primary/30"
                 />
               </div>
 
-              <div className="max-h-44 overflow-y-auto divide-y divide-border rounded-lg border border-border bg-card">
+              <div className="max-h-52 overflow-y-auto divide-y divide-border rounded-xl border border-border bg-card">
                 {filteredRecipients.length === 0 ? (
-                  <p className="p-3 text-center text-xs font-bold text-muted-foreground">
+                  <p className="p-4 text-center text-xs font-bold text-muted-foreground">
                     該当するメンバーが見つかりません
                   </p>
                 ) : (
@@ -739,39 +738,39 @@ export function CreateOrEditNoticeModal(props: {
                         type="button"
                         onClick={() => toggleMemberSelection(rec.memberKey)}
                         className={cn(
-                          "w-full px-3 py-2 flex items-center justify-between gap-2 text-left transition-colors cursor-pointer",
+                          "w-full min-h-[50px] px-3.5 py-2.5 flex items-center justify-between gap-2 text-left transition-colors cursor-pointer",
                           checked ? "bg-primary/8" : "hover:bg-muted/40"
                         )}
                       >
                         <div className="min-w-0">
                           <div className="flex items-center gap-1.5 flex-wrap">
-                            <span className="text-xs font-black text-foreground truncate">
+                            <span className="text-sm font-black text-foreground truncate">
                               {rec.name}
                             </span>
-                            <span className="px-1.5 py-0.5 rounded bg-muted text-[9.5px] font-black text-muted-foreground">
+                            <span className="px-1.5 py-0.5 rounded bg-muted text-[10px] font-black text-muted-foreground">
                               {rec.roleLabel}
                             </span>
                             {rec.isOnLeave && (
-                              <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-800 dark:text-amber-300 text-[9.5px] font-black">
+                              <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-800 dark:text-amber-300 text-[10px] font-black">
                                 休部中
                               </span>
                             )}
                           </div>
                           {rec.childNames.length > 0 && (
-                            <p className="text-[10px] font-bold text-muted-foreground truncate mt-0.5">
+                            <p className="text-[11px] font-bold text-muted-foreground truncate mt-0.5">
                               お子様：{rec.childNames.join("・")}
                             </p>
                           )}
                         </div>
                         <span
                           className={cn(
-                            "w-5 h-5 rounded-md border flex items-center justify-center shrink-0",
+                            "w-6 h-6 rounded-lg border flex items-center justify-center shrink-0",
                             checked
                               ? "bg-primary border-primary text-primary-foreground"
                               : "border-border bg-card"
                           )}
                         >
-                          {checked && <Check className="w-3.5 h-3.5" />}
+                          {checked && <Check className="w-4 h-4" />}
                         </span>
                       </button>
                     );
@@ -782,7 +781,7 @@ export function CreateOrEditNoticeModal(props: {
           )}
 
           {/* タイトル */}
-          <div className="space-y-1">
+          <div className="space-y-1.5">
             <label className="text-xs font-black text-foreground block">
               タイトル <span className="text-rose-500">*</span>
             </label>
@@ -792,13 +791,13 @@ export function CreateOrEditNoticeModal(props: {
               onChange={(e) => setTitle(e.target.value)}
               maxLength={120}
               placeholder="例：【重要】日曜・公式戦の集合時間と駐車場ルールについて"
-              className="w-full h-10 px-3 rounded-xl border border-border bg-background text-sm font-bold text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/30"
+              className="w-full h-11 px-3.5 rounded-xl border border-border bg-background text-sm font-bold text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/30"
               required
             />
           </div>
 
           {/* 本文 */}
-          <div className="space-y-1">
+          <div className="space-y-1.5">
             <div className="flex items-center justify-between gap-2">
               <label className="text-xs font-black text-foreground">
                 連絡内容・本文 <span className="text-rose-500">*</span>
@@ -806,7 +805,7 @@ export function CreateOrEditNoticeModal(props: {
               <button
                 type="button"
                 onClick={handleInsertBullet}
-                className="px-2 py-0.5 rounded-md border border-border bg-muted/60 hover:bg-muted text-[10.5px] font-black text-foreground cursor-pointer"
+                className="min-h-[36px] px-3 rounded-lg border border-border bg-muted/60 hover:bg-muted text-xs font-black text-foreground cursor-pointer"
               >
                 ＋「・」箇条書き
               </button>
@@ -818,32 +817,35 @@ export function CreateOrEditNoticeModal(props: {
               rows={6}
               maxLength={6000}
               placeholder="日時・場所・持ち物・注意事項などを分かりやすく記載してください"
-              className="w-full p-3 rounded-xl border border-border bg-background text-sm font-medium text-foreground placeholder:text-muted-foreground leading-relaxed resize-y focus:outline-none focus:ring-2 focus:ring-primary/30"
+              className="w-full p-3.5 rounded-xl border border-border bg-background text-sm font-medium text-foreground placeholder:text-muted-foreground leading-relaxed resize-y focus:outline-none focus:ring-2 focus:ring-primary/30"
               required
             />
           </div>
 
-          {/* 重要ピン留め設定 */}
-          <div className="rounded-xl border border-border bg-muted/30 p-3 space-y-2.5">
-            <div className="flex items-center justify-between gap-3">
+          {/* 重要ピン留め設定（行全体タップで切り替え可能） */}
+          <div className="rounded-xl border border-border bg-muted/30 overflow-hidden">
+            <button
+              type="button"
+              role="switch"
+              aria-checked={isPinned}
+              onClick={() => setIsPinned((prev) => !prev)}
+              className="w-full min-h-[60px] p-3.5 flex items-center justify-between gap-3 text-left hover:bg-muted/50 transition-colors cursor-pointer"
+            >
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5">
-                  <Pin className="w-3.5 h-3.5 text-rose-500 shrink-0" />
-                  <span className="text-xs font-black text-foreground">
+                  <Pin className="w-4 h-4 text-rose-500 shrink-0" />
+                  <span className="text-xs sm:text-sm font-black text-foreground">
                     ホーム上部に重要ピン留めする
                   </span>
                 </div>
-                <p className="text-[10.5px] font-bold text-muted-foreground mt-0.5">
-                  ONにするとホーム画面（/liff）最上部と掲示板先頭に固定表示されます
+                <p className="text-[11px] font-bold text-muted-foreground mt-0.5">
+                  ONにするとホーム画面最上部と掲示板先頭に固定表示されます
                 </p>
               </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={isPinned}
-                onClick={() => setIsPinned((prev) => !prev)}
+              <span
+                aria-hidden="true"
                 className={cn(
-                  "relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border-2 border-transparent transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40",
+                  "relative inline-flex h-7 w-12 shrink-0 items-center rounded-full border-2 border-transparent transition-colors",
                   isPinned
                     ? "bg-rose-600"
                     : "bg-slate-300 dark:bg-slate-600"
@@ -851,16 +853,16 @@ export function CreateOrEditNoticeModal(props: {
               >
                 <span
                   className={cn(
-                    "pointer-events-none block h-5 w-5 rounded-full bg-white shadow-sm ring-0 transition-transform",
+                    "pointer-events-none block h-6 w-6 rounded-full bg-white shadow-sm ring-0 transition-transform",
                     isPinned ? "translate-x-5" : "translate-x-0"
                   )}
                 />
-              </button>
-            </div>
+              </span>
+            </button>
 
             {isPinned && (
-              <div className="pt-2 border-t border-border space-y-2">
-                <label className="text-[11px] font-black text-foreground block">
+              <div className="px-3.5 pb-3.5 pt-2.5 border-t border-border space-y-2 bg-card/60">
+                <label className="text-xs font-black text-foreground block">
                   ピン留め表示期間
                 </label>
                 <LiffSelect
@@ -869,7 +871,7 @@ export function CreateOrEditNoticeModal(props: {
                   options={PIN_DURATION_OPTIONS}
                   title="ピン留めの表示期間を選択"
                   accent="amber"
-                  size="sm"
+                  size="md"
                   className="w-full"
                 />
                 {pinPreset === "custom" && (
@@ -877,33 +879,36 @@ export function CreateOrEditNoticeModal(props: {
                     type="date"
                     value={customPinDate}
                     onChange={(e) => setCustomPinDate(e.target.value)}
-                    className="w-full h-9 px-3 rounded-lg border border-border bg-card text-xs font-bold text-foreground"
+                    className="w-full h-11 px-3.5 rounded-xl border border-border bg-card text-sm font-bold text-foreground"
                   />
                 )}
               </div>
             )}
           </div>
 
-          {/* 確認スタンプ設定 */}
-          <div className="rounded-xl border border-border bg-muted/30 p-3 flex items-center justify-between gap-3">
+          {/* 確認スタンプ設定（行全体タップで切り替え可能） */}
+          <button
+            type="button"
+            role="switch"
+            aria-checked={requireAck}
+            onClick={() => setRequireAck((prev) => !prev)}
+            className="w-full min-h-[60px] rounded-xl border border-border bg-muted/30 hover:bg-muted/50 p-3.5 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer"
+          >
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
-                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                <span className="text-xs font-black text-foreground">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                <span className="text-xs sm:text-sm font-black text-foreground">
                   「確認しました」既読確認を集計する
                 </span>
               </div>
-              <p className="text-[10.5px] font-bold text-muted-foreground mt-0.5">
+              <p className="text-[11px] font-bold text-muted-foreground mt-0.5">
                 誰が確認済み／未確認かを一覧で把握できます
               </p>
             </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={requireAck}
-              onClick={() => setRequireAck((prev) => !prev)}
+            <span
+              aria-hidden="true"
               className={cn(
-                "relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border-2 border-transparent transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40",
+                "relative inline-flex h-7 w-12 shrink-0 items-center rounded-full border-2 border-transparent transition-colors",
                 requireAck
                   ? "bg-emerald-600"
                   : "bg-slate-300 dark:bg-slate-600"
@@ -911,12 +916,12 @@ export function CreateOrEditNoticeModal(props: {
             >
               <span
                 className={cn(
-                  "pointer-events-none block h-5 w-5 rounded-full bg-white shadow-sm ring-0 transition-transform",
+                  "pointer-events-none block h-6 w-6 rounded-full bg-white shadow-sm ring-0 transition-transform",
                   requireAck ? "translate-x-5" : "translate-x-0"
                 )}
               />
-            </button>
-          </div>
+            </span>
+          </button>
 
           {/* 添付画像 / PDF（任意） */}
           <div className="space-y-2">
@@ -939,17 +944,17 @@ export function CreateOrEditNoticeModal(props: {
               className="hidden"
             />
 
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-2 gap-2.5">
               <button
                 type="button"
                 disabled={isUploadingImage}
                 onClick={() => imageInputRef.current?.click()}
-                className="h-10 px-3 rounded-xl border border-border bg-muted/40 hover:bg-muted text-xs font-black text-foreground flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                className="min-h-[48px] px-3 rounded-xl border border-border bg-muted/40 hover:bg-muted text-xs sm:text-sm font-black text-foreground flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
               >
                 {isUploadingImage ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin text-primary" />
+                  <Loader2 className="w-4 h-4 animate-spin text-primary" />
                 ) : (
-                  <ImageIcon className="w-3.5 h-3.5 text-primary" />
+                  <ImageIcon className="w-4 h-4 text-primary" />
                 )}
                 <span>{imageUrl ? "画像を変更" : "画像を添付"}</span>
               </button>
@@ -958,12 +963,12 @@ export function CreateOrEditNoticeModal(props: {
                 type="button"
                 disabled={isUploadingPdf}
                 onClick={() => pdfInputRef.current?.click()}
-                className="h-10 px-3 rounded-xl border border-border bg-muted/40 hover:bg-muted text-xs font-black text-foreground flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                className="min-h-[48px] px-3 rounded-xl border border-border bg-muted/40 hover:bg-muted text-xs sm:text-sm font-black text-foreground flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
               >
                 {isUploadingPdf ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-600" />
+                  <Loader2 className="w-4 h-4 animate-spin text-amber-600" />
                 ) : (
-                  <Upload className="w-3.5 h-3.5 text-amber-600" />
+                  <Upload className="w-4 h-4 text-amber-600" />
                 )}
                 <span>{pdfUrl ? "PDFを変更" : "PDFを添付"}</span>
               </button>
@@ -992,7 +997,7 @@ export function CreateOrEditNoticeModal(props: {
                     }
                     setImageUrl(null);
                   }}
-                  className="px-2.5 py-1 rounded-lg bg-rose-500/12 text-rose-600 text-[11px] font-black shrink-0 cursor-pointer"
+                  className="min-h-[38px] px-3.5 rounded-xl bg-rose-500/12 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 text-xs font-black shrink-0 cursor-pointer"
                 >
                   削除
                 </button>
@@ -1017,7 +1022,7 @@ export function CreateOrEditNoticeModal(props: {
                     setPdfUrl(null);
                     setPdfName(null);
                   }}
-                  className="px-2.5 py-1 rounded-lg bg-rose-500/12 text-rose-600 text-[11px] font-black shrink-0 cursor-pointer"
+                  className="min-h-[38px] px-3.5 rounded-xl bg-rose-500/12 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 text-xs font-black shrink-0 cursor-pointer"
                 >
                   削除
                 </button>
@@ -1032,21 +1037,21 @@ export function CreateOrEditNoticeModal(props: {
                 <button
                   type="button"
                   onClick={() => setIsConfirmingDelete(true)}
-                  className="w-full h-9 rounded-xl border border-rose-500/35 bg-rose-500/8 hover:bg-rose-500/15 text-rose-600 dark:text-rose-400 text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer"
+                  className="w-full min-h-[46px] rounded-xl border border-rose-500/35 bg-rose-500/8 hover:bg-rose-500/15 text-rose-600 dark:text-rose-400 text-xs sm:text-sm font-black flex items-center justify-center gap-1.5 cursor-pointer"
                 >
-                  <Trash2 className="w-3.5 h-3.5" />
+                  <Trash2 className="w-4 h-4" />
                   <span>このお知らせを削除する</span>
                 </button>
               ) : (
-                <div className="p-3 rounded-xl border border-rose-500/40 bg-rose-500/10 space-y-2">
-                  <p className="text-xs font-black text-rose-700 dark:text-rose-300">
+                <div className="p-3.5 rounded-xl border border-rose-500/40 bg-rose-500/10 space-y-2.5">
+                  <p className="text-xs font-black text-rose-700 dark:text-rose-300 leading-relaxed">
                     このお知らせと確認スタンプ履歴を削除しますか？（元に戻せません）
                   </p>
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
                       onClick={() => setIsConfirmingDelete(false)}
-                      className="flex-1 h-9 rounded-lg border border-border bg-card text-xs font-black text-foreground cursor-pointer"
+                      className="flex-1 min-h-[44px] rounded-xl border border-border bg-card text-xs sm:text-sm font-black text-foreground cursor-pointer"
                     >
                       キャンセル
                     </button>
@@ -1054,9 +1059,9 @@ export function CreateOrEditNoticeModal(props: {
                       type="button"
                       disabled={isDeleting}
                       onClick={handleConfirmDelete}
-                      className="flex-1 h-9 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-black flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50"
+                      className="flex-1 min-h-[44px] rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs sm:text-sm font-black flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
                     >
-                      {isDeleting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                      {isDeleting && <Loader2 className="w-4 h-4 animate-spin" />}
                       <span>完全に削除</span>
                     </button>
                   </div>
@@ -1067,11 +1072,11 @@ export function CreateOrEditNoticeModal(props: {
         </form>
 
         {/* フッター */}
-        <div className="px-4 pt-3 pb-[max(env(safe-area-inset-bottom),20px)] sm:pb-3.5 border-t border-border bg-card flex items-center gap-2 shrink-0">
+        <div className="px-4 pt-3 pb-[max(env(safe-area-inset-bottom),20px)] sm:pb-3.5 border-t border-border bg-card flex items-center gap-2.5 shrink-0">
           <button
             type="button"
             onClick={handleCloseModal}
-            className="h-11 px-4 rounded-xl border border-border bg-muted/50 hover:bg-muted text-xs font-black text-foreground cursor-pointer"
+            className="min-h-[48px] px-4 rounded-xl border border-border bg-muted/50 hover:bg-muted text-sm font-black text-foreground cursor-pointer"
           >
             キャンセル
           </button>
@@ -1079,7 +1084,7 @@ export function CreateOrEditNoticeModal(props: {
             type="submit"
             form="notice-upsert-form"
             disabled={isSaving || isUploadingImage || isUploadingPdf}
-            className="flex-1 h-11 px-4 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-black flex items-center justify-center gap-1.5 shadow-xs cursor-pointer disabled:opacity-50"
+            className="flex-1 min-h-[48px] px-4 rounded-xl bg-primary hover:bg-primary/90 active:scale-[0.99] text-primary-foreground text-sm font-black flex items-center justify-center gap-2 shadow-xs cursor-pointer disabled:opacity-50 transition-transform"
           >
             {isSaving && <Loader2 className="w-4 h-4 animate-spin" />}
             <span>{editingNotice ? "変更を保存する" : "お知らせを投稿する"}</span>
@@ -1110,6 +1115,7 @@ export function NoticeReadStatusModal(props: {
   const [mounted, setMounted] = useState(false);
   const [tab, setTab] = useState<"unconfirmed" | "confirmed" | "all">("unconfirmed");
   const [includeNamesInLine, setIncludeNamesInLine] = useState(false);
+  const [memberFilter, setMemberFilter] = useState("");
 
   useEffect(() => {
     setMounted(true);
@@ -1121,7 +1127,39 @@ export function NoticeReadStatusModal(props: {
     if (!notice) return;
     setTab(notice.unconfirmedCount > 0 ? "unconfirmed" : "confirmed");
     setIsReminderShareOpen(false);
+    setMemberFilter("");
   }, [notice?.id]);
+
+  const filterQuery = memberFilter.trim().toLowerCase();
+
+  const visibleUnconfirmed = useMemo(() => {
+    if (!notice) return [];
+    if (!filterQuery) return notice.unconfirmedRecipients;
+    return notice.unconfirmedRecipients.filter(
+      (r) =>
+        r.name.toLowerCase().includes(filterQuery) ||
+        r.roleLabel.toLowerCase().includes(filterQuery) ||
+        r.childNames.some((c) => c.toLowerCase().includes(filterQuery))
+    );
+  }, [filterQuery, notice]);
+
+  const visibleConfirmed = useMemo(() => {
+    if (!notice) return [];
+    if (!filterQuery) return notice.confirmedRecipients;
+    return notice.confirmedRecipients.filter(
+      (s) =>
+        s.readerName.toLowerCase().includes(filterQuery) ||
+        s.roleLabel.toLowerCase().includes(filterQuery)
+    );
+  }, [filterQuery, notice]);
+
+  const visibleExtra = useMemo(() => {
+    if (!notice) return [];
+    if (!filterQuery) return notice.extraConfirmedStamps;
+    return notice.extraConfirmedStamps.filter((s) =>
+      s.readerName.toLowerCase().includes(filterQuery)
+    );
+  }, [filterQuery, notice]);
 
   if (!mounted || !notice) return null;
 
@@ -1129,6 +1167,8 @@ export function NoticeReadStatusModal(props: {
     notice.targetCount > 0
       ? Math.min(100, Math.round((notice.confirmedCount / notice.targetCount) * 100))
       : 100;
+
+  const showSearchInput = notice.targetCount >= 8;
 
   const buildReminderText = () => {
     const targets = buildLineMiniAppTargets({
@@ -1163,25 +1203,25 @@ export function NoticeReadStatusModal(props: {
           <button
             type="button"
             onClick={onClose}
-            className="w-8 h-8 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white flex items-center justify-center shrink-0 cursor-pointer"
+            className="w-10 h-10 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white flex items-center justify-center shrink-0 cursor-pointer"
             aria-label="閉じる"
           >
-            <X className="w-4 h-4" />
+            <X className="w-5 h-5" />
           </button>
         </div>
 
         {/* 上部集計サマリー ＆ タブ */}
         <div className="p-3.5 border-b border-border bg-card space-y-2.5 shrink-0">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
             <div className="flex items-baseline gap-1.5">
-              <span className="text-lg font-black text-foreground tabular-nums">
+              <span className="text-xl font-black text-foreground tabular-nums">
                 {notice.confirmedCount}
               </span>
               <span className="text-xs font-bold text-muted-foreground tabular-nums">
                 / {notice.targetCount}名 確認済み（{progressPct}%）
               </span>
             </div>
-            <span className="px-2 py-0.5 rounded-full bg-muted text-[10.5px] font-black text-muted-foreground">
+            <span className="px-2.5 py-0.5 rounded-full bg-muted text-[11px] font-black text-muted-foreground">
               対象：{notice.targetScopeLabel}
             </span>
           </div>
@@ -1193,14 +1233,14 @@ export function NoticeReadStatusModal(props: {
             />
           </div>
 
-          <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-muted border border-border">
+          <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-muted border border-border">
             <button
               type="button"
               onClick={() => setTab("unconfirmed")}
               className={cn(
-                "py-1.5 px-2 rounded-lg text-[11px] font-black transition-colors cursor-pointer",
+                "min-h-[42px] px-2 rounded-lg text-xs font-black transition-colors cursor-pointer",
                 tab === "unconfirmed"
-                  ? "bg-card text-rose-600 dark:text-rose-400 shadow-2xs"
+                  ? "bg-card text-rose-600 dark:text-rose-400 shadow-xs border border-rose-500/30"
                   : "text-muted-foreground hover:text-foreground"
               )}
             >
@@ -1210,9 +1250,9 @@ export function NoticeReadStatusModal(props: {
               type="button"
               onClick={() => setTab("confirmed")}
               className={cn(
-                "py-1.5 px-2 rounded-lg text-[11px] font-black transition-colors cursor-pointer",
+                "min-h-[42px] px-2 rounded-lg text-xs font-black transition-colors cursor-pointer",
                 tab === "confirmed"
-                  ? "bg-card text-emerald-700 dark:text-emerald-400 shadow-2xs"
+                  ? "bg-card text-emerald-700 dark:text-emerald-400 shadow-xs border border-emerald-600/30"
                   : "text-muted-foreground hover:text-foreground"
               )}
             >
@@ -1222,48 +1262,73 @@ export function NoticeReadStatusModal(props: {
               type="button"
               onClick={() => setTab("all")}
               className={cn(
-                "py-1.5 px-2 rounded-lg text-[11px] font-black transition-colors cursor-pointer",
+                "min-h-[42px] px-2 rounded-lg text-xs font-black transition-colors cursor-pointer",
                 tab === "all"
-                  ? "bg-card text-foreground shadow-2xs"
+                  ? "bg-card text-foreground shadow-xs border border-border/60"
                   : "text-muted-foreground hover:text-foreground"
               )}
             >
               全対象 ({notice.targetCount})
             </button>
           </div>
+
+          {showSearchInput && (
+            <div className="relative">
+              <Search className="w-4 h-4 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={memberFilter}
+                onChange={(e) => setMemberFilter(e.target.value)}
+                placeholder="名前・お子様名で検索..."
+                className="w-full h-10 pl-9 pr-9 rounded-xl border border-border bg-background text-sm font-bold text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/30"
+              />
+              {memberFilter && (
+                <button
+                  type="button"
+                  onClick={() => setMemberFilter("")}
+                  className="w-8 h-8 rounded-lg absolute right-1 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground flex items-center justify-center cursor-pointer"
+                  aria-label="検索をクリア"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
         {/* リスト本体 */}
         <div className="flex-1 overflow-y-auto overscroll-contain divide-y divide-border bg-card">
           {(tab === "unconfirmed" || tab === "all") &&
-            notice.unconfirmedRecipients.map((rec) => {
+            visibleUnconfirmed.map((rec) => {
               const isBusy = busyMemberKey === rec.memberKey;
               return (
                 <div
                   key={`unconf-${rec.memberKey}`}
-                  className="px-4 py-2.5 flex items-center justify-between gap-2"
+                  className="px-4 py-3 flex items-center justify-between gap-2.5"
                 >
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5 flex-wrap">
-                      <span className="w-2 h-2 rounded-full bg-amber-500 shrink-0" />
-                      <span className="text-xs font-black text-foreground truncate">
+                      <span className="w-2.5 h-2.5 rounded-full bg-amber-500 shrink-0" />
+                      <span className="text-sm font-black text-foreground truncate">
                         {rec.name}
                       </span>
-                      <span className="px-1.5 py-0.5 rounded bg-muted text-[9.5px] font-black text-muted-foreground">
+                      <span className="px-1.5 py-0.5 rounded bg-muted text-[10px] font-black text-muted-foreground">
                         {rec.roleLabel}
                       </span>
                     </div>
                     {rec.childNames.length > 0 && (
-                      <p className="text-[10px] font-bold text-muted-foreground truncate mt-0.5 pl-3.5">
+                      <p className="text-[11px] font-bold text-muted-foreground truncate mt-0.5 pl-4">
                         お子様：{rec.childNames.join("・")}
                       </p>
                     )}
                   </div>
 
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/35 text-[10px] font-black">
-                      未確認
-                    </span>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {!canPost && (
+                      <span className="px-2.5 py-1 rounded-full bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/35 text-[11px] font-black">
+                        未確認
+                      </span>
+                    )}
                     {canPost && (
                       <button
                         type="button"
@@ -1271,9 +1336,9 @@ export function NoticeReadStatusModal(props: {
                         onClick={() =>
                           onToggleMemberAck(notice.id, rec.memberKey, rec.name, true)
                         }
-                        className="px-2.5 py-1 rounded-lg border border-border bg-muted/60 hover:bg-muted text-[10.5px] font-black text-foreground cursor-pointer disabled:opacity-50"
+                        className="min-h-[40px] px-3.5 rounded-xl border border-primary/40 bg-primary/10 hover:bg-primary/18 active:scale-[0.97] text-xs font-black text-primary cursor-pointer disabled:opacity-50 transition-all"
                       >
-                        {isBusy ? "..." : "代理確認"}
+                        {isBusy ? "処理中..." : "代理確認"}
                       </button>
                     )}
                   </div>
@@ -1282,35 +1347,37 @@ export function NoticeReadStatusModal(props: {
             })}
 
           {(tab === "confirmed" || tab === "all") &&
-            notice.confirmedRecipients.map((stamp) => {
+            visibleConfirmed.map((stamp) => {
               const isBusy = busyMemberKey === stamp.memberKey;
               return (
                 <div
                   key={`conf-${stamp.memberKey}`}
-                  className="px-4 py-2.5 flex items-center justify-between gap-2"
+                  className="px-4 py-3 flex items-center justify-between gap-2.5"
                 >
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5 flex-wrap">
-                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                      <span className="text-xs font-black text-foreground truncate">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                      <span className="text-sm font-black text-foreground truncate">
                         {stamp.readerName}
                       </span>
-                      <span className="px-1.5 py-0.5 rounded bg-muted text-[9.5px] font-black text-muted-foreground">
+                      <span className="px-1.5 py-0.5 rounded bg-muted text-[10px] font-black text-muted-foreground">
                         {stamp.roleLabel}
                       </span>
                     </div>
                     {stamp.confirmedAtLabel && (
-                      <p className="text-[10px] font-bold text-muted-foreground mt-0.5 pl-5 flex items-center gap-1 tabular-nums">
+                      <p className="text-[11px] font-bold text-muted-foreground mt-0.5 pl-5.5 flex items-center gap-1 tabular-nums">
                         <Clock className="w-3 h-3" />
                         <span>{stamp.confirmedAtLabel} 確認</span>
                       </p>
                     )}
                   </div>
 
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/35 text-[10px] font-black">
-                      確認済
-                    </span>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {!canPost && (
+                      <span className="px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/35 text-[11px] font-black">
+                        確認済
+                      </span>
+                    )}
                     {canPost && (
                       <button
                         type="button"
@@ -1323,7 +1390,7 @@ export function NoticeReadStatusModal(props: {
                             false
                           )
                         }
-                        className="px-2 py-1 rounded-lg border border-border bg-card hover:bg-muted text-[10px] font-bold text-muted-foreground cursor-pointer disabled:opacity-50"
+                        className="min-h-[40px] px-3 rounded-xl border border-border bg-card hover:bg-muted active:scale-[0.97] text-xs font-black text-muted-foreground hover:text-foreground cursor-pointer disabled:opacity-50 transition-all"
                       >
                         {isBusy ? "..." : "解除"}
                       </button>
@@ -1334,39 +1401,60 @@ export function NoticeReadStatusModal(props: {
             })}
 
           {tab === "confirmed" &&
-            notice.extraConfirmedStamps.map((stamp) => (
+            visibleExtra.map((stamp) => (
               <div
                 key={`extra-${stamp.memberKey}`}
-                className="px-4 py-2.5 flex items-center justify-between gap-2 bg-muted/20"
+                className="px-4 py-3 flex items-center justify-between gap-2 bg-muted/20"
               >
                 <div className="flex items-center gap-1.5 min-w-0">
-                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                  <span className="text-xs font-black text-foreground truncate">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <span className="text-sm font-black text-foreground truncate">
                     {stamp.readerName}
                   </span>
-                  <span className="text-[10px] font-bold text-muted-foreground">
+                  <span className="text-[11px] font-bold text-muted-foreground">
                     （対象外・任意確認）
                   </span>
                 </div>
-                <span className="text-[10px] font-bold text-muted-foreground tabular-nums shrink-0">
+                <span className="text-[11px] font-bold text-muted-foreground tabular-nums shrink-0">
                   {stamp.confirmedAtLabel}
                 </span>
               </div>
             ))}
 
-          {tab === "unconfirmed" && notice.unconfirmedRecipients.length === 0 && (
-            <div className="p-8 text-center space-y-1.5">
-              <CheckCircle2 className="w-8 h-8 text-emerald-600 mx-auto" />
-              <p className="text-sm font-black text-foreground">
-                対象メンバー全員が確認済みです！
-              </p>
-              <p className="text-xs font-bold text-muted-foreground">
-                未確認のメンバーはいません
-              </p>
-            </div>
-          )}
+          {filterQuery &&
+            ((tab === "unconfirmed" && visibleUnconfirmed.length === 0) ||
+              (tab === "confirmed" &&
+                visibleConfirmed.length === 0 &&
+                visibleExtra.length === 0) ||
+              (tab === "all" &&
+                visibleUnconfirmed.length === 0 &&
+                visibleConfirmed.length === 0)) && (
+              <div className="p-8 text-center space-y-1">
+                <p className="text-sm font-black text-foreground">
+                  該当するメンバーが見つかりません
+                </p>
+                <p className="text-xs font-bold text-muted-foreground">
+                  検索ワードを変えてお試しください
+                </p>
+              </div>
+            )}
 
-          {tab === "confirmed" &&
+          {!filterQuery &&
+            tab === "unconfirmed" &&
+            notice.unconfirmedRecipients.length === 0 && (
+              <div className="p-8 text-center space-y-1.5">
+                <CheckCircle2 className="w-9 h-9 text-emerald-600 mx-auto" />
+                <p className="text-sm font-black text-foreground">
+                  対象メンバー全員が確認済みです！
+                </p>
+                <p className="text-xs font-bold text-muted-foreground">
+                  未確認のメンバーはいません
+                </p>
+              </div>
+            )}
+
+          {!filterQuery &&
+            tab === "confirmed" &&
             notice.confirmedRecipients.length === 0 &&
             notice.extraConfirmedStamps.length === 0 && (
               <div className="p-8 text-center space-y-1">
@@ -1386,17 +1474,17 @@ export function NoticeReadStatusModal(props: {
             <button
               type="button"
               onClick={() => setIsReminderShareOpen(true)}
-              className="w-full h-10 px-3 rounded-xl bg-[#06C755] hover:bg-[#05b34c] text-white text-xs font-black flex items-center justify-center gap-1.5 shadow-xs active:scale-[0.99] transition-all cursor-pointer"
+              className="w-full min-h-[48px] px-4 rounded-xl bg-[#06C755] hover:bg-[#05b34c] text-white text-sm font-black flex items-center justify-center gap-2 shadow-xs active:scale-[0.99] transition-all cursor-pointer"
             >
-              <Send className="w-3.5 h-3.5" />
-              <span>確認リマインド文を作成・共有（確認・コピー・LINE）</span>
+              <Send className="w-4 h-4 shrink-0" />
+              <span>未確認メンバーへリマインド共有</span>
             </button>
           )}
 
           <button
             type="button"
             onClick={onClose}
-            className="w-full h-10 rounded-xl border border-border bg-muted/50 hover:bg-muted text-xs font-black text-foreground cursor-pointer"
+            className="w-full min-h-[48px] rounded-xl border border-border bg-muted/50 hover:bg-muted text-sm font-black text-foreground cursor-pointer"
           >
             閉じる
           </button>
