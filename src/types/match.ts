@@ -128,7 +128,7 @@ export interface LinePostResponse {
   error?: string;
 }
 
-/** 💡 LINE Webhook イベント（groupId 取得用） */
+/** 💡 LINE Webhook イベント（groupId 取得・1対1トークチャットボット両対応） */
 export interface LineWebhookEvent {
   type: string;
   source: {
@@ -139,9 +139,13 @@ export interface LineWebhookEvent {
   };
   message?: {
     type: string;
-    text: string;
+    text?: string;
   };
-  replyToken: string;
+  postback?: {
+    data: string;
+    params?: Record<string, string>;
+  };
+  replyToken?: string;
   timestamp: number;
 }
 

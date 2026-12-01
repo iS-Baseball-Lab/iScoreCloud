@@ -4,6 +4,7 @@
    2. 現場でのコピー性を最大化するため、特定のメッセージ「ID」に対して groupId のみを返信する。 */
 
 import { Hono } from 'hono';
+import { handleLineDirectUserEvent } from '@/lib/line/chat-bot';
 import { LineWebhookRequest } from '@/types/match';
 import type { WorkerEnv } from '@/types/api';
 
@@ -77,15 +78,16 @@ webhook.post('/', async (c) => {
     }
 
     for (const event of body.events) {
-      // 🌟 グループイベントから ID を抽出
-      if (event.source.type === 'group' && event.source.groupId) {
+      // 🌟 グループイベントから ID を抽出（既存仕様を維持）
+      if (event.source?.type === 'group' && event.source.groupId) {
         const gid = event.source.groupId;
 
         // 🧪 デバッグプロトコル: 「ID」というメッセージに反応
         if (
-          event.type === 'message' && 
-          event.message?.type === 'text' && 
+          event.type === 'message' &&
+          event.message?.type === 'text' &&
           event.message.text === 'ID' &&
+          event.replyToken &&
           c.env.LINE_CHANNEL_ACCESS_TOKEN
         ) {
           // 💡 現場視認性改善: 余計な文字を排除し、groupId のみを返信
@@ -97,12 +99,22 @@ webhook.post('/', async (c) => {
             },
             body: JSON.stringify({
               replyToken: event.replyToken,
-              messages: [{ 
-                type: "text", 
+              messages: [{
+                type: "text",
                 text: gid
               }],
             }),
           });
+        }
+        continue;
+      }
+
+      // 💬 1対1トーク応答（出欠確認・未回答チェック・1タップ出欠回答）
+      if (event.source?.type === 'user' && event.source.userId) {
+        try {
+          await handleLineDirectUserEvent(event, c.env);
+        } catch (userEventErr: unknown) {
+          console.error("[iScoreCloud Direct Chat Error]:", userEventErr);
         }
       }
     }
