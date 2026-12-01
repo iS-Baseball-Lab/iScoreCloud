@@ -62,6 +62,14 @@ import {
   syncAdminMemberPlayerLinks,
 } from "@/lib/liff/admin-member-links";
 import { parsePlayerProfileDetails } from "@/lib/liff/player-profile-schema";
+import { buildLiffAppUrl } from "@/lib/line/chat-bot-shared";
+import {
+  clearDefaultLineRichMenu,
+  deploySixPanelRichMenu,
+  getLineRichMenuStatus,
+  RICH_MENU_6PANEL_IMAGE_PATH,
+  RICH_MENU_6PANEL_NAME,
+} from "@/lib/line/rich-menu";
 import { deleteR2UrlsSafely } from "@/lib/r2-cleanup";
 import { purgeR2EdgeCacheKeys } from "@/lib/r2-edge-cache";
 import {
@@ -3720,6 +3728,157 @@ liffAdminMgmtRouter.delete("/equipments/:equipmentId", async (c) => {
   }
 
   return c.json({ success: true, message: "道具を削除しました" });
+});
+
+// =========================================================
+// 7. 公式LINE 6分割リッチメニュー配信管理 API (SYSTEM_ADMIN 専用)
+// =========================================================
+
+liffAdminMgmtRouter.get("/line-richmenu/status", async (c) => {
+  const access = await resolveCallerTeamAccess(c);
+  if (!access.isSystemAdmin) {
+    return c.json(
+      { success: false, error: "この操作はシステム管理者のみ実行できます。" },
+      403
+    );
+  }
+
+  const accessToken = (c.env.LINE_CHANNEL_ACCESS_TOKEN || "").trim();
+  const appLaunchUrl = buildLiffAppUrl(c.env, "");
+  if (!accessToken) {
+    return c.json({
+      success: true,
+      hasBotToken: false,
+      appLaunchUrl,
+      defaultRichMenuId: null,
+      isSixPanelActive: false,
+      richMenus: [],
+    });
+  }
+
+  try {
+    const status = await getLineRichMenuStatus(accessToken);
+    const activeMenu = status.richMenus.find(
+      (m) => m.richMenuId === status.defaultRichMenuId
+    );
+    return c.json({
+      success: true,
+      hasBotToken: true,
+      appLaunchUrl,
+      defaultRichMenuId: status.defaultRichMenuId,
+      isSixPanelActive: Boolean(
+        activeMenu && activeMenu.name === RICH_MENU_6PANEL_NAME
+      ),
+      richMenus: status.richMenus,
+    });
+  } catch (err: unknown) {
+    console.error("[GET /line-richmenu/status Error]:", err);
+    return c.json(
+      { success: false, error: "LINEリッチメニュー状態の取得に失敗しました。" },
+      500
+    );
+  }
+});
+
+liffAdminMgmtRouter.post("/line-richmenu/deploy", async (c) => {
+  const access = await resolveCallerTeamAccess(c);
+  if (!access.isSystemAdmin) {
+    return c.json(
+      { success: false, error: "この操作はシステム管理者のみ実行できます。" },
+      403
+    );
+  }
+
+  const accessToken = (c.env.LINE_CHANNEL_ACCESS_TOKEN || "").trim();
+  if (!accessToken) {
+    return c.json(
+      {
+        success: false,
+        error: "サーバーに LINE_CHANNEL_ACCESS_TOKEN が設定されていません。",
+      },
+      503
+    );
+  }
+
+  try {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      appLaunchUrl?: string;
+    };
+    const customUrl = (body.appLaunchUrl || "").trim();
+    const appLaunchUrl =
+      customUrl && /^https:\/\//i.test(customUrl)
+        ? customUrl
+        : buildLiffAppUrl(c.env, "");
+
+    const assetUrl = new URL(RICH_MENU_6PANEL_IMAGE_PATH, c.req.url).toString();
+    const assetRes = await c.env.ASSETS.fetch(new Request(assetUrl));
+    if (!assetRes.ok) {
+      return c.json(
+        {
+          success: false,
+          error: `リッチメニュー画像アセット（${RICH_MENU_6PANEL_IMAGE_PATH}）の取得に失敗しました。`,
+        },
+        500
+      );
+    }
+    const imageBytes = await assetRes.arrayBuffer();
+
+    const result = await deploySixPanelRichMenu({
+      accessToken,
+      appLaunchUrl,
+      imageBytes,
+      cleanupOldManagedMenus: true,
+    });
+
+    if (!result.success) {
+      return c.json({ success: false, error: result.error }, 502);
+    }
+
+    return c.json({
+      success: true,
+      richMenuId: result.richMenuId,
+      appLaunchUrl,
+      cleanedCount: result.cleanedCount ?? 0,
+      message: "6分割リッチメニューを公式LINEへ反映しました。",
+    });
+  } catch (err: unknown) {
+    console.error("[POST /line-richmenu/deploy Error]:", err);
+    return c.json(
+      { success: false, error: "リッチメニューの反映処理でエラーが発生しました。" },
+      500
+    );
+  }
+});
+
+liffAdminMgmtRouter.delete("/line-richmenu/default", async (c) => {
+  const access = await resolveCallerTeamAccess(c);
+  if (!access.isSystemAdmin) {
+    return c.json(
+      { success: false, error: "この操作はシステム管理者のみ実行できます。" },
+      403
+    );
+  }
+
+  const accessToken = (c.env.LINE_CHANNEL_ACCESS_TOKEN || "").trim();
+  if (!accessToken) {
+    return c.json(
+      {
+        success: false,
+        error: "サーバーに LINE_CHANNEL_ACCESS_TOKEN が設定されていません。",
+      },
+      503
+    );
+  }
+
+  const result = await clearDefaultLineRichMenu(accessToken);
+  if (!result.success) {
+    return c.json({ success: false, error: result.error }, 502);
+  }
+
+  return c.json({
+    success: true,
+    message: "API側のデフォルトリッチメニュー設定を解除しました。",
+  });
 });
 
 export default liffAdminMgmtRouter;

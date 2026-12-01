@@ -35,6 +35,7 @@ import { LiffPageHeader } from "@/components/liff/LiffPageHeader";
 import { QuickMenuSettingsSection } from "@/components/liff/QuickMenuSettingsSection";
 import { CLOUDFLARE_TRADEMARK_NOTICE } from "@/components/common/PublicWebShell";
 import { BottomNavSettingsSection } from "@/components/liff/BottomNavSettingsSection";
+import { LineRichMenuAdminCard } from "@/components/liff/LineRichMenuAdminCard";
 import { useDensity, type Density } from "@/components/providers/density-provider";
 import {
   LIFF_COLOR_THEMES,
@@ -361,6 +362,9 @@ export default function LiffSettingsPage() {
           </div>
           <ChevronRight className="w-5 h-5 text-muted-foreground group-hover:text-primary group-hover:translate-x-1 transition-all shrink-0" />
         </Link>
+
+        {/* ━━━ SYSTEM_ADMIN 専用: 公式LINE 6分割リッチメニュー配信 ━━━ */}
+        <LineRichMenuAdminCard />
 
         {/* ━━━ セクション 3: 💾 システム・キャッシュ管理 ━━━ */}
         <section className="rounded-2xl border border-border bg-card shadow-xs overflow-hidden">

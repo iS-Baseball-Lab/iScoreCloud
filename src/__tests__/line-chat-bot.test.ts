@@ -688,4 +688,38 @@ describe("LINE 1対1トークチャットボット（全部入り）", () => {
       })
     );
   });
+
+  it("6分割リッチメニュー定義がLINE API仕様（2500x1686・6枠完全敷き詰め・キーワード連動）を満たす", async () => {
+    const { buildSixPanelRichMenuDefinition } = await import("@/lib/line/rich-menu");
+    const def = buildSixPanelRichMenuDefinition("https://liff.line.me/2009221282-abc");
+
+    expect(def.size).toEqual({ width: 2500, height: 1686 });
+    expect(def.selected).toBe(true);
+    expect(def.chatBarText.length).toBeLessThanOrEqual(14);
+    expect(def.areas).toHaveLength(6);
+
+    // 総面積が 2500 x 1686 と完全一致（隙間・はみ出しゼロ）
+    const totalArea = def.areas.reduce(
+      (sum, a) => sum + a.bounds.width * a.bounds.height,
+      0
+    );
+    expect(totalArea).toBe(2500 * 1686);
+
+    // 枠AはLIFF起動URI、枠B〜Fはチャットボットのインテントと完全連動
+    expect(def.areas[0].action).toEqual({
+      type: "uri",
+      label: "アプリ起動",
+      uri: "https://liff.line.me/2009221282-abc",
+    });
+
+    const expectedIntents = ["weekend", "attendance", "carpool", "matches", "menu"];
+    def.areas.slice(1).forEach((area, idx) => {
+      expect(area.action.type).toBe("message");
+      if (area.action.type === "message") {
+        expect(parseDirectChatIntent(area.action.text)).toBe(expectedIntents[idx]);
+      }
+    });
+
+    expect(() => buildSixPanelRichMenuDefinition("http://insecure.example.com")).toThrow();
+  });
 });
