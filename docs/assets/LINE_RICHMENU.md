@@ -68,3 +68,15 @@
 
 ※本アカウントはアプリ起動・お知らせ専用のため、個別のご返信には対応しておりません。
 ```
+
+---
+
+## 4. Web版ヒーロー ＆ X（旧Twitter）ヘッダー画像
+
+- **Web版ヒーロー用（`1920 × 1080 px` / 16:9）**
+  - `docs/assets/web-hero-futuristic-stadium.jpg`（次世代スマートスタジアム版）
+  - `docs/assets/web-hero-modern-wireframe.jpg`（3Dホログラム・ダイヤモンド版）
+- **X（旧Twitter）ヘッダー用（`1500 × 500 px` / 3:1・左下アイコン回避設計）**
+  - `docs/assets/x-header-futuristic-stadium.jpg`（次世代スマートスタジアム版）
+  - `docs/assets/x-header-modern-wireframe.jpg`（3Dホログラム・ダイヤモンド版）
+
