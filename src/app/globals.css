@@ -458,19 +458,19 @@
     gap: 0.5rem;
   }
   .liff-menu-card {
-    min-height: 50px;
-    padding: 0.5rem 0.625rem;
+    min-height: 48px;
+    padding: 0.4375rem 0.625rem;
     gap: 0.5rem;
     border-radius: 0.875rem;
   }
   .liff-menu-card-icon {
-    width: 2rem;
-    height: 2rem;
+    width: 1.875rem;
+    height: 1.875rem;
     border-radius: 0.625rem;
   }
   .liff-menu-item-svg {
-    width: 1.125rem;
-    height: 1.125rem;
+    width: 1.0625rem;
+    height: 1.0625rem;
   }
   .liff-menu-footer {
     margin-top: 0.625rem;

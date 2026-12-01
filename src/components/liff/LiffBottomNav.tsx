@@ -1275,16 +1275,16 @@ export function LiffBottomNav() {
                                           tabIndex={isTabSelected ? undefined : -1}
                                           onPointerDown={() => handlePointerWarmup(item.href)}
                                           onClick={handleMenuItemLinkClick}
-                                          className={`liff-menu-card min-h-[62px] flex items-center gap-2.5 p-3 rounded-2xl border border-border bg-card shadow-xs ${
+                                          className={`liff-menu-card min-h-[54px] flex items-center gap-2.5 px-3 py-2 rounded-2xl border border-border bg-card shadow-xs ${
                                             item.hoverBorderClass ?? "hover:border-primary/40"
                                           } transition-[transform,border-color] duration-150 group active:scale-[0.98] ${
                                             isFullWidth ? "col-span-2" : ""
                                           }`}
                                         >
                                           <span
-                                            className={`liff-menu-card-icon relative w-9 h-9 rounded-xl flex items-center justify-center font-black shrink-0 group-hover:scale-105 transition-transform duration-150 shadow-2xs ${item.colorClass}`}
+                                            className={`liff-menu-card-icon relative w-8 h-8 rounded-xl flex items-center justify-center font-black shrink-0 group-hover:scale-105 transition-transform duration-150 shadow-2xs ${item.colorClass}`}
                                           >
-                                            <ItemIcon className="liff-menu-item-svg w-5 h-5" />
+                                            <ItemIcon className="liff-menu-item-svg w-[18px] h-[18px]" />
                                             {item.adminOnly && (
                                               <span
                                                 aria-label="管理者専用"
@@ -1326,14 +1326,14 @@ export function LiffBottomNav() {
                                     tabIndex={isTabSelected ? undefined : -1}
                                     onPointerDown={() => handlePointerWarmup(item.href)}
                                     onClick={handleMenuItemLinkClick}
-                                    className={`liff-menu-card min-h-[62px] flex items-center gap-2.5 p-3 rounded-2xl border border-border bg-card shadow-xs hover:border-primary/40 transition-[transform,border-color] duration-150 group active:scale-[0.98] ${
+                                    className={`liff-menu-card min-h-[54px] flex items-center gap-2.5 px-3 py-2 rounded-2xl border border-border bg-card shadow-xs hover:border-primary/40 transition-[transform,border-color] duration-150 group active:scale-[0.98] ${
                                       isFullWidth ? "col-span-2" : ""
                                     }`}
                                   >
                                     <span
-                                      className={`liff-menu-card-icon relative w-9 h-9 rounded-xl flex items-center justify-center font-black shrink-0 group-hover:scale-105 transition-transform duration-150 shadow-2xs ${item.colorClass}`}
+                                      className={`liff-menu-card-icon relative w-8 h-8 rounded-xl flex items-center justify-center font-black shrink-0 group-hover:scale-105 transition-transform duration-150 shadow-2xs ${item.colorClass}`}
                                     >
-                                      <ItemIcon className="liff-menu-item-svg w-5 h-5" />
+                                      <ItemIcon className="liff-menu-item-svg w-[18px] h-[18px]" />
                                       {item.adminOnly && (
                                         <span
                                           aria-label="管理者専用"
