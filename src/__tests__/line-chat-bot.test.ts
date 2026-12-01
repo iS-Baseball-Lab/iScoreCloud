@@ -722,4 +722,106 @@ describe("LINE 1対1トークチャットボット（全部入り）", () => {
 
     expect(() => buildSixPanelRichMenuDefinition("http://insecure.example.com")).toThrow();
   });
+
+  it("チーム編成切替Postback(switch_team)とミニアプリ⇄チャット双方向優先解決ロジックが正確に動作する", async () => {
+    const { resolvePreferredTeamForClient } = await import(
+      "@/lib/user-active-team-logic"
+    );
+
+    // switch_team Postback の往復エンコード・デコード
+    const swEncoded = encodeChatPostback({
+      action: "switch_team",
+      teamId: SAMPLE_TEAM.id,
+      nextAction: "carpool",
+    });
+    expect(swEncoded.length).toBeLessThanOrEqual(300);
+    expect(decodeChatPostback(swEncoded)).toEqual({
+      action: "switch_team",
+      teamId: SAMPLE_TEAM.id,
+      nextAction: "carpool",
+    });
+
+    const swMenuOnly = encodeChatPostback({
+      action: "switch_team",
+      teamId: SAMPLE_TEAM.id,
+    });
+    expect(decodeChatPostback(swMenuOnly)).toEqual({
+      action: "switch_team",
+      teamId: SAMPLE_TEAM.id,
+    });
+
+    // チーム選択カードが現在選択中チームに ✅ を付け switch_team を出力する
+    const pickerMsg = buildTeamPickerFlexMessage({
+      teams: [
+        SAMPLE_TEAM,
+        { ...SAMPLE_TEAM, id: "team-b", displayName: "〇〇クラブ（Bチーム）" },
+      ],
+      targetAction: "events",
+      appUrl: "https://iscorecloud.com/liff",
+      currentTeamId: SAMPLE_TEAM.id,
+    });
+    assertValidFlexMessage(pickerMsg);
+    expect(JSON.stringify(pickerMsg.contents)).toContain("a=sw");
+    expect(JSON.stringify(pickerMsg.contents)).toContain("✅");
+
+    // 1. チャット側で新しく切り替えた（serverUpdatedAt > localUpdatedAt）場合はミニアプリ側へ自動反映
+    expect(
+      resolvePreferredTeamForClient({
+        allowedTeamIds: ["team-a", "team-b"],
+        localTeamId: "team-a",
+        localUpdatedAt: 1000,
+        serverTeamId: "team-b",
+        serverUpdatedAt: 2000,
+      })
+    ).toEqual({
+      selectedTeamId: "team-b",
+      adoptedFromServer: true,
+      shouldSeedServer: false,
+    });
+
+    // 2. ミニアプリ側で新しく切り替えた（localUpdatedAt > serverUpdatedAt）場合はローカルを維持しサーバーへ同期指示
+    expect(
+      resolvePreferredTeamForClient({
+        allowedTeamIds: ["team-a", "team-b"],
+        localTeamId: "team-a",
+        localUpdatedAt: 3000,
+        serverTeamId: "team-b",
+        serverUpdatedAt: 2000,
+      })
+    ).toEqual({
+      selectedTeamId: "team-a",
+      adoptedFromServer: false,
+      shouldSeedServer: true,
+    });
+
+    // 3. URLクエリで明示的にチーム指定（ディープリンク）された場合はURL指定を優先
+    expect(
+      resolvePreferredTeamForClient({
+        allowedTeamIds: ["team-a", "team-b"],
+        urlTeamId: "team-a",
+        localTeamId: "team-b",
+        localUpdatedAt: 1000,
+        serverTeamId: "team-b",
+        serverUpdatedAt: 2000,
+      })
+    ).toEqual({
+      selectedTeamId: "team-a",
+      adoptedFromServer: false,
+      shouldSeedServer: false,
+    });
+
+    // 4. 権限外のチームIDがサーバーに残っていても安全に弾かれ、所属チームのみ選ばれる
+    expect(
+      resolvePreferredTeamForClient({
+        allowedTeamIds: ["team-a"],
+        localTeamId: null,
+        serverTeamId: "unauthorized-team",
+        serverUpdatedAt: 9999,
+      })
+    ).toEqual({
+      selectedTeamId: "team-a",
+      adoptedFromServer: false,
+      shouldSeedServer: true,
+    });
+  });
 });

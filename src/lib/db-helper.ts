@@ -575,6 +575,15 @@ const REQUIRED_TABLES: Array<{ name: string; ddl: string }> = [
       updated_at integer NOT NULL DEFAULT (strftime('%s', 'now'))
     )`,
   },
+  {
+    name: "user_active_teams",
+    ddl: `CREATE TABLE IF NOT EXISTS user_active_teams (
+      user_id text PRIMARY KEY NOT NULL,
+      team_id text NOT NULL,
+      source text NOT NULL DEFAULT 'liff',
+      updated_at integer NOT NULL
+    )`,
+  },
 ];
 
 const REQUIRED_INDEXES: Array<{ name: string; ddl: string }> = [

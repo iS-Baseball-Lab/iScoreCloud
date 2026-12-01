@@ -26,6 +26,10 @@ import {
 } from "@/lib/line/weekend-reminder";
 import { loadTeamPlayerConditionPeriodsMap } from "@/lib/player-roster-cleanup";
 import { expandLinkedUserIds } from "@/lib/team-access";
+import {
+  loadPreferredActiveTeam,
+  savePreferredActiveTeam,
+} from "@/lib/user-active-team";
 import type { WorkerEnv } from "@/types/api";
 import type { LineWebhookEvent } from "@/types/match";
 import {
@@ -363,27 +367,37 @@ export function buildTeamPickerFlexMessage(params: {
   teams: ActiveTeamSummary[];
   targetAction: TeamScopedMenuAction;
   appUrl: string;
+  currentTeamId?: string | null;
 }): LineFlexMessage {
   const actionTitle =
     TEAM_PICKER_TITLE_BY_ACTION[params.targetAction] || "チームを選択";
 
   const buttons: Record<string, unknown>[] = params.teams
     .slice(0, 8)
-    .map((team) => ({
-      type: "button",
-      style: "primary",
-      color: COLOR_PRIMARY,
-      height: "sm",
-      action: {
-        type: "postback",
-        label: truncateLabel(team.displayName, 20),
-        data: encodeChatPostback({
-          action: params.targetAction,
-          teamId: team.id,
-        }),
-        displayText: `${team.displayName} を選択`,
-      },
-    }));
+    .map((team) => {
+      const isCurrent = Boolean(
+        params.currentTeamId && team.id === params.currentTeamId
+      );
+      const labelText = isCurrent
+        ? `✅ ${truncateLabel(team.displayName, 17)}`
+        : truncateLabel(team.displayName, 20);
+      return {
+        type: "button",
+        style: "primary",
+        color: isCurrent ? COLOR_LINE_GREEN : COLOR_PRIMARY,
+        height: "sm",
+        action: {
+          type: "postback",
+          label: labelText,
+          data: encodeChatPostback({
+            action: "switch_team",
+            teamId: team.id,
+            nextAction: params.targetAction,
+          }),
+          displayText: `${team.displayName} へ切替`,
+        },
+      };
+    });
 
   buttons.push({
     type: "button",
@@ -402,9 +416,9 @@ export function buildTeamPickerFlexMessage(params: {
     contents: {
       type: "bubble",
       header: buildDarkHeader({
-        eyebrow: "🔄 チーム選択",
+        eyebrow: "🔄 チーム編成の切替",
         title: actionTitle,
-        subtitle: `所属チーム：${params.teams.length}件`,
+        subtitle: `所属編成：${params.teams.length}件`,
         accentColor: COLOR_PRIMARY,
       }),
       body: {
@@ -420,7 +434,7 @@ export function buildTeamPickerFlexMessage(params: {
             contents: [
               {
                 type: "text",
-                text: "複数チームに所属しています。確認・回答したいチームを選んでください。",
+                text: "選んだ編成は記憶され、明示的に切り替えるまで次回以降のチャット・ミニアプリ両方に自動反映されます。",
                 size: "sm",
                 color: COLOR_TEXT,
                 wrap: true,
@@ -437,7 +451,10 @@ export function buildTeamPickerFlexMessage(params: {
         contents: buttons,
       },
     },
-    quickReply: buildStandardQuickReply({ hasMultipleTeams: true }),
+    quickReply: buildStandardQuickReply({
+      teamId: params.currentTeamId || null,
+      hasMultipleTeams: true,
+    }),
   };
 }
 
@@ -2356,13 +2373,22 @@ export async function handleLineDirectUserEvent(
   const hasMultipleTeams = activeTeams.length > 1;
   const teamById = new Map(activeTeams.map((t) => [t.id, t]));
 
+  // 🔄 ミニアプリまたは前回チャットで選択済みの編成をロード（複数編成所属時のデフォルト）
+  const preferredRecord = await loadPreferredActiveTeam(
+    env.DB,
+    candidateUserIds
+  );
+  const preferredActiveTeam = preferredRecord
+    ? teamById.get(preferredRecord.teamId) || null
+    : null;
+  const resolvedDefaultTeam = preferredActiveTeam || activeTeams[0];
+
   // 1. 友だち追加イベント
   if (isFollow) {
-    const primaryTeam = activeTeams[0];
     const msg = buildMenuFlexMessage({
-      team: primaryTeam,
+      team: resolvedDefaultTeam,
       hasMultipleTeams,
-      appUrl: buildLiffAppUrl(env, "/schedule", primaryTeam.id),
+      appUrl: buildLiffAppUrl(env, "/schedule", resolvedDefaultTeam.id),
       isFollowEvent: true,
     });
     await sendLineReplyMessages(replyToken, [msg], accessToken);
@@ -2373,14 +2399,13 @@ export async function handleLineDirectUserEvent(
   if (isPostback && event.postback?.data) {
     const action = decodeChatPostback(event.postback.data);
     if (!action) {
-      const fallbackTeam = activeTeams[0];
       await sendLineReplyMessages(
         replyToken,
         [
           buildMenuFlexMessage({
-            team: fallbackTeam,
+            team: resolvedDefaultTeam,
             hasMultipleTeams,
-            appUrl: buildLiffAppUrl(env, "/schedule", fallbackTeam.id),
+            appUrl: buildLiffAppUrl(env, "/schedule", resolvedDefaultTeam.id),
             isFallback: true,
           }),
         ],
@@ -2397,6 +2422,7 @@ export async function handleLineDirectUserEvent(
             teams: activeTeams,
             targetAction: "menu",
             appUrl: rootAppUrl,
+            currentTeamId: resolvedDefaultTeam.id,
           }),
         ],
         accessToken
@@ -2406,7 +2432,8 @@ export async function handleLineDirectUserEvent(
 
     if (action.action === "menu") {
       const team =
-        (action.teamId ? teamById.get(action.teamId) : null) || activeTeams[0];
+        (action.teamId ? teamById.get(action.teamId) : null) ||
+        resolvedDefaultTeam;
       await sendLineReplyMessages(
         replyToken,
         [
@@ -2433,6 +2460,36 @@ export async function handleLineDirectUserEvent(
             quickReply: buildStandardQuickReply({ hasMultipleTeams }),
           },
         ],
+        accessToken
+      );
+      return;
+    }
+
+    // 🔄 明示的なチーム編成切替（D1へ永続保存 → 次回チャット＆ミニアプリ双方へ自動反映）
+    if (action.action === "switch_team") {
+      await savePreferredActiveTeam(
+        env.DB,
+        candidateUserIds,
+        team.id,
+        "line_chat"
+      );
+      const nextAction = action.nextAction || "menu";
+      const nextMsg = await executeTeamFeatureAction({
+        action: nextAction,
+        team,
+        env,
+        candidateUserIds,
+        validDbUserId,
+        hasMultipleTeams,
+        now,
+      });
+      const confirmNotice = {
+        type: "text" as const,
+        text: `🔄 表示編成を「${team.displayName}」に切り替えました。\n（次回以降のチャット・ミニアプリにも自動反映されます）`,
+      };
+      await sendLineReplyMessages(
+        replyToken,
+        nextMsg ? [confirmNotice, nextMsg] : [confirmNotice],
         accessToken
       );
       return;
@@ -2730,6 +2787,7 @@ export async function handleLineDirectUserEvent(
               teams: activeTeams,
               targetAction: "menu",
               appUrl: rootAppUrl,
+              currentTeamId: resolvedDefaultTeam.id,
             }),
           ],
           accessToken
@@ -2753,7 +2811,8 @@ export async function handleLineDirectUserEvent(
 
     const mappedAction = mapIntentToMenuAction(intent);
     if (mappedAction && mappedAction !== "menu") {
-      if (hasMultipleTeams) {
+      // 複数編成所属かつまだ一度もミニアプリ／チャットで選択が保存されていない初回のみ選択カードを表示
+      if (hasMultipleTeams && !preferredActiveTeam) {
         await sendLineReplyMessages(
           replyToken,
           [
@@ -2761,6 +2820,7 @@ export async function handleLineDirectUserEvent(
               teams: activeTeams,
               targetAction: mappedAction,
               appUrl: rootAppUrl,
+              currentTeamId: null,
             }),
           ],
           accessToken
@@ -2770,11 +2830,11 @@ export async function handleLineDirectUserEvent(
 
       const msg = await executeTeamFeatureAction({
         action: mappedAction,
-        team: activeTeams[0],
+        team: resolvedDefaultTeam,
         env,
         candidateUserIds,
         validDbUserId,
-        hasMultipleTeams: false,
+        hasMultipleTeams,
         now,
         rawText,
       });
@@ -2785,14 +2845,13 @@ export async function handleLineDirectUserEvent(
     }
 
     // menu または unknown
-    const primaryTeam = activeTeams[0];
     await sendLineReplyMessages(
       replyToken,
       [
         buildMenuFlexMessage({
-          team: primaryTeam,
+          team: resolvedDefaultTeam,
           hasMultipleTeams,
-          appUrl: buildLiffAppUrl(env, "/schedule", primaryTeam.id),
+          appUrl: buildLiffAppUrl(env, "/schedule", resolvedDefaultTeam.id),
           isFallback: intent === "unknown",
         }),
       ],

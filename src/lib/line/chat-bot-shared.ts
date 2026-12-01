@@ -107,6 +107,11 @@ export type ChatPostbackAction =
       eventId: string;
       mode: "attend" | "absent";
     }
+  | {
+      action: "switch_team";
+      teamId: string;
+      nextAction?: TeamScopedMenuAction;
+    }
   | { action: "teams" }
   | { action: "menu"; teamId?: string };
 
@@ -568,6 +573,15 @@ export function encodeChatPostback(payload: ChatPostbackAction): string {
       params.set("e", payload.eventId);
       params.set("s", payload.mode);
       break;
+    case "switch_team": {
+      params.set("a", "sw");
+      params.set("t", payload.teamId);
+      if (payload.nextAction) {
+        const code = MENU_ACTION_TO_SHORT_CODE[payload.nextAction];
+        if (code) params.set("nx", code);
+      }
+      break;
+    }
     case "teams":
       params.set("a", "tm");
       break;
@@ -582,6 +596,38 @@ export function encodeChatPostback(payload: ChatPostbackAction): string {
   }
   return encoded;
 }
+
+const MENU_ACTION_TO_SHORT_CODE: Record<TeamScopedMenuAction, string> = {
+  weekend: "wk",
+  events: "ev",
+  unanswered: "un",
+  carpool: "cp",
+  matches: "mt",
+  duty: "du",
+  notices: "nt",
+  venues: "vn",
+  fees: "fe",
+  stats: "sr",
+  special_events: "sp",
+  faq_rules: "fq",
+  menu: "mn",
+};
+
+const SHORT_CODE_TO_MENU_ACTION: Record<string, TeamScopedMenuAction> = {
+  wk: "weekend",
+  ev: "events",
+  un: "unanswered",
+  cp: "carpool",
+  mt: "matches",
+  du: "duty",
+  nt: "notices",
+  vn: "venues",
+  fe: "fees",
+  sr: "stats",
+  sp: "special_events",
+  fq: "faq_rules",
+  mn: "menu",
+};
 
 export function decodeChatPostback(raw: string): ChatPostbackAction | null {
   if (!raw || raw.length > MAX_LINE_POSTBACK_BYTES) return null;
@@ -662,6 +708,14 @@ export function decodeChatPostback(raw: string): ChatPostbackAction | null {
           eventId: e,
           mode: s,
         };
+      }
+      case "sw": {
+        if (!t) return null;
+        const nxCode = (params.get("nx") || "").trim();
+        const nextAction = nxCode ? SHORT_CODE_TO_MENU_ACTION[nxCode] : undefined;
+        return nextAction
+          ? { action: "switch_team", teamId: t, nextAction }
+          : { action: "switch_team", teamId: t };
       }
       case "tm":
         return { action: "teams" };

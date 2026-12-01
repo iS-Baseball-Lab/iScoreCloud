@@ -100,6 +100,7 @@ import {
   loadTeamPlayerConditionPeriodsMap,
 } from "@/lib/player-roster-cleanup";
 import { ensureAllSchemasOnce, ensureEventColumns, ensureRulesTable, ensureLinksTable, ensureMemberOrderColumn, ensureStatusConfigColumn, ensureMemberSubLabelsColumn, ensureMatchLineupColumns, ensurePlayerProfileColumns, ensurePlayerConditionPeriodsTable, ensureVenuesColumns, ensureScheduleDefaultTimesColumn } from "@/lib/db-helper";
+import { loadPreferredActiveTeam, savePreferredActiveTeam } from "@/lib/user-active-team";
 import { syncAdminMemberPlayerLinks } from "@/lib/liff/admin-member-links";
 import { deleteR2UrlsSafely } from "@/lib/r2-cleanup";
 import {
@@ -1670,6 +1671,88 @@ app.post("/join", async (c) => {
  * - 未招待・未承認（`pending`）ユーザーには `DEMO_TEAM`（`demo-team`）のみを返却し、実在チーム名や実データは一切含めない。
  * - 承認済みメンバーには自身が所属するチーム（＋体験デモチーム）のみを返却する。
  */
+/**
+ * 🔄 選択中チーム編成の取得（ミニアプリ ⇄ LINE 1対1チャット双方向同期）
+ */
+app.get("/active-team", async (c) => {
+  await ensureAllSchemasOnce(c.env.DB);
+  const access = await resolveCallerTeamAccess(c);
+  if (!access.isAuthenticated || access.candidateUserIds.length === 0) {
+    return c.json({
+      success: true,
+      teamId: null,
+      source: null,
+      updatedAt: null,
+    });
+  }
+
+  const pref = await loadPreferredActiveTeam(c.env.DB, access.candidateUserIds);
+  if (!pref || !access.canAccessTeam(pref.teamId)) {
+    return c.json({
+      success: true,
+      teamId: null,
+      source: null,
+      updatedAt: null,
+    });
+  }
+
+  return c.json({
+    success: true,
+    teamId: pref.teamId,
+    source: pref.source,
+    updatedAt: pref.updatedAt,
+  });
+});
+
+/**
+ * 🔄 選択中チーム編成の保存（ミニアプリ側で編成切替した際に即座にD1へ同期し、LINEチャット側のデフォルト編成にも反映）
+ */
+app.post("/active-team", async (c) => {
+  await ensureAllSchemasOnce(c.env.DB);
+  const access = await resolveCallerTeamAccess(c);
+  if (!access.isAuthenticated || access.candidateUserIds.length === 0) {
+    return c.json({ success: false, error: "認証が必要です" }, 401);
+  }
+
+  const body = (await c.req.json().catch(() => ({}))) as {
+    teamId?: string;
+    updatedAt?: number;
+  };
+  const teamId = (body.teamId || "").trim();
+  if (!teamId || teamId === "demo-team") {
+    return c.json({ success: true, ignored: true });
+  }
+
+  if (!access.canAccessTeam(teamId)) {
+    return c.json(
+      { success: false, error: "指定されたチーム編成へのアクセス権限がありません" },
+      403
+    );
+  }
+
+  const clientTs =
+    typeof body.updatedAt === "number" &&
+    Number.isFinite(body.updatedAt) &&
+    body.updatedAt > 0
+      ? Math.min(body.updatedAt, Date.now() + 60_000)
+      : Date.now();
+
+  const saved = await savePreferredActiveTeam(
+    c.env.DB,
+    access.candidateUserIds,
+    teamId,
+    "liff",
+    clientTs
+  );
+
+  return c.json({
+    success: true,
+    teamId: saved?.teamId ?? teamId,
+    source: saved?.source ?? "liff",
+    updatedAt: saved?.updatedAt ?? clientTs,
+  });
+});
+
 app.get("/hub", async (c) => {
   await ensureEventColumns(c.env.DB);
   await ensureMatchLineupColumns(c.env.DB);
@@ -1812,6 +1895,16 @@ app.get("/hub", async (c) => {
     const hubMiniAppUrl =
       c.env.NEXT_PUBLIC_LINE_MINIAPP_URL || c.env.LINE_MINIAPP_URL || "";
 
+    const rawPreferredTeam =
+      access.isAuthenticated && access.candidateUserIds.length > 0
+        ? await loadPreferredActiveTeam(c.env.DB, access.candidateUserIds)
+        : null;
+    const validPreferredTeam =
+      rawPreferredTeam &&
+      authorizedRealTeams.some((t) => t.id === rawPreferredTeam.teamId)
+        ? rawPreferredTeam
+        : null;
+
     // 🌟 0. 明示的に体験デモチームが要求された場合は即座にデモチームとして返却
     if (requestedTeamId === "demo-team") {
       return c.json({
@@ -1820,6 +1913,9 @@ app.get("/hub", async (c) => {
         isSystemAdmin: access.isSystemAdmin,
         liffId: hubLiffId,
         miniAppUrl: hubMiniAppUrl,
+        preferredTeamId: validPreferredTeam?.teamId ?? null,
+        preferredTeamSource: validPreferredTeam?.source ?? null,
+        preferredTeamUpdatedAt: validPreferredTeam?.updatedAt ?? null,
         sessionUser: hubSessionUser,
         isDemo: true,
         team: DEMO_TEAM,
@@ -1844,9 +1940,35 @@ app.get("/hub", async (c) => {
         authorizedRealTeams.find((t) => t.id === requestedTeamId) || null;
     }
 
-    // 2. 指定がない（または権限外の旧キャッシュIDだった）場合で承認済み所属チームがある場合は先頭の所属チームを選択
+    // 2. 指定がない場合は、サーバー保存済みの最新選択チーム（ミニアプリ or LINEチャット）を優先
+    if (!targetTeam && validPreferredTeam) {
+      targetTeam =
+        authorizedRealTeams.find((t) => t.id === validPreferredTeam.teamId) ||
+        null;
+    }
+
+    // 3. それでも未確定で承認済み所属チームがある場合は先頭の所属チームを選択
     if (!targetTeam && authorizedRealTeams.length > 0) {
       targetTeam = authorizedRealTeams[0];
+    }
+
+    // 4. サーバー未保存の初回アクセス時は、現在の実チーム選択を自動シードしてLINEチャット側にも即反映させる
+    let effectivePreferredTeam = validPreferredTeam;
+    if (
+      targetTeam &&
+      !validPreferredTeam &&
+      access.isAuthenticated &&
+      access.candidateUserIds.length > 0
+    ) {
+      const seeded = await savePreferredActiveTeam(
+        c.env.DB,
+        access.candidateUserIds,
+        targetTeam.id,
+        "liff"
+      );
+      if (seeded) {
+        effectivePreferredTeam = seeded;
+      }
     }
 
     // 3. 所属チームが 0 件の未招待・承認待ちユーザーは、絶対に DB の他チームへフォールバックせず DEMO_TEAM を返却
@@ -2435,6 +2557,9 @@ app.get("/hub", async (c) => {
       isSystemAdmin: access.isSystemAdmin,
       liffId: hubLiffId,
       miniAppUrl: hubMiniAppUrl,
+      preferredTeamId: effectivePreferredTeam?.teamId ?? null,
+      preferredTeamSource: effectivePreferredTeam?.source ?? null,
+      preferredTeamUpdatedAt: effectivePreferredTeam?.updatedAt ?? null,
       sessionUser: hubSessionUser,
       isDemo: false,
       team: {

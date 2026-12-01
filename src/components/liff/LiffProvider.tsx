@@ -45,6 +45,7 @@ import {
 } from "@/lib/liff/score-settings";
 import { DEFAULT_PRACTICE_MATCH_LABEL } from "@/lib/liff/scorebook-symbol-rules";
 import { syncLineMiniAppConfigCache } from "@/lib/line-miniapp";
+import { resolvePreferredTeamForClient } from "@/lib/user-active-team-logic";
 
 export const DEMO_TEAM_DEFAULT_LOGO_URL = "/demo-team-logo.svg";
 const DEMO_TEAM_LOGO_CLEARED_SENTINEL = "__NONE__";
@@ -53,6 +54,43 @@ const CURRENT_TEAM_STORAGE_KEY = "iscore_currentTeam_v2_json";
 const PENDING_TEAMS_STORAGE_KEY = "iscore_pending_teams_v1_json";
 const SESSION_OPTIMISTIC_PENDING_KEY = "iscore_session_pending_team_v1";
 export const EXPLICIT_DEMO_STORAGE_KEY = "iscore_explicit_demo";
+const SELECTED_TEAM_UPDATED_AT_KEY = "iscore_selectedTeamUpdatedAt";
+
+function readLocalSelectedTeamUpdatedAt(): number {
+  if (typeof window === "undefined") return 0;
+  try {
+    const raw = Number(localStorage.getItem(SELECTED_TEAM_UPDATED_AT_KEY) || "0");
+    return Number.isFinite(raw) && raw > 0 ? raw : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function writeLocalSelectedTeamUpdatedAt(tsMs: number): void {
+  if (typeof window === "undefined") return;
+  try {
+    localStorage.setItem(
+      SELECTED_TEAM_UPDATED_AT_KEY,
+      String(Math.max(1, Math.trunc(tsMs)))
+    );
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function syncActiveTeamToServer(teamId: string, updatedAtMs: number): void {
+  if (typeof window === "undefined") return;
+  const cleanId = (teamId || "").trim();
+  if (!cleanId || cleanId === "demo-team") return;
+  void fetch("/api/liff/active-team", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ teamId: cleanId, updatedAt: updatedAtMs }),
+    keepalive: true,
+  }).catch(() => {
+    // 非同期同期のためオフライン時は握りつぶす
+  });
+}
 export const PENDING_JOIN_CODE_STORAGE_KEY = "iscore_pending_join_code";
 
 /**
@@ -331,6 +369,9 @@ interface HubTeamsPayload {
   isSystemAdmin?: boolean;
   liffId?: string;
   miniAppUrl?: string;
+  preferredTeamId?: string | null;
+  preferredTeamSource?: "liff" | "line_chat" | null;
+  preferredTeamUpdatedAt?: number | null;
   sessionUser?: {
     userId: string;
     displayName: string;
@@ -719,9 +760,13 @@ export function LiffProvider({
       localStorage.setItem("iscore_isDemo", "false");
       localStorage.removeItem(EXPLICIT_DEMO_STORAGE_KEY);
       localStorage.setItem("iscore_selectedTeamId", teamId);
+      const selectedAtMs = Date.now();
+      writeLocalSelectedTeamUpdatedAt(selectedAtMs);
       setCurrentTeam(found);
       localStorage.setItem("iscore_selectedTeamName", found.name);
       localStorage.setItem(CURRENT_TEAM_STORAGE_KEY, JSON.stringify(found));
+      // 🔄 サーバー側へ即時同期（公式LINE 1対1チャットのデフォルト編成にも即反映）
+      syncActiveTeamToServer(teamId, selectedAtMs);
       prefetchLiffCoreEndpoints({
         teamId,
         userId: storedUserId,
@@ -851,8 +896,32 @@ export function LiffProvider({
     }
     setPendingTeams(serverPending);
 
+    const currentUrlTeamId =
+      typeof window !== "undefined"
+        ? new URLSearchParams(window.location.search).get("teamId")
+        : null;
+    const isExplicitDemoMode =
+      typeof window !== "undefined"
+        ? localStorage.getItem(EXPLICIT_DEMO_STORAGE_KEY) === "1"
+        : false;
+    const localUpdatedAt = readLocalSelectedTeamUpdatedAt();
+    const realTeamIds = teamList
+      .filter((t) => !t.isDemo && t.id !== "demo-team")
+      .map((t) => t.id);
+
+    const prefResolution = resolvePreferredTeamForClient({
+      allowedTeamIds: realTeamIds,
+      urlTeamId: currentUrlTeamId,
+      hasExplicitLocalSelection: hasExplicitTeamSelectionRef.current,
+      explicitDemo: demoFlag || isExplicitDemoMode || targetTeamId === "demo-team",
+      localTeamId: targetTeamId,
+      localUpdatedAt,
+      serverTeamId: data.preferredTeamId,
+      serverUpdatedAt: data.preferredTeamUpdatedAt,
+    });
+
     let activeTeam: LiffTeamItem | null = null;
-    if (demoFlag || targetTeamId === "demo-team") {
+    if (demoFlag || prefResolution.selectedTeamId === "demo-team") {
       const baseDemo = teamList.find((t) => t.id === "demo-team") || {
         id: "demo-team",
         name: "iScore ドリームス (体験デモ)",
@@ -874,8 +943,9 @@ export function LiffProvider({
           baseDemo.practiceMatchLabel ?? DEFAULT_PRACTICE_MATCH_LABEL
         ),
       };
-    } else if (targetTeamId) {
-      activeTeam = teamList.find((t) => t.id === targetTeamId) || null;
+    } else if (prefResolution.selectedTeamId) {
+      activeTeam =
+        teamList.find((t) => t.id === prefResolution.selectedTeamId) || null;
     }
 
     if (!activeTeam && data.team?.id) {
@@ -901,6 +971,19 @@ export function LiffProvider({
     }
 
     if (activeTeam) {
+      if (prefResolution.adoptedFromServer && data.preferredTeamUpdatedAt) {
+        writeLocalSelectedTeamUpdatedAt(data.preferredTeamUpdatedAt);
+        invalidateLiffApiCache("/api/liff/hub");
+      } else if (
+        prefResolution.shouldSeedServer &&
+        !activeTeam.isDemo &&
+        data.authVerified
+      ) {
+        const seedTs = localUpdatedAt || Date.now();
+        writeLocalSelectedTeamUpdatedAt(seedTs);
+        syncActiveTeamToServer(activeTeam.id, seedTs);
+      }
+
       if (!activeTeam.isDemo && activeTeam.scoreTeamNameMode) {
         saveTeamScoreNameDisplayMode(
           activeTeam.id,
@@ -1432,6 +1515,68 @@ export function LiffProvider({
       // 2. 直前のチーム情報同期が通信失敗していた、または未取得の場合は自動で再同期
       if (teamsLoadFailedRef.current || !currentTeam) {
         void loadTeams(true);
+        return;
+      }
+
+      // 3. LINE 1対1チャット側でチーム編成を切り替えてミニアプリへ復帰した場合、選択編成を即時同期
+      try {
+        const isExplicitDemo =
+          localStorage.getItem(EXPLICIT_DEMO_STORAGE_KEY) === "1";
+        if (!isExplicitDemo && !currentTeam.isDemo) {
+          const res = await fetch("/api/liff/active-team", {
+            method: "GET",
+            cache: "no-store",
+          });
+          if (res.ok) {
+            const json = (await res.json()) as {
+              success?: boolean;
+              teamId?: string | null;
+              updatedAt?: number | null;
+            };
+            const serverTeamId = (json.teamId || "").trim();
+            const serverTs = Number(json.updatedAt || 0) || 0;
+            const localTs = readLocalSelectedTeamUpdatedAt();
+            if (
+              serverTeamId &&
+              serverTeamId !== currentTeam.id &&
+              serverTs > localTs
+            ) {
+              const matched = teamsRef.current.find(
+                (t) => t.id === serverTeamId && isAllowedClientTeamItem(t)
+              );
+              if (matched) {
+                writeLocalSelectedTeamUpdatedAt(serverTs);
+                localStorage.setItem("iscore_isDemo", "false");
+                localStorage.setItem("iscore_selectedTeamId", matched.id);
+                localStorage.setItem("iscore_selectedTeamName", matched.name);
+                localStorage.setItem(
+                  CURRENT_TEAM_STORAGE_KEY,
+                  JSON.stringify(matched)
+                );
+                invalidateLiffApiCache("/api/liff/hub");
+                setIsDemo(false);
+                setCurrentTeam(matched);
+                const storedUid =
+                  localStorage.getItem("iscore_user_id") ||
+                  localStorage.getItem("iscore_userId") ||
+                  "";
+                const storedUName = localStorage.getItem("iscore_user_name") || "";
+                prefetchLiffCoreEndpoints({
+                  teamId: matched.id,
+                  userId: storedUid,
+                  userName: storedUName,
+                });
+                if (pathname && pathname !== "/liff") {
+                  navigateToLiffRoot(router, pathname);
+                }
+              } else {
+                void loadTeams(true);
+              }
+            }
+          }
+        }
+      } catch {
+        // ignore transient sync error on resume
       }
     };
 
@@ -1441,7 +1586,7 @@ export function LiffProvider({
       window.removeEventListener(LIFF_WEBVIEW_RESUMED_EVENT, handleSelfHealOnResume);
       window.removeEventListener("online", handleSelfHealOnResume);
     };
-  }, [currentTeam, isMock, liff, liffId, loadTeams, profile?.userId, reason]);
+  }, [currentTeam, isMock, liff, liffId, loadTeams, pathname, profile?.userId, reason, router]);
 
   const contextValue = useMemo<LiffContextType>(
     () => ({

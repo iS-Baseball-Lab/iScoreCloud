@@ -150,6 +150,7 @@ app.use(
       '/api/liff/my-status',
       '/api/liff/join',
       '/api/liff/hub',
+      '/api/liff/active-team',
       '/api/liff/official-account-friendship',
       '/api/liff/admin/mgmt/create-club',
     ],

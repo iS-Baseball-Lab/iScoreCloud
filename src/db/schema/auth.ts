@@ -78,3 +78,17 @@ export const verification = sqliteTable(
   },
   (table) => [index("idx_verification_identifier").on(table.identifier)]
 );
+
+// ==========================================
+// 🔄 ユーザーの選択中チーム編成（ミニアプリ ⇄ 公式LINE 1対1チャット双方向同期）
+// ==========================================
+export const userActiveTeams = sqliteTable(
+  "user_active_teams",
+  {
+    userId: text("user_id").primaryKey(),
+    teamId: text("team_id").notNull(),
+    source: text("source").notNull().default("liff"), // 'liff' | 'line_chat'
+    updatedAt: integer("updated_at").notNull(), // epoch ms
+  },
+  (table) => [index("idx_user_active_teams_team_id").on(table.teamId)]
+);
