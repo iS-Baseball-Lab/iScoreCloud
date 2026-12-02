@@ -3,30 +3,100 @@
 
 import React, { useState, useMemo } from "react";
 import Link from "next/link";
-import { 
-  Calendar, 
-  MapPin, 
-  Clock, 
-  ChevronRight, 
+import {
+  Calendar,
+  ChevronRight,
   ChevronLeft,
   CalendarDays,
   PartyPopper,
-  Users,
+  AlertTriangle,
+  Check,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { warmupLiffEndpointForHref } from "@/lib/liff/api-cache";
 import { buildCalendarMonthGridDays } from "@/lib/liff/calendar-month-bg";
+import { getJapaneseHolidayNameFromDateStr } from "@/lib/liff/japanese-holidays";
 import { CalendarMonthPhotoMelt } from "@/components/liff/CalendarMonthPhotoMelt";
 import { CalendarSwipeSurface } from "@/components/liff/CalendarSwipeSurface";
-import { ImportantNoticeBanner } from "@/components/liff/ImportantNoticeBanner";
 import {
   buildDemoSpecialEventsBundle,
-  formatSpecialEventCompactDeadline,
+  formatSpecialEventMiniCalendarLabels,
+  formatSpecialEventNextDeadlineLabel,
   getSpecialEventCategoryMeta,
   getSpecialEventResponseUnitMeta,
   resolveSpecialEventSortDateKey,
   type HubSpecialEventSummary,
 } from "@/lib/liff/special-events-schema";
+
+const WEEKDAYS_JA = ["日", "月", "火", "水", "木", "金", "土"] as const;
+
+interface MiniDateBadgeInfo {
+  monthLabel: string;
+  dayNum: string;
+  weekday: string;
+  isRedDay: boolean;
+  isBlueDay: boolean;
+  hasDate: boolean;
+}
+
+function parseMiniDateBadgeInfo(
+  dateStr?: string | null,
+  fallbackLabel?: string | null
+): MiniDateBadgeInfo {
+  const raw = (dateStr || "").trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+    const [yStr, mStr, dStr] = raw.split("-");
+    const y = Number(yStr);
+    const m = Number(mStr);
+    const d = Number(dStr);
+    const dt = new Date(y, m - 1, d);
+    if (!Number.isNaN(dt.getTime())) {
+      const dow = dt.getDay();
+      const isHoliday = Boolean(getJapaneseHolidayNameFromDateStr(raw));
+      const isRedDay = dow === 0 || isHoliday;
+      const isBlueDay = !isRedDay && dow === 6;
+      return {
+        monthLabel: `${m}月`,
+        dayNum: String(d),
+        weekday: WEEKDAYS_JA[dow] || "",
+        isRedDay,
+        isBlueDay,
+        hasDate: true,
+      };
+    }
+  }
+
+  const label = (fallbackLabel || "").trim();
+  const matched = label.match(/^(\d{1,2})\/(\d{1,2})(?:\((.)\))?/);
+  if (matched) {
+    const m = Number(matched[1]);
+    const d = Number(matched[2]);
+    const dow = matched[3] || "";
+    return {
+      monthLabel: `${m}月`,
+      dayNum: String(d),
+      weekday: dow,
+      isRedDay: dow === "日" || dow === "祝",
+      isBlueDay: dow === "土",
+      hasDate: true,
+    };
+  }
+
+  return {
+    monthLabel: "日程",
+    dayNum: "未定",
+    weekday: "",
+    isRedDay: false,
+    isBlueDay: false,
+    hasDate: false,
+  };
+}
+
+function isPlaceholderLocation(loc?: string | null): boolean {
+  const trimmed = (loc || "").trim();
+  if (!trimmed) return true;
+  return /^(確認中|未定|調整中|会場調整中|場所未定|グラウンド)$/.test(trimmed);
+}
 
 export interface HubCalendarEventInput {
   id: string;
@@ -66,6 +136,7 @@ interface ParsedCalendarItem {
   dateStr: string;
   type: "match" | "practice" | "special";
   specialBadgeLabel?: string;
+  specialShortLabel?: string;
   href: string;
   targetGroup: string | null;
   amTime: string;
@@ -241,7 +312,13 @@ export function HubCalendarSection({
         : [];
 
     const specialParsed: ParsedCalendarItem[] = effectiveSpecialForDots
-      .filter((sp) => sp.mode === "rsvp" && sp.eventDate && sp.status !== "archived")
+      .filter(
+        (sp) =>
+          sp.mode === "rsvp" &&
+          sp.eventDate &&
+          sp.status !== "archived" &&
+          sp.status !== "draft"
+      )
       .map((sp) => {
         const cat = getSpecialEventCategoryMeta(sp.category);
         return {
@@ -251,6 +328,7 @@ export function HubCalendarSection({
           dateStr: sp.eventDate!,
           type: "special" as const,
           specialBadgeLabel: `${cat.icon} ${cat.shortLabel}`,
+          specialShortLabel: cat.shortLabel,
           href: `/liff/events?id=${encodeURIComponent(sp.id)}`,
           targetGroup: null,
           amTime: sp.timeRangeLabel,
@@ -298,8 +376,13 @@ export function HubCalendarSection({
         : [];
 
     const active = source.filter((sp) => {
-      if (sp.status === "archived") return false;
-      if (sp.mode === "rsvp" && sp.eventDate && sp.eventDate < todayStr && sp.status !== "open") {
+      if (sp.status === "archived" || sp.status === "draft") return false;
+      if (
+        sp.mode === "rsvp" &&
+        sp.eventDate &&
+        sp.eventDate < todayStr &&
+        sp.status !== "open"
+      ) {
         return false;
       }
       return true;
@@ -316,12 +399,206 @@ export function HubCalendarSection({
       .slice(0, 5);
   }, [isDemo, specialEvents, todayStr]);
 
+  const unansweredSpecialCount = useMemo(
+    () =>
+      upcomingSpecialEvents.filter(
+        (sp) =>
+          sp.status === "open" &&
+          sp.isMyHouseholdTarget !== false &&
+          !sp.myResponded
+      ).length,
+    [upcomingSpecialEvents]
+  );
+
   const getDateFlags = (dStr: string) => {
     const items = allParsedEvents.filter((e) => e.dateStr === dStr);
     return {
       hasRegular: items.some((i) => i.type !== "special"),
       hasSpecial: items.some((i) => i.type === "special"),
     };
+  };
+
+  // 案B：2段ミニ日付ブロック × 午前/午後3列グリッド整列の活動予定行レンダラー
+  const renderCalendarEventRow = (
+    ev: ParsedCalendarItem,
+    variant: "today" | "selected" | "upcoming"
+  ) => {
+    const dateInfo = parseMiniDateBadgeInfo(ev.dateStr, ev.date);
+    const isTodayRow = variant === "today";
+    const isSelectedRow = variant === "selected";
+    const amLocationText = (ev.amLocation || "").trim() || "確認中";
+    const pmLocationText = (ev.pmLocation || ev.amLocation || "").trim() || "確認中";
+    const noticeText = (ev.importantNotice || "").trim().replace(/\s+/g, " ");
+
+    const calBoxClass = isTodayRow
+      ? "border-primary/40 bg-primary/8"
+      : dateInfo.isRedDay
+      ? "border-rose-500/35 bg-rose-500/5 dark:bg-rose-500/10"
+      : dateInfo.isBlueDay
+      ? "border-blue-500/35 bg-blue-500/5 dark:bg-blue-500/10"
+      : "border-border bg-muted/40";
+
+    const calTopClass = isTodayRow
+      ? "bg-primary text-primary-foreground"
+      : dateInfo.isRedDay
+      ? "bg-rose-600 text-white"
+      : dateInfo.isBlueDay
+      ? "bg-blue-600 text-white"
+      : "bg-slate-800 dark:bg-slate-700 text-white";
+
+    const calDayClass = isTodayRow
+      ? "text-primary"
+      : dateInfo.isRedDay
+      ? "text-rose-700 dark:text-rose-300"
+      : dateInfo.isBlueDay
+      ? "text-blue-700 dark:text-blue-300"
+      : "text-foreground";
+
+    return (
+      <Link
+        key={`${variant}_${ev.id}`}
+        href={ev.href}
+        onPointerDown={() => warmupLiffEndpointForHref(ev.href)}
+        className={cn(
+          "block px-3 py-2.5 transition-colors group space-y-1.5",
+          isTodayRow &&
+            (ev.type === "special"
+              ? "bg-amber-500/6 hover:bg-amber-500/12 border-l-4 border-l-amber-500"
+              : "bg-primary/5 hover:bg-primary/10 border-l-4 border-l-primary"),
+          isSelectedRow &&
+            (ev.type === "special"
+              ? "bg-amber-500/5 hover:bg-amber-500/10 border-l-4 border-l-amber-500"
+              : "bg-sky-500/5 hover:bg-sky-500/10 border-l-4 border-l-sky-500"),
+          !isTodayRow &&
+            !isSelectedRow &&
+            "bg-card hover:bg-muted/45 active:bg-muted/70"
+        )}
+      >
+        <div className="flex items-start gap-2.5">
+          {/* 左：46px 2段ミニカレンダーブロック（土日祝色分け） */}
+          <div
+            className={cn(
+              "w-[46px] min-w-[46px] max-w-[46px] shrink-0 rounded-lg border overflow-hidden text-center mt-0.5",
+              calBoxClass
+            )}
+          >
+            <div
+              className={cn(
+                "py-[2px] text-[9.5px] font-black leading-none truncate px-0.5",
+                calTopClass
+              )}
+            >
+              {isTodayRow ? "本日" : dateInfo.monthLabel}
+            </div>
+            <div
+              className={cn(
+                "py-[4px] text-[12px] font-black leading-none tabular-nums truncate px-0.5",
+                calDayClass
+              )}
+            >
+              {dateInfo.hasDate ? (
+                <>
+                  {dateInfo.dayNum}
+                  {dateInfo.weekday && (
+                    <span className="text-[10px]">({dateInfo.weekday})</span>
+                  )}
+                </>
+              ) : (
+                dateInfo.dayNum
+              )}
+            </div>
+          </div>
+
+          {/* 中央：タイトル ＆ 午前/午後3列グリッド整列ボックス */}
+          <div className="min-w-0 flex-1 space-y-1.5">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span
+                className={cn(
+                  "px-1.5 py-[1px] rounded text-[10px] font-black leading-tight shrink-0",
+                  ev.type === "match"
+                    ? "bg-primary text-primary-foreground"
+                    : ev.type === "special"
+                    ? "bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/35"
+                    : "bg-teal-500/12 text-teal-800 dark:text-teal-300 border border-teal-500/30"
+                )}
+              >
+                {ev.type === "match"
+                  ? "試合"
+                  : ev.type === "special"
+                  ? ev.specialShortLabel || "行事"
+                  : "練習"}
+              </span>
+              {ev.targetGroup && ev.targetGroup !== "全体" && (
+                <span className="px-1.5 py-[1px] rounded bg-primary/10 text-primary border border-primary/25 text-[9.5px] font-black leading-tight shrink-0">
+                  {ev.targetGroup}
+                </span>
+              )}
+              <h4 className="text-[13px] font-black text-foreground group-hover:text-primary transition-colors truncate">
+                {ev.title}
+              </h4>
+            </div>
+
+            <div className="rounded-lg bg-muted/45 border border-border/80 px-2.5 py-1.5 space-y-1 text-[11px] font-bold">
+              <div className="grid grid-cols-[28px_82px_1fr] items-center gap-1.5">
+                <span
+                  className={cn(
+                    "font-black text-[10.5px] leading-none",
+                    ev.type === "special"
+                      ? "text-amber-700 dark:text-amber-300"
+                      : "text-sky-700 dark:text-sky-400"
+                  )}
+                >
+                  {ev.type === "special" ? "時間" : "午前"}
+                </span>
+                <span className="text-muted-foreground tabular-nums text-[11px] leading-none truncate">
+                  {ev.amTime}
+                </span>
+                <span
+                  className={cn(
+                    "truncate leading-tight",
+                    isPlaceholderLocation(amLocationText)
+                      ? "text-muted-foreground font-bold"
+                      : "text-foreground font-black"
+                  )}
+                >
+                  {amLocationText}
+                </span>
+              </div>
+
+              {ev.hasPm && (
+                <div className="grid grid-cols-[28px_82px_1fr] items-center gap-1.5 pt-1 border-t border-border/70">
+                  <span className="text-indigo-700 dark:text-indigo-400 font-black text-[10.5px] leading-none">
+                    午後
+                  </span>
+                  <span className="text-muted-foreground tabular-nums text-[11px] leading-none truncate">
+                    {ev.pmTime || "13:00〜17:00"}
+                  </span>
+                  <span
+                    className={cn(
+                      "truncate leading-tight",
+                      isPlaceholderLocation(pmLocationText)
+                        ? "text-muted-foreground font-bold"
+                        : "text-foreground font-black"
+                    )}
+                  >
+                    {pmLocationText}
+                  </span>
+                </div>
+              )}
+            </div>
+          </div>
+
+          <ChevronRight className="w-4 h-4 text-muted-foreground group-hover:text-primary group-hover:translate-x-0.5 transition-all shrink-0 mt-3" />
+        </div>
+
+        {noticeText && (
+          <div className="ml-[56px] flex items-center gap-1 text-[10.5px] font-bold text-rose-700 dark:text-rose-300 min-w-0">
+            <AlertTriangle className="w-3 h-3 text-rose-600 dark:text-rose-400 shrink-0" />
+            <span className="truncate">{noticeText}</span>
+          </div>
+        )}
+      </Link>
+    );
   };
 
   return (
@@ -495,344 +772,101 @@ export function HubCalendarSection({
           }}
         </CalendarSwipeSurface>
 
-        {/* ━━ 4. 予定一覧（当日の予定 ＆ 直近の予定） ━━ */}
-        <div className="px-3.5 pb-3.5 bg-card">
-        <div className="pt-2 border-t border-border/60 space-y-3">
-          
+        {/* ━━ 4. 予定一覧（案B：2段ミニ日付 × 午前/午後3列整列 ＆ 行事・アンケート段組整理） ━━ */}
+        <div className="border-t border-border bg-card">
           {/* 🔴 【当日の活動予定】 */}
           {todayCalendarEvents.length > 0 && (
-            <div className="space-y-1.5">
-              <div className="flex items-center gap-1.5">
+            <div className="border-b border-border">
+              <div className="px-3 py-2 bg-primary/10 border-b border-primary/25 flex items-center gap-1.5">
                 <span className="w-2 h-2 rounded-full bg-primary ring-2 ring-primary/25 shrink-0" />
-                <span className="text-xs font-black text-primary flex items-center gap-1">
-                  <span>本日（{todayCalendarEvents[0].date}）の活動予定</span>
+                <span className="text-[11.5px] font-black text-primary">
+                  本日（{todayCalendarEvents[0].date}）の活動予定
                 </span>
               </div>
-
-              <div className="space-y-1.5">
-                {todayCalendarEvents.map((ev) => (
-                  <Link
-                    key={ev.id}
-                    href={ev.href}
-                    className={cn(
-                      "block p-2.5 rounded-2xl border border-l-4 transition-all group",
-                      ev.type === "special"
-                        ? "bg-amber-500/5 border-amber-500/30 border-l-amber-500 hover:border-amber-500/50"
-                        : "bg-primary/5 border-primary/25 border-l-primary hover:border-primary/40"
-                    )}
-                  >
-                    <div className="flex items-start gap-2.5">
-                      <div
-                        className={cn(
-                          "w-[58px] min-w-[58px] max-w-[58px] shrink-0 px-1 py-1 rounded-xl flex flex-col items-center justify-center border",
-                          ev.type === "special"
-                            ? "bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-500/35"
-                            : ev.type === "match"
-                            ? "bg-primary/12 text-primary border-primary/25"
-                            : "bg-teal-500/12 text-teal-700 dark:text-teal-300 border-teal-500/25"
-                        )}
-                      >
-                        <span className="text-[11px] font-black leading-tight">本日</span>
-                        <span className="text-[9px] font-bold mt-0.5 opacity-90 truncate max-w-full">
-                          {ev.type === "special"
-                            ? ev.specialBadgeLabel || "🎉 行事"
-                            : ev.type === "match"
-                            ? "⚾ 試合"
-                            : "🏃 練習"}
-                        </span>
-                      </div>
-
-                      <div className="min-w-0 flex-1 space-y-1.5">
-                        <div className="flex items-center gap-1.5 truncate">
-                          {ev.targetGroup && ev.targetGroup !== "全体" && (
-                            <span className="px-1.5 py-0.2 rounded-md bg-primary/12 text-primary text-[9.5px] font-black shrink-0 border border-primary/25">
-                              🏷️ {ev.targetGroup}
-                            </span>
-                          )}
-                          <h4 className="text-xs font-black text-foreground group-hover:text-primary transition-colors truncate">
-                            {ev.title}
-                          </h4>
-                        </div>
-
-                        <div className="space-y-1 text-[10.5px]">
-                          <div className="flex items-center gap-2 font-bold text-foreground/90">
-                            <span
-                              className={cn(
-                                "w-[48px] min-w-[48px] max-w-[48px] py-0.5 rounded text-[9.5px] font-black shrink-0 border flex items-center justify-center",
-                                ev.type === "special"
-                                  ? "bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-500/35"
-                                  : "bg-sky-500/12 text-sky-700 dark:text-sky-300 border-sky-500/25"
-                              )}
-                            >
-                              {ev.type === "special" ? "🎉 行事" : "☀️ 午前"}
-                            </span>
-                            <span className="w-[88px] min-w-[88px] max-w-[88px] flex items-center gap-1 shrink-0 text-muted-foreground tabular-nums text-[10px]">
-                              <Clock className="w-3 h-3 text-sky-600 dark:text-sky-400 shrink-0" />
-                              <span className="truncate">{ev.amTime}</span>
-                            </span>
-                            <span className="flex items-center gap-1 truncate text-foreground min-w-0 flex-1 text-[10px]">
-                              <MapPin className="w-3 h-3 text-teal-600 dark:text-teal-400 shrink-0" />
-                              <span className="truncate">{ev.amLocation}</span>
-                            </span>
-                          </div>
-
-                          {ev.hasPm && (
-                            <div className="flex items-center gap-2 font-bold text-foreground/90">
-                              <span className="w-[48px] min-w-[48px] max-w-[48px] py-0.5 rounded bg-indigo-500/12 text-indigo-700 dark:text-indigo-300 text-[9.5px] font-black shrink-0 border border-indigo-500/25 flex items-center justify-center">
-                                🌙 午後
-                              </span>
-                              <span className="w-[88px] min-w-[88px] max-w-[88px] flex items-center gap-1 shrink-0 text-muted-foreground tabular-nums text-[10px]">
-                                <Clock className="w-3 h-3 text-indigo-600 dark:text-indigo-400 shrink-0" />
-                                <span className="truncate">{ev.pmTime || "13:00〜17:00"}</span>
-                              </span>
-                              <span className="flex items-center gap-1 truncate text-foreground min-w-0 flex-1 text-[10px]">
-                                <MapPin className="w-3 h-3 text-teal-600 dark:text-teal-400 shrink-0" />
-                                <span className="truncate">{ev.pmLocation || ev.amLocation}</span>
-                              </span>
-                            </div>
-                          )}
-                        </div>
-
-                        <ImportantNoticeBanner notice={ev.importantNotice} compact />
-                      </div>
-
-                      <ChevronRight className="w-4 h-4 text-primary group-hover:translate-x-0.5 transition-all shrink-0 mt-2" />
-                    </div>
-                  </Link>
-                ))}
+              <div className="divide-y divide-border bg-card">
+                {todayCalendarEvents.map((ev) =>
+                  renderCalendarEventRow(ev, "today")
+                )}
               </div>
             </div>
           )}
 
           {/* 🔍 【選択した日の活動予定】（本日以外の日付をタップした場合に表示） */}
           {selectedDateEvents.length > 0 && (
-            <div className="space-y-1.5">
-              <span className="text-xs font-black text-primary flex items-center gap-1">
-                <span>{selectedDate.getMonth() + 1}月{selectedDate.getDate()}日の予定</span>
-              </span>
-
-              <div className="space-y-1.5">
-                {selectedDateEvents.map((ev) => (
-                  <Link
-                    key={ev.id}
-                    href={ev.href}
-                    className={cn(
-                      "block p-2.5 rounded-2xl border border-l-4 transition-all group",
-                      ev.type === "special"
-                        ? "bg-amber-500/5 border-amber-500/30 border-l-amber-500 hover:border-amber-500/50"
-                        : "bg-primary/5 border-primary/25 border-l-primary hover:border-primary/40"
-                    )}
-                  >
-                    <div className="flex items-start gap-2.5">
-                      <div
-                        className={cn(
-                          "w-[58px] min-w-[58px] max-w-[58px] shrink-0 px-1 py-1 rounded-xl flex flex-col items-center justify-center border",
-                          ev.type === "special"
-                            ? "bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-500/35"
-                            : ev.type === "match"
-                            ? "bg-primary/12 text-primary border-primary/25"
-                            : "bg-teal-500/12 text-teal-700 dark:text-teal-300 border-teal-500/25"
-                        )}
-                      >
-                        <span className="text-[11px] font-black leading-tight">{ev.date}</span>
-                        <span className="text-[9px] font-bold mt-0.5 opacity-90 truncate max-w-full">
-                          {ev.type === "special"
-                            ? ev.specialBadgeLabel || "🎉 行事"
-                            : ev.type === "match"
-                            ? "⚾ 試合"
-                            : "🏃 練習"}
-                        </span>
-                      </div>
-
-                      <div className="min-w-0 flex-1 space-y-1">
-                        <div className="flex items-center gap-1.5 truncate">
-                          {ev.targetGroup && ev.targetGroup !== "全体" && (
-                            <span className="px-1.5 py-0.2 rounded-md bg-primary/12 text-primary text-[9.5px] font-black shrink-0 border border-primary/25">
-                              🏷️ {ev.targetGroup}
-                            </span>
-                          )}
-                          <h4 className="text-xs font-black text-foreground group-hover:text-primary transition-colors truncate">
-                            {ev.title}
-                          </h4>
-                        </div>
-
-                        <div className="space-y-0.5 text-[10px]">
-                          <div className="flex items-center gap-1.5 font-bold text-foreground/90">
-                            <span
-                              className={cn(
-                                "w-[46px] min-w-[46px] max-w-[46px] py-0.2 rounded text-[9px] font-black shrink-0 border flex items-center justify-center",
-                                ev.type === "special"
-                                  ? "bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-500/35"
-                                  : "bg-sky-500/12 text-sky-700 dark:text-sky-300 border-sky-500/25"
-                              )}
-                            >
-                              {ev.type === "special" ? "🎉 行事" : "☀️ 午前"}
-                            </span>
-                            <span className="w-[84px] min-w-[84px] max-w-[84px] flex items-center gap-0.5 shrink-0 text-muted-foreground tabular-nums">
-                              <Clock className="w-2.5 h-2.5 text-sky-600 dark:text-sky-400 shrink-0" />
-                              <span className="truncate">{ev.amTime}</span>
-                            </span>
-                            <span className="flex items-center gap-0.5 truncate text-foreground min-w-0 flex-1">
-                              <MapPin className="w-2.5 h-2.5 text-teal-600 dark:text-teal-400 shrink-0" />
-                              <span className="truncate">{ev.amLocation}</span>
-                            </span>
-                          </div>
-
-                          {ev.hasPm && (
-                            <div className="flex items-center gap-1.5 font-bold text-foreground/90">
-                              <span className="w-[46px] min-w-[46px] max-w-[46px] py-0.2 rounded bg-indigo-500/12 text-indigo-700 dark:text-indigo-300 text-[9px] font-black shrink-0 border border-indigo-500/25 flex items-center justify-center">
-                                🌙 午後
-                              </span>
-                              <span className="w-[84px] min-w-[84px] max-w-[84px] flex items-center gap-0.5 shrink-0 text-muted-foreground tabular-nums">
-                                <Clock className="w-2.5 h-2.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
-                                <span className="truncate">{ev.pmTime || "13:00〜17:00"}</span>
-                              </span>
-                              <span className="flex items-center gap-0.5 truncate text-foreground min-w-0 flex-1">
-                                <MapPin className="w-2.5 h-2.5 text-teal-600 dark:text-teal-400 shrink-0" />
-                                <span className="truncate">{ev.pmLocation || ev.amLocation}</span>
-                              </span>
-                            </div>
-                          )}
-                        </div>
-
-                        <ImportantNoticeBanner notice={ev.importantNotice} compact />
-                      </div>
-
-                      <ChevronRight className="w-4 h-4 text-muted-foreground group-hover:text-primary group-hover:translate-x-0.5 transition-all shrink-0 mt-2" />
-                    </div>
-                  </Link>
-                ))}
+            <div className="border-b border-border">
+              <div className="px-3 py-2 bg-sky-500/10 border-b border-sky-500/25 flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-full bg-sky-600 shrink-0" />
+                <span className="text-[11.5px] font-black text-sky-800 dark:text-sky-300">
+                  {selectedDate.getMonth() + 1}月{selectedDate.getDate()}日の予定
+                </span>
+              </div>
+              <div className="divide-y divide-border bg-card">
+                {selectedDateEvents.map((ev) =>
+                  renderCalendarEventRow(ev, "selected")
+                )}
               </div>
             </div>
           )}
 
-          {/* 📅 【直近の今後の予定】 */}
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-black text-foreground flex items-center gap-1.5">
-                <CalendarDays className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
-                <span>{todayCalendarEvents.length > 0 ? "今後の活動予定" : "直近の活動予定"}</span>
+          {/* 📅 【直近の活動予定 / 今後の活動予定】 */}
+          <div className="border-b border-border">
+            <div className="px-3 py-2 bg-muted/55 border-b border-border flex items-center justify-between gap-2">
+              <span className="text-[11.5px] font-black text-foreground flex items-center gap-1.5 min-w-0">
+                <CalendarDays className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400 shrink-0" />
+                <span className="truncate">
+                  {todayCalendarEvents.length > 0
+                    ? "今後の活動予定"
+                    : "直近の活動予定"}
+                </span>
               </span>
               <Link
                 href="/liff/schedule"
-                className="text-[11px] font-black text-primary hover:underline flex items-center gap-0.5"
+                onPointerDown={() => warmupLiffEndpointForHref("/liff/schedule")}
+                className="text-[11px] font-black text-primary hover:underline flex items-center gap-0.5 shrink-0"
               >
                 <span>全予定カレンダー</span>
                 <ChevronRight className="w-3.5 h-3.5" />
               </Link>
             </div>
 
-            {/* 直近予定リスト */}
-            <div className="space-y-2">
-              {upcomingEvents.map((ev) => (
-                <Link
-                  key={ev.id}
-                  href={ev.href}
-                  className={cn(
-                    "block p-2.5 rounded-2xl border transition-all group",
-                    ev.type === "special"
-                      ? "bg-amber-500/5 hover:bg-amber-500/10 border-amber-500/30 hover:border-amber-500/50"
-                      : "bg-muted/35 hover:bg-muted/60 border-border/60 hover:border-primary/40"
-                  )}
-                >
-                  <div className="flex items-start gap-2.5">
-                    {/* 均一幅（58px固定）の日付・種別バッジ */}
-                    <div
-                      className={cn(
-                        "w-[58px] min-w-[58px] max-w-[58px] shrink-0 px-1 py-1 rounded-xl flex flex-col items-center justify-center border",
-                        ev.type === "special"
-                          ? "bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-500/35"
-                          : ev.type === "match"
-                          ? "bg-primary/12 text-primary border-primary/25 shadow-2xs"
-                          : "bg-teal-500/12 text-teal-700 dark:text-teal-300 border-teal-500/25"
-                      )}
-                    >
-                      <span className="text-[11px] font-black leading-tight tracking-tight">{ev.date}</span>
-                      <span className="text-[9px] font-bold mt-0.5 opacity-90 truncate max-w-full">
-                        {ev.type === "special"
-                          ? ev.specialBadgeLabel || "🎉 行事"
-                          : ev.type === "match"
-                          ? "⚾ 試合"
-                          : "🏃 練習"}
-                      </span>
-                    </div>
-
-                    {/* 予定詳細（タイトル & 午前午後の時間・場所） */}
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex items-center gap-1.5 truncate">
-                        {ev.targetGroup && ev.targetGroup !== "全体" && (
-                          <span className="px-1.5 py-0.2 rounded-md bg-primary/12 text-primary text-[9.5px] font-black shrink-0 border border-primary/25">
-                            🏷️ {ev.targetGroup}
-                          </span>
-                        )}
-                        <h4 className="text-xs font-black text-foreground group-hover:text-primary transition-colors truncate">
-                          {ev.title}
-                        </h4>
-                      </div>
-
-                      {/* 午前・午後の時間と場所の表示 */}
-                      <div className="space-y-0.5 text-[10px]">
-                        {/* 午前 / 特別行事 */}
-                        <div className="flex items-center gap-1.5 font-bold text-foreground/90">
-                          <span
-                            className={cn(
-                              "w-[46px] min-w-[46px] max-w-[46px] py-0.2 rounded text-[9px] font-black shrink-0 border flex items-center justify-center",
-                              ev.type === "special"
-                                ? "bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-500/35"
-                                : "bg-sky-500/12 text-sky-700 dark:text-sky-300 border-sky-500/25"
-                            )}
-                          >
-                            {ev.type === "special" ? "🎉 行事" : "☀️ 午前"}
-                          </span>
-                          <span className="w-[84px] min-w-[84px] max-w-[84px] flex items-center gap-0.5 shrink-0 text-muted-foreground tabular-nums">
-                            <Clock className="w-2.5 h-2.5 text-sky-600 dark:text-sky-400 shrink-0" />
-                            <span className="truncate">{ev.amTime}</span>
-                          </span>
-                          <span className="flex items-center gap-0.5 truncate text-foreground min-w-0 flex-1">
-                            <MapPin className="w-2.5 h-2.5 text-teal-600 dark:text-teal-400 shrink-0" />
-                            <span className="truncate">{ev.amLocation}</span>
-                          </span>
-                        </div>
-
-                        {/* 午後（設定がある場合） */}
-                        {ev.hasPm && (
-                          <div className="flex items-center gap-1.5 font-bold text-foreground/90">
-                            <span className="w-[46px] min-w-[46px] max-w-[46px] py-0.2 rounded bg-indigo-500/12 text-indigo-700 dark:text-indigo-300 text-[9px] font-black shrink-0 border border-indigo-500/25 flex items-center justify-center">
-                              🌙 午後
-                            </span>
-                            <span className="w-[84px] min-w-[84px] max-w-[84px] flex items-center gap-0.5 shrink-0 text-muted-foreground tabular-nums">
-                              <Clock className="w-2.5 h-2.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
-                              <span className="truncate">{ev.pmTime || "13:00〜17:00"}</span>
-                            </span>
-                            <span className="flex items-center gap-0.5 truncate text-foreground min-w-0 flex-1">
-                              <MapPin className="w-2.5 h-2.5 text-teal-600 dark:text-teal-400 shrink-0" />
-                              <span className="truncate">{ev.pmLocation || ev.amLocation}</span>
-                            </span>
-                          </div>
-                        )}
-                      </div>
-
-                      <ImportantNoticeBanner notice={ev.importantNotice} compact />
-                    </div>
-
-                    <ChevronRight className="w-4 h-4 text-muted-foreground group-hover:text-primary group-hover:translate-x-0.5 transition-all shrink-0 mt-2" />
-                  </div>
-                </Link>
-              ))}
-            </div>
+            {upcomingEvents.length === 0 ? (
+              <Link
+                href="/liff/schedule"
+                onPointerDown={() => warmupLiffEndpointForHref("/liff/schedule")}
+                className="flex items-center justify-between gap-2 px-3 py-3 bg-card hover:bg-muted/45 transition-colors"
+              >
+                <span className="text-[11.5px] font-bold text-muted-foreground truncate">
+                  直近の活動予定はまだ登録されていません
+                </span>
+                <ChevronRight className="w-4 h-4 text-muted-foreground shrink-0" />
+              </Link>
+            ) : (
+              <div className="divide-y divide-border bg-card">
+                {upcomingEvents.map((ev) =>
+                  renderCalendarEventRow(ev, "upcoming")
+                )}
+              </div>
+            )}
           </div>
 
           {/* 🎉 【行事・アンケート（別枠・最大5件）】 */}
-          <div className="pt-2.5 border-t border-border/60 space-y-1.5">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-black text-foreground flex items-center gap-1.5">
-                <PartyPopper className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-                <span>行事・アンケート</span>
-              </span>
+          <div>
+            <div className="px-3 py-2 bg-muted/55 border-b border-border flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <PartyPopper className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                <span className="text-[11.5px] font-black text-foreground truncate">
+                  行事・アンケート
+                </span>
+                {unansweredSpecialCount > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-full bg-amber-500 text-slate-950 text-[9.5px] font-black leading-none shrink-0">
+                    未回答 {unansweredSpecialCount}
+                  </span>
+                )}
+              </div>
               <Link
                 href="/liff/events"
                 onPointerDown={() => warmupLiffEndpointForHref("/liff/events")}
-                className="text-[11px] font-black text-primary hover:underline flex items-center gap-0.5"
+                className="text-[11px] font-black text-primary hover:underline flex items-center gap-0.5 shrink-0"
               >
                 <span>行事・アンケート一覧</span>
                 <ChevronRight className="w-3.5 h-3.5" />
@@ -843,17 +877,16 @@ export function HubCalendarSection({
               <Link
                 href="/liff/events"
                 onPointerDown={() => warmupLiffEndpointForHref("/liff/events")}
-                className="flex items-center justify-between gap-2 p-2.5 rounded-2xl bg-muted/30 hover:bg-muted/55 border border-border/60 hover:border-amber-500/40 transition-all"
+                className="flex items-center justify-between gap-2 px-3 py-3 bg-card hover:bg-muted/45 transition-colors"
               >
-                <span className="text-[11px] font-bold text-muted-foreground truncate">
+                <span className="text-[11.5px] font-bold text-muted-foreground truncate">
                   忘年会・卒団式・日程調整・各種アンケートの作成・確認はこちら
                 </span>
                 <ChevronRight className="w-4 h-4 text-muted-foreground shrink-0" />
               </Link>
             ) : (
-              <div className="space-y-2">
+              <div className="divide-y divide-border bg-card">
                 {upcomingSpecialEvents.map((sp) => {
-                  const cat = getSpecialEventCategoryMeta(sp.category);
                   const unitMeta = getSpecialEventResponseUnitMeta(
                     sp.responseUnit
                   );
@@ -870,6 +903,108 @@ export function HubCalendarSection({
                     myEditableCount > 1 &&
                     myRespondedCount > 0 &&
                     myRespondedCount < myEditableCount;
+                  const isNeedsMyAction =
+                    sp.status === "open" &&
+                    sp.isMyHouseholdTarget !== false &&
+                    (!sp.myResponded || isPartialMyFamily);
+                  const isPositiveStatus =
+                    !isNeedsMyAction &&
+                    sp.status === "open" &&
+                    sp.isMyHouseholdTarget !== false &&
+                    (isSurvey || isPoll || sp.myOverallState === "attending");
+
+                  const statusLabel =
+                    sp.status !== "open"
+                      ? "締切済"
+                      : sp.isMyHouseholdTarget === false
+                      ? "対象外"
+                      : isPartialMyFamily
+                      ? `回答 ${myRespondedCount}/${myEditableCount}`
+                      : !sp.myResponded
+                      ? "未回答"
+                      : isSurvey || isPoll
+                      ? "回答済"
+                      : sp.myOverallState === "attending"
+                      ? `出席 ${sp.myHeadcount}名`
+                      : "欠席";
+
+                  const nextDeadline = formatSpecialEventNextDeadlineLabel(
+                    sp,
+                    todayStr
+                  );
+                  const noticeText = (sp.importantNotice || "")
+                    .trim()
+                    .replace(/\s+/g, " ");
+
+                  // 左 46px 2段ミニブロック（文字切れなし・土日祝色分け）
+                  let badgeTop = "";
+                  let badgeBottom: React.ReactNode = "";
+                  let badgeBoxClass = "border-border bg-muted/40";
+                  let badgeTopClass =
+                    "bg-slate-800 dark:bg-slate-700 text-white";
+                  let badgeBottomClass = "text-foreground";
+
+                  if (isSurvey) {
+                    badgeTop = "調査";
+                    badgeBottom =
+                      unitMeta.id === "individual"
+                        ? "個人別"
+                        : unitMeta.id === "player"
+                        ? "選手別"
+                        : "世帯別";
+                    badgeBoxClass =
+                      "border-indigo-500/35 bg-indigo-500/8 dark:bg-indigo-500/12";
+                    badgeTopClass = "bg-indigo-600 text-white";
+                    badgeBottomClass = "text-indigo-800 dark:text-indigo-200";
+                  } else if (isPoll) {
+                    const pollCal = formatSpecialEventMiniCalendarLabels(sp);
+                    badgeTop = pollCal.top;
+                    badgeBottom = pollCal.bottom;
+                    badgeBoxClass =
+                      "border-amber-500/35 bg-amber-500/8 dark:bg-amber-500/12";
+                    badgeTopClass = "bg-amber-500 text-slate-950";
+                    badgeBottomClass = "text-amber-800 dark:text-amber-200";
+                  } else {
+                    const spDateInfo = parseMiniDateBadgeInfo(
+                      sp.eventDate,
+                      sp.eventDateLabel
+                    );
+                    badgeTop = spDateInfo.monthLabel;
+                    badgeBottom = spDateInfo.hasDate ? (
+                      <>
+                        {spDateInfo.dayNum}
+                        {spDateInfo.weekday && (
+                          <span className="text-[10px]">
+                            ({spDateInfo.weekday})
+                          </span>
+                        )}
+                      </>
+                    ) : (
+                      spDateInfo.dayNum
+                    );
+                    badgeBoxClass = spDateInfo.isRedDay
+                      ? "border-rose-500/35 bg-rose-500/5 dark:bg-rose-500/10"
+                      : spDateInfo.isBlueDay
+                      ? "border-blue-500/35 bg-blue-500/5 dark:bg-blue-500/10"
+                      : "border-amber-500/35 bg-amber-500/8 dark:bg-amber-500/12";
+                    badgeTopClass = spDateInfo.isRedDay
+                      ? "bg-rose-600 text-white"
+                      : spDateInfo.isBlueDay
+                      ? "bg-blue-600 text-white"
+                      : "bg-slate-800 dark:bg-slate-700 text-white";
+                    badgeBottomClass = spDateInfo.isRedDay
+                      ? "text-rose-700 dark:text-rose-300"
+                      : spDateInfo.isBlueDay
+                      ? "text-blue-700 dark:text-blue-300"
+                      : "text-foreground";
+                  }
+
+                  const rsvpSummaryLeft = [
+                    sp.timeRangeLabel,
+                    sp.location || "会場調整中",
+                  ]
+                    .filter(Boolean)
+                    .join("・");
 
                   return (
                     <Link
@@ -879,130 +1014,118 @@ export function HubCalendarSection({
                         warmupLiffEndpointForHref("/liff/events")
                       }
                       className={cn(
-                        "block p-2.5 rounded-2xl border transition-all group",
-                        isSurvey
-                          ? "bg-indigo-500/5 hover:bg-indigo-500/10 border-indigo-500/30 hover:border-indigo-500/50"
-                          : "bg-amber-500/5 hover:bg-amber-500/10 border-amber-500/30 hover:border-amber-500/50"
+                        "block px-3 py-2.5 transition-colors group space-y-1.5",
+                        isNeedsMyAction
+                          ? "bg-amber-500/8 hover:bg-amber-500/14 active:bg-amber-500/20"
+                          : "bg-card hover:bg-muted/45 active:bg-muted/70"
                       )}
                     >
-                      <div className="flex items-start gap-2.5">
-                        {/* 均一幅（58px固定）の日付・種別バッジ */}
+                      <div className="flex items-center gap-2.5">
+                        {/* 左：46px 2段ミニブロック */}
                         <div
                           className={cn(
-                            "w-[58px] min-w-[58px] max-w-[58px] shrink-0 px-1 py-1 rounded-xl flex flex-col items-center justify-center border",
-                            isSurvey
-                              ? "bg-indigo-500/15 text-indigo-800 dark:text-indigo-300 border-indigo-500/35"
-                              : "bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-500/35"
+                            "w-[46px] min-w-[46px] max-w-[46px] shrink-0 rounded-lg border overflow-hidden text-center",
+                            badgeBoxClass
                           )}
                         >
-                          <span className="text-[10.5px] font-black leading-tight tracking-tight truncate max-w-full">
-                            {isSurvey
-                              ? "アンケート"
-                              : isPoll
-                              ? "日程調整"
-                              : sp.eventDateLabel || "日程未定"}
-                          </span>
-                          <span className="text-[9px] font-bold mt-0.5 opacity-90 truncate max-w-full">
-                            {isSurvey
-                              ? unitMeta.shortLabel
-                              : `${cat.icon} ${isPoll ? "投票" : cat.shortLabel}`}
-                          </span>
+                          <div
+                            className={cn(
+                              "py-[2px] text-[9.5px] font-black leading-none truncate px-0.5",
+                              badgeTopClass
+                            )}
+                          >
+                            {badgeTop}
+                          </div>
+                          <div
+                            className={cn(
+                              "py-[4px] text-[11px] font-black leading-none tabular-nums truncate px-0.5",
+                              badgeBottomClass
+                            )}
+                          >
+                            {badgeBottom}
+                          </div>
                         </div>
 
-                        {/* 行事・アンケート詳細 */}
-                        <div className="min-w-0 flex-1 space-y-1">
-                          <div className="flex items-center justify-between gap-1.5">
-                            <h4 className="text-xs font-black text-foreground group-hover:text-primary transition-colors truncate">
+                        {/* 中央：1行目タイトル＋回答バッジ、2行目メタ情報を左右整列 */}
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <div className="flex items-center justify-between gap-2 min-w-0">
+                            <h4 className="text-[12.5px] font-black text-foreground group-hover:text-primary transition-colors truncate">
                               {sp.title}
                             </h4>
                             <span
                               className={cn(
-                                "px-1.5 py-0.5 rounded-full text-[9.5px] font-black shrink-0 border",
-                                sp.status !== "open" ||
-                                  sp.isMyHouseholdTarget === false
-                                  ? "bg-muted text-muted-foreground border-border"
-                                  : !sp.myResponded || isPartialMyFamily
+                                "inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[10px] font-black leading-tight shrink-0 border",
+                                isNeedsMyAction
                                   ? "bg-amber-500 text-slate-950 border-amber-400"
-                                  : isSurvey || sp.myOverallState === "attending"
-                                  ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/35"
+                                  : isPositiveStatus
+                                  ? "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/35"
                                   : "bg-muted text-muted-foreground border-border"
                               )}
                             >
-                              {sp.status !== "open"
-                                ? "締切済"
-                                : sp.isMyHouseholdTarget === false
-                                ? "対象外"
-                                : isPartialMyFamily
-                                ? `回答 ${myRespondedCount}/${myEditableCount}`
-                                : !sp.myResponded
-                                ? "未回答"
-                                : isSurvey || isPoll
-                                ? "回答済"
-                                : sp.myOverallState === "attending"
-                                ? `出席 ${sp.myHeadcount}名`
-                                : "欠席"}
+                              {isPositiveStatus && (
+                                <Check className="w-2.5 h-2.5 shrink-0 stroke-[3]" />
+                              )}
+                              <span>{statusLabel}</span>
                             </span>
                           </div>
 
-                          <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 font-bold text-foreground/90 text-[10px] min-w-0">
+                          <div className="flex items-center justify-between gap-2 text-[11px] font-bold min-w-0">
                             {isSurvey ? (
                               <>
-                                {sp.groupTitle && (
-                                  <span className="px-1.5 py-0.2 rounded bg-indigo-500/15 text-indigo-800 dark:text-indigo-300 text-[9px] font-black shrink-0 border border-indigo-500/35 max-w-[140px] truncate">
-                                    📁 {sp.groupTitle}
-                                  </span>
-                                )}
-                                {!canViewResults ? (
-                                  <span className="px-1.5 py-0.2 rounded bg-rose-500/12 text-rose-700 dark:text-rose-300 text-[9px] font-black shrink-0 border border-rose-500/30">
-                                    🔒 結果非公開
-                                    {sp.questionCount
-                                      ? ` ・ 全${sp.questionCount}問`
-                                      : ""}
-                                  </span>
-                                ) : (
-                                  <span className="flex items-center gap-0.5 text-muted-foreground truncate min-w-0 flex-1 tabular-nums">
-                                    <Users className="w-2.5 h-2.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
-                                    <span className="truncate">
+                                <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                                  {sp.groupTitle && (
+                                    <span className="px-1.5 py-[1px] rounded bg-indigo-500/12 text-indigo-800 dark:text-indigo-300 border border-indigo-500/30 text-[9.5px] font-black shrink-0 max-w-[96px] truncate">
+                                      {sp.groupTitle}
+                                    </span>
+                                  )}
+                                  {!canViewResults ? (
+                                    <span className="text-rose-700 dark:text-rose-300 font-black truncate">
+                                      🔒 結果非公開
+                                      {sp.questionCount
+                                        ? `・全${sp.questionCount}問`
+                                        : ""}
+                                    </span>
+                                  ) : (
+                                    <span className="text-muted-foreground truncate tabular-nums">
                                       回答 {sp.respondedHouseholdCount}/
                                       {sp.activeTargetHouseholdCount}
                                       {unitMeta.countSuffix}
                                       {sp.questionCount
-                                        ? ` ・ 全${sp.questionCount}問`
+                                        ? `・全${sp.questionCount}問`
                                         : ""}
                                     </span>
+                                  )}
+                                </div>
+                                {nextDeadline && (
+                                  <span className="shrink-0 text-amber-700 dark:text-amber-300 text-[10.5px] font-black tabular-nums">
+                                    〆{nextDeadline}
                                   </span>
                                 )}
                               </>
                             ) : isPoll ? (
                               <>
-                                <span className="px-1.5 py-0.2 rounded bg-amber-500/15 text-amber-800 dark:text-amber-300 text-[9px] font-black shrink-0 border border-amber-500/35">
-                                  🗳️ 候補日
+                                <span
+                                  className={cn(
+                                    "truncate tabular-nums",
+                                    !canViewResults
+                                      ? "text-rose-700 dark:text-rose-300 font-black"
+                                      : "text-muted-foreground"
+                                  )}
+                                >
+                                  {!canViewResults
+                                    ? "🔒 集計非公開"
+                                    : `候補日投票・回答 ${sp.respondedHouseholdCount}/${sp.activeTargetHouseholdCount}世帯`}
                                 </span>
-                                {!canViewResults ? (
-                                  <span className="px-1.5 py-0.2 rounded bg-rose-500/12 text-rose-700 dark:text-rose-300 text-[9px] font-black shrink-0 border border-rose-500/30">
-                                    🔒 集計非公開
-                                  </span>
-                                ) : (
-                                  <span className="flex items-center gap-0.5 text-muted-foreground truncate min-w-0 flex-1 tabular-nums">
-                                    <Users className="w-2.5 h-2.5 text-teal-600 dark:text-teal-400 shrink-0" />
-                                    <span className="truncate">
-                                      回答 {sp.respondedHouseholdCount}/
-                                      {sp.activeTargetHouseholdCount}世帯
-                                    </span>
+                                {nextDeadline && (
+                                  <span className="shrink-0 text-amber-700 dark:text-amber-300 text-[10.5px] font-black tabular-nums">
+                                    〆{nextDeadline}
                                   </span>
                                 )}
                               </>
                             ) : (
                               <>
-                                <span className="flex items-center gap-0.5 shrink-0 text-muted-foreground tabular-nums">
-                                  <Clock className="w-2.5 h-2.5 text-amber-600 dark:text-amber-400 shrink-0" />
-                                  <span>{sp.timeRangeLabel}</span>
-                                </span>
-                                <span className="flex items-center gap-0.5 truncate text-foreground min-w-0 flex-1">
-                                  <MapPin className="w-2.5 h-2.5 text-teal-600 dark:text-teal-400 shrink-0" />
-                                  <span className="truncate">
-                                    {sp.location || "会場調整中"}
-                                  </span>
+                                <span className="text-foreground/85 truncate tabular-nums">
+                                  {rsvpSummaryLeft}
                                 </span>
                                 {canViewResults ? (
                                   <span className="shrink-0 text-teal-700 dark:text-teal-300 font-black tabular-nums">
@@ -1015,25 +1138,33 @@ export function HubCalendarSection({
                                 )}
                               </>
                             )}
-                            {formatSpecialEventCompactDeadline(sp) && (
-                              <span className="shrink-0 text-amber-700 dark:text-amber-300 font-black tabular-nums">
-                                {formatSpecialEventCompactDeadline(sp)}
-                              </span>
-                            )}
                           </div>
 
-                          <ImportantNoticeBanner notice={sp.importantNotice} compact />
+                          {!isSurvey &&
+                            !isPoll &&
+                            isNeedsMyAction &&
+                            nextDeadline && (
+                              <p className="text-[10.5px] font-black text-amber-700 dark:text-amber-300 tabular-nums truncate">
+                                ⏰ 回答期限：{nextDeadline} まで
+                              </p>
+                            )}
                         </div>
 
-                        <ChevronRight className="w-4 h-4 text-muted-foreground group-hover:text-primary group-hover:translate-x-0.5 transition-all shrink-0 mt-2" />
+                        <ChevronRight className="w-4 h-4 text-muted-foreground group-hover:text-primary group-hover:translate-x-0.5 transition-all shrink-0" />
                       </div>
+
+                      {noticeText && (
+                        <div className="ml-[56px] flex items-center gap-1 text-[10.5px] font-bold text-rose-700 dark:text-rose-300 min-w-0">
+                          <AlertTriangle className="w-3 h-3 text-rose-600 dark:text-rose-400 shrink-0" />
+                          <span className="truncate">{noticeText}</span>
+                        </div>
+                      )}
                     </Link>
                   );
                 })}
               </div>
             )}
           </div>
-        </div>
         </div>
       </div>
     </div>
