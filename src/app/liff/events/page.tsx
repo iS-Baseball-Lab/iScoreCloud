@@ -27,10 +27,12 @@ import {
   FileText,
   FolderOpen,
   Loader2,
+  Lock,
   MapPin,
   PartyPopper,
   Plus,
   Send,
+  Shield,
   Users,
   Utensils,
   X,
@@ -65,12 +67,14 @@ import {
   formatDateKeyToJaLabel,
   getSpecialEventCategoryMeta,
   getSpecialEventResponseUnitMeta,
+  getSpecialEventResultsVisibilityMeta,
   groupSpecialEventsForDisplay,
   resolveHouseholdSortKana,
   type RawSpecialEventResponseRow,
   type SpecialEventDetailItem,
   type SpecialEventMode,
   type SpecialEventResponseUnit,
+  type SpecialEventViewerCandidate,
   type TeamHouseholdUnit,
 } from "@/lib/liff/special-events-schema";
 import type {
@@ -120,6 +124,8 @@ interface SpecialEventsApiResponse {
   isDemo?: boolean;
   error?: string;
   myHouseholdKey?: string | null;
+  myMemberId?: string | null;
+  viewerCandidates?: SpecialEventViewerCandidate[];
   events?: SpecialEventDetailItem[];
 }
 
@@ -330,6 +336,16 @@ function LiffSpecialEventsContent() {
   const [myHouseholdKey, setMyHouseholdKey] = useState<string | null>(
     () => initialCached?.myHouseholdKey ?? null
   );
+  const [myMemberId, setMyMemberId] = useState<string | null>(
+    () => initialCached?.myMemberId ?? null
+  );
+  const [viewerCandidates, setViewerCandidates] = useState<
+    SpecialEventViewerCandidate[]
+  >(() =>
+    Array.isArray(initialCached?.viewerCandidates)
+      ? initialCached!.viewerCandidates!
+      : []
+  );
   const [isLoading, setIsLoading] = useState<boolean>(!initialCached);
   const [hasLoaded, setHasLoaded] = useState<boolean>(Boolean(initialCached));
   const [loadError, setLoadError] = useState<boolean>(false);
@@ -399,6 +415,10 @@ function LiffSpecialEventsContent() {
     setLoadError(false);
     setEvents(Array.isArray(data.events) ? data.events : []);
     setMyHouseholdKey(data.myHouseholdKey ?? null);
+    setMyMemberId(data.myMemberId ?? null);
+    setViewerCandidates(
+      Array.isArray(data.viewerCandidates) ? data.viewerCandidates : []
+    );
     hasLoadedRef.current = true;
     setHasLoaded(true);
     setIsLoading(false);
@@ -729,9 +749,25 @@ function LiffSpecialEventsContent() {
                 myEditableResponses.find((h) => !h.hasResponded) ||
                 myEditableResponses[0] ||
                 null;
+              const demoViewerIds =
+                payload.resultsVisibility === "selected_members"
+                  ? payload.resultViewerMemberIds
+                  : [];
+              const demoViewerNames = demoViewerIds
+                .map(
+                  (mid) =>
+                    viewerCandidates.find((c) => c.memberId === mid)?.name ||
+                    ""
+                )
+                .filter(Boolean);
               return {
                 ...ev,
                 ...payload,
+                resultViewerMemberIds: demoViewerIds,
+                resultViewerNames: demoViewerNames,
+                resultViewerCount: demoViewerIds.length,
+                canViewResults: true,
+                canManageThisEvent: true,
                 locationUrl: resolvedLocUrl,
                 venueSiteUrl: resolvedVenueSiteUrl,
                 embedMapUrl: resolvedEmbedUrl,
@@ -782,10 +818,25 @@ function LiffSpecialEventsContent() {
             .map((k) => byKey.get(k))
             .filter((h): h is NonNullable<typeof h> => Boolean(h));
           const nextMyResp = myEditableResponses[0] || null;
+          const demoViewerIds =
+            payload.resultsVisibility === "selected_members"
+              ? payload.resultViewerMemberIds
+              : [];
+          const demoViewerNames = demoViewerIds
+            .map(
+              (mid) =>
+                viewerCandidates.find((c) => c.memberId === mid)?.name || ""
+            )
+            .filter(Boolean);
           const created: SpecialEventDetailItem = {
             id: newId,
             teamId: activeTeamId,
             ...payload,
+            resultViewerMemberIds: demoViewerIds,
+            resultViewerNames: demoViewerNames,
+            resultViewerCount: demoViewerIds.length,
+            canViewResults: true,
+            canManageThisEvent: true,
             locationUrl: resolvedLocUrl,
             venueSiteUrl: resolvedVenueSiteUrl,
             embedMapUrl: resolvedEmbedUrl,
@@ -1187,6 +1238,9 @@ function LiffSpecialEventsContent() {
     const inGroup = Boolean(options?.inGroup);
     const cat = getSpecialEventCategoryMeta(ev.category);
     const unitMeta = getSpecialEventResponseUnitMeta(ev.responseUnit);
+    const visMeta = getSpecialEventResultsVisibilityMeta(ev.resultsVisibility);
+    const canViewResults = ev.canViewResults !== false;
+    const canManageThis = ev.canManageThisEvent ?? effectiveCanEdit;
     const isSurvey = ev.mode === "survey";
     const isPoll = ev.mode === "date_poll";
     const myResp = ev.myHouseholdResponse;
@@ -1200,7 +1254,7 @@ function LiffSpecialEventsContent() {
     const isSurveyExpanded = Boolean(expandedSurveyMap[ev.id]);
     const isFocused = focusEventId === ev.id;
     const responseRatio =
-      ev.summary.activeTargetHouseholdCount > 0
+      canViewResults && ev.summary.activeTargetHouseholdCount > 0
         ? Math.min(
             100,
             Math.round(
@@ -1267,6 +1321,18 @@ function LiffSpecialEventsContent() {
                   🏠 ご家庭のみ
                 </span>
               )}
+              {ev.resultsVisibility !== "all" && (
+                <span
+                  className={cn(
+                    "px-2 py-0.5 rounded-md text-[10px] font-black border",
+                    ev.resultsVisibility === "selected_members"
+                      ? "bg-rose-500/20 border-rose-400/40 text-rose-200"
+                      : "bg-amber-500/20 border-amber-400/40 text-amber-200"
+                  )}
+                >
+                  {visMeta.icon} {visMeta.shortLabel}
+                </span>
+              )}
               {ev.status === "open" ? (
                 <span className="px-2 py-0.5 rounded-md bg-emerald-600 text-white text-[10px] font-black">
                   受付中
@@ -1329,7 +1395,7 @@ function LiffSpecialEventsContent() {
             <h2 className="text-sm sm:text-base font-black text-white leading-snug">
               {ev.title}
             </h2>
-            {effectiveCanEdit && (
+            {canManageThis && (
               <button
                 type="button"
                 onClick={() => {
@@ -1380,9 +1446,11 @@ function LiffSpecialEventsContent() {
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-black text-foreground flex items-center gap-1">
                     <Clock className="w-3.5 h-3.5 text-amber-600" />
-                    <span>候補日の回答状況</span>
+                    <span>
+                      {canViewResults ? "候補日の回答状況" : "候補日一覧"}
+                    </span>
                   </span>
-                  {effectiveCanEdit &&
+                  {canManageThis &&
                     ev.summary.candidateSummaries.length > 0 && (
                       <button
                         type="button"
@@ -1401,14 +1469,14 @@ function LiffSpecialEventsContent() {
                       key={cs.id}
                       className={cn(
                         "p-2.5 rounded-xl border bg-card flex items-center justify-between gap-2",
-                        cs.isTopCandidate
+                        canViewResults && cs.isTopCandidate
                           ? "border-amber-500 shadow-2xs"
                           : "border-border"
                       )}
                     >
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5">
-                          {cs.isTopCandidate && (
+                          {canViewResults && cs.isTopCandidate && (
                             <span className="px-1.5 py-0.2 rounded bg-amber-500 text-slate-950 text-[9.5px] font-black">
                               👑 最多
                             </span>
@@ -1429,17 +1497,23 @@ function LiffSpecialEventsContent() {
                           </p>
                         )}
                       </div>
-                      <div className="flex items-center gap-1.5 shrink-0 text-[11px] font-black tabular-nums">
-                        <span className="px-1.5 py-0.5 rounded bg-emerald-500/12 text-emerald-700 dark:text-emerald-300">
-                          ◯{cs.okCount}
+                      {canViewResults ? (
+                        <div className="flex items-center gap-1.5 shrink-0 text-[11px] font-black tabular-nums">
+                          <span className="px-1.5 py-0.5 rounded bg-emerald-500/12 text-emerald-700 dark:text-emerald-300">
+                            ◯{cs.okCount}
+                          </span>
+                          <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-800 dark:text-amber-300">
+                            △{cs.maybeCount}
+                          </span>
+                          <span className="px-1.5 py-0.5 rounded bg-muted text-muted-foreground">
+                            ×{cs.ngCount}
+                          </span>
+                        </div>
+                      ) : (
+                        <span className="px-2 py-0.5 rounded bg-muted border border-border text-[10px] font-bold text-muted-foreground shrink-0">
+                          🔒 集計非公開
                         </span>
-                        <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-800 dark:text-amber-300">
-                          △{cs.maybeCount}
-                        </span>
-                        <span className="px-1.5 py-0.5 rounded bg-muted text-muted-foreground">
-                          ×{cs.ngCount}
-                        </span>
-                      </div>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -1534,8 +1608,39 @@ function LiffSpecialEventsContent() {
             </div>
           )}
 
-          {/* 単純アンケート進捗サマリーバー */}
-          {isSurvey && (
+          {/* 🔒 結果非公開時（参照権限がないメンバー向け）のプライバシー案内パネル */}
+          {!canViewResults && (
+            <div
+              className={cn(
+                "rounded-xl border p-3 flex items-start gap-2.5 text-xs",
+                ev.resultsVisibility === "selected_members"
+                  ? "bg-rose-500/8 border-rose-500/30 text-rose-800 dark:text-rose-200"
+                  : "bg-amber-500/8 border-amber-500/30 text-amber-900 dark:text-amber-200"
+              )}
+            >
+              {ev.resultsVisibility === "selected_members" ? (
+                <Lock className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+              ) : (
+                <Shield className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+              )}
+              <div className="space-y-0.5 min-w-0">
+                <p className="font-black">
+                  {ev.resultsVisibility === "selected_members"
+                    ? "結果・集計は作成者と指定メンバーのみ閲覧可"
+                    : "結果・集計は管理者・幹事のみ閲覧可"}
+                </p>
+                <p className="text-[11px] font-bold opacity-90 leading-relaxed">
+                  プライバシー保護のため、他メンバーの回答内容や集計結果は非公開です。
+                  {isSurvey && ev.questions.length > 0
+                    ? `（全${ev.questions.length}問・ご自身の回答入力・修正は下のボタンから行えます）`
+                    : "（ご自身の回答入力・修正は下のボタンから行えます）"}
+                </p>
+              </div>
+            </div>
+          )}
+
+          {/* 単純アンケート進捗サマリーバー（閲覧権限あり時のみ表示） */}
+          {canViewResults && isSurvey && (
             <div className="rounded-xl border border-border bg-muted/25 p-3 space-y-2">
               <div className="flex items-center justify-between gap-2 text-xs">
                 <span className="font-black text-foreground flex items-center gap-1.5">
@@ -1559,11 +1664,23 @@ function LiffSpecialEventsContent() {
                   style={{ width: `${responseRatio}%` }}
                 />
               </div>
+              {ev.resultsVisibility === "selected_members" && (
+                <p className="text-[10px] font-bold text-rose-700 dark:text-rose-300 flex items-center gap-1">
+                  <Lock className="w-3 h-3 shrink-0" />
+                  <span className="truncate">
+                    閲覧可: 作成者
+                    {ev.createdByName ? `（${ev.createdByName}）` : ""}
+                    {ev.resultViewerNames.length > 0
+                      ? `・${ev.resultViewerNames.join("・")}`
+                      : "のみ"}
+                  </span>
+                </p>
+              )}
             </div>
           )}
 
-          {/* リアルタイム人数＆区分内訳サマリー（本出欠モード） */}
-          {ev.mode === "rsvp" && (
+          {/* リアルタイム人数＆区分内訳サマリー（本出欠モード・閲覧権限あり時のみ） */}
+          {canViewResults && ev.mode === "rsvp" && (
             <div className="rounded-xl border border-border bg-muted/25 p-3 space-y-2.5">
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <div className="flex items-center gap-1.5">
@@ -1620,8 +1737,8 @@ function LiffSpecialEventsContent() {
             </div>
           )}
 
-          {/* アンケート簡易プレビュー折りたたみ */}
-          {ev.summary.questionSummaries.length > 0 && (
+          {/* アンケート簡易プレビュー折りたたみ（閲覧権限あり時のみ） */}
+          {canViewResults && ev.summary.questionSummaries.length > 0 && (
             <div className="rounded-xl border border-border bg-card overflow-hidden">
               <button
                 type="button"
@@ -1685,12 +1802,17 @@ function LiffSpecialEventsContent() {
           )}
 
           {/* メインアクションボタン */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+          <div
+            className={cn(
+              "grid gap-2 pt-1",
+              canViewResults ? "grid-cols-1 sm:grid-cols-2" : "grid-cols-1"
+            )}
+          >
             <button
               type="button"
               disabled={
                 !effectiveCanRespond ||
-                (!ev.isMyHouseholdTarget && !effectiveCanEdit) ||
+                (!ev.isMyHouseholdTarget && !canManageThis) ||
                 ev.households.length === 0
               }
               onClick={() => {
@@ -1707,7 +1829,7 @@ function LiffSpecialEventsContent() {
               <CheckCircle2 className="w-4 h-4" />
               <span>
                 {!ev.isMyHouseholdTarget
-                  ? effectiveCanEdit
+                  ? canManageThis
                     ? isSurvey && ev.responseUnit !== "household"
                       ? "代理入力（メンバーを選択）"
                       : "代理入力（世帯を選択）"
@@ -1726,18 +1848,20 @@ function LiffSpecialEventsContent() {
               </span>
             </button>
 
-            <button
-              type="button"
-              onClick={() => setSummaryModalEventId(ev.id)}
-              className="h-11 px-4 rounded-xl border border-border bg-card hover:bg-muted active:scale-[0.99] text-foreground text-xs font-black flex items-center justify-center gap-1.5 shadow-2xs cursor-pointer"
-            >
-              <ClipboardList className="w-4 h-4 text-teal-600 dark:text-teal-400" />
-              <span>
-                {isSurvey
-                  ? "回答一覧・集計・LINE共有"
-                  : "回答一覧・集金・LINE共有"}
-              </span>
-            </button>
+            {canViewResults && (
+              <button
+                type="button"
+                onClick={() => setSummaryModalEventId(ev.id)}
+                className="h-11 px-4 rounded-xl border border-border bg-card hover:bg-muted active:scale-[0.99] text-foreground text-xs font-black flex items-center justify-center gap-1.5 shadow-2xs cursor-pointer"
+              >
+                <ClipboardList className="w-4 h-4 text-teal-600 dark:text-teal-400" />
+                <span>
+                  {isSurvey
+                    ? "回答一覧・集計・LINE共有"
+                    : "回答一覧・集金・LINE共有"}
+                </span>
+              </button>
+            )}
           </div>
         </div>
       </article>
@@ -2101,6 +2225,8 @@ function LiffSpecialEventsContent() {
           initialMode={editorInitialMode}
           initialGroupTitle={editorInitialGroupTitle}
           existingGroupTitles={existingGroupTitles}
+          viewerCandidates={viewerCandidates}
+          myMemberId={myMemberId}
           grounds={grounds}
           isSaving={isSavingEvent}
           onClose={() => {
@@ -2119,7 +2245,9 @@ function LiffSpecialEventsContent() {
           event={respondingEvent}
           initialHouseholdKey={respondingHouseholdKey}
           myHouseholdKey={myHouseholdKey}
-          canProxyEdit={effectiveCanEdit}
+          canProxyEdit={
+            respondingEvent.canManageThisEvent ?? effectiveCanEdit
+          }
           isSubmitting={isSubmittingResponse}
           onClose={() => {
             setRespondingEventId(null);
@@ -2129,12 +2257,14 @@ function LiffSpecialEventsContent() {
         />
       )}
 
-      {summaryModalEvent && (
+      {summaryModalEvent && summaryModalEvent.canViewResults !== false && (
         <SpecialEventResponsesSummaryModal
           isOpen={Boolean(summaryModalEvent)}
           event={summaryModalEvent}
           teamName={scoreTeamName}
-          canEditResponses={effectiveCanEdit}
+          canEditResponses={
+            summaryModalEvent.canManageThisEvent ?? effectiveCanEdit
+          }
           onClose={() => setSummaryModalEventId(null)}
           onProxyEditHousehold={(hhKey) => {
             const targetEvId = summaryModalEvent.id;

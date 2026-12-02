@@ -10,19 +10,25 @@ import {
   buildSpecialEventSummaryLineText,
   buildTeamHouseholdUnits,
   buildTeamResponseUnits,
+  evaluateSpecialEventResultAccess,
   formatSpecialEventCompactDeadline,
   formatSpecialEventTickerDeadlineSuffix,
   groupSpecialEventsForDisplay,
   normalizeCandidateDates,
+  normalizeResultViewerMemberIds,
   normalizeSpecialEventGroupTitle,
   normalizeSpecialEventMode,
   normalizeSpecialEventResponseUnit,
+  normalizeSpecialEventResultsVisibility,
   normalizeSurveyQuestions,
+  redactSpecialEventForNonViewer,
   resolveSpecialEventShareMapUrl,
   resolveVenueSiteLabel,
+  toHubSpecialEventSummary,
   type RawSpecialEventResponseRow,
   type SpecialEventDetailItem,
 } from "@/lib/liff/special-events-schema";
+import { buildSpecialEventDetailItemsFromRaw } from "@/api/liff/special-events";
 import { resolveSpecialEventMapInfo } from "@/components/liff/SpecialEventMapEmbed";
 
 describe("special-events-schema", () => {
@@ -960,5 +966,272 @@ describe("special-events-schema", () => {
     expect(groupAnnounce).toContain("2件");
     expect(groupAnnounce).toContain(firstSurvey.title);
     expect(groupAnnounce).toContain(secondSurvey.title);
+  });
+
+  it("strictly enforces 3-tier result visibility and redacts API payloads for unauthorized viewers (including excluded managers)", () => {
+    expect(normalizeSpecialEventResultsVisibility("managers_only")).toBe(
+      "managers_only"
+    );
+    expect(normalizeSpecialEventResultsVisibility("selected_members")).toBe(
+      "selected_members"
+    );
+    expect(normalizeSpecialEventResultsVisibility("invalid")).toBe("all");
+    expect(
+      normalizeResultViewerMemberIds('["m1", " m2 ", "m1", "", 123]')
+    ).toEqual(["m1", "m2"]);
+
+    // 1. managers_only: 管理者・作成者のみ参照可、一般保護者は不可
+    expect(
+      evaluateSpecialEventResultAccess({
+        resultsVisibility: "managers_only",
+        resultViewerMemberIds: [],
+        createdByUserId: "uid_creator",
+        candidateUserIds: ["uid_parent"],
+        callerMemberIds: ["m_parent"],
+        isTeamEventManager: false,
+      })
+    ).toEqual({
+      canViewResults: false,
+      isCreator: false,
+      isExplicitViewer: false,
+      canManageThisEvent: false,
+    });
+    expect(
+      evaluateSpecialEventResultAccess({
+        resultsVisibility: "managers_only",
+        resultViewerMemberIds: [],
+        createdByUserId: "uid_creator",
+        candidateUserIds: ["uid_coach"],
+        callerMemberIds: ["m_coach"],
+        isTeamEventManager: true,
+      }).canViewResults
+    ).toBe(true);
+
+    // 2. selected_members: 作成者と指定メンバーのみ厳格限定
+    // 2-A. 作成者 → 閲覧・管理とも可
+    expect(
+      evaluateSpecialEventResultAccess({
+        resultsVisibility: "selected_members",
+        resultViewerMemberIds: ["m_selected_parent"],
+        createdByUserId: "uid_creator",
+        candidateUserIds: ["uid_creator"],
+        callerMemberIds: ["m_creator"],
+        isTeamEventManager: true,
+      })
+    ).toEqual({
+      canViewResults: true,
+      isCreator: true,
+      isExplicitViewer: false,
+      canManageThisEvent: true,
+    });
+
+    // 2-B. 指定された一般保護者 → 閲覧可（閲覧専用・編集不可）
+    expect(
+      evaluateSpecialEventResultAccess({
+        resultsVisibility: "selected_members",
+        resultViewerMemberIds: ["m_selected_parent"],
+        createdByUserId: "uid_creator",
+        candidateUserIds: ["uid_selected_parent"],
+        callerMemberIds: ["m_selected_parent"],
+        isTeamEventManager: false,
+      })
+    ).toEqual({
+      canViewResults: true,
+      isCreator: false,
+      isExplicitViewer: true,
+      canManageThisEvent: false,
+    });
+
+    // 2-C. 指定外のチーム管理者（監督等）→ 閲覧不可かつ編集・代理入力も不可！
+    expect(
+      evaluateSpecialEventResultAccess({
+        resultsVisibility: "selected_members",
+        resultViewerMemberIds: ["m_selected_parent"],
+        createdByUserId: "uid_creator",
+        candidateUserIds: ["uid_excluded_coach"],
+        callerMemberIds: ["m_excluded_coach"],
+        isTeamEventManager: true,
+      })
+    ).toEqual({
+      canViewResults: false,
+      isCreator: false,
+      isExplicitViewer: false,
+      canManageThisEvent: false,
+    });
+
+    // 3. buildSpecialEventDetailItemsFromRaw + redactSpecialEventForNonViewer + toHubSpecialEventSummary の実データ検証
+    const rawParamsBase = {
+      eventRows: [
+        {
+          id: "ev_secret",
+          teamId: "t1",
+          title: "父母会役員・運営に関する本音アンケート",
+          groupTitle: "役員アンケート",
+          category: "survey",
+          mode: "survey",
+          responseUnit: "household",
+          status: "open",
+          eventDate: null,
+          startTime: null,
+          endTime: null,
+          location: "",
+          locationUrl: "",
+          venueSiteUrl: "",
+          interimDeadlineDate: null,
+          deadlineDate: "2026-12-20",
+          description: "役員選出の参考にします",
+          importantNotice: "",
+          includeStaff: true,
+          allowCompanions: false,
+          useFeeCalculation: false,
+          feeTiersJson: "[]",
+          candidateDatesJson: "[]",
+          questionsJson: JSON.stringify([
+            {
+              id: "q_role",
+              title: "来年度の役員協力について",
+              type: "single",
+              options: ["立候補したい", "相談なら可能", "難しい"],
+              required: true,
+            },
+            {
+              id: "q_voice",
+              title: "ご意見・ご要望（非公開）",
+              type: "text",
+              options: [],
+              required: false,
+            },
+          ]),
+          resultsVisibility: "selected_members",
+          resultViewerMemberIdsJson: JSON.stringify(["m_yamada_mom"]),
+          createdByUserId: "uid_creator",
+          createdByName: "父母会長",
+        },
+      ],
+      responseRows: [
+        {
+          id: "r_suzuki",
+          specialEventId: "ev_secret",
+          householdKey: "hh_p_p2",
+          householdLabel: "鈴木 家",
+          memberEntriesJson: "[]",
+          companionsJson: "[]",
+          dateVotesJson: "[]",
+          surveyAnswersJson: JSON.stringify({
+            q_role: "相談なら可能",
+            q_voice: "極秘の個人相談内容です",
+          }),
+          comment: "鈴木家の秘密コメント",
+          feePaid: false,
+          updatedByUserId: "uid_suzuki",
+          updatedByName: "鈴木 母",
+          updatedAt: "2026-11-22T00:00:00.000Z",
+        },
+      ],
+      players: [
+        { id: "p1", name: "山田 太郎", isActive: true },
+        { id: "p2", name: "鈴木 健", isActive: true },
+      ],
+      teamMembers: [
+        {
+          id: "m_yamada_mom",
+          userId: "uid_yamada_mom",
+          name: "山田 母",
+          memberType: "parent",
+          role: "parent",
+          status: "active",
+        },
+        {
+          id: "m_suzuki_mom",
+          userId: "uid_suzuki",
+          name: "鈴木 母",
+          memberType: "parent",
+          role: "parent",
+          status: "active",
+        },
+        {
+          id: "m_excluded_coach",
+          userId: "uid_excluded_coach",
+          name: "佐藤 監督",
+          memberType: "staff",
+          role: "manager",
+          status: "active",
+        },
+      ],
+      relations: [
+        { parentId: "m_yamada_mom", childId: "p1" },
+        { parentId: "m_suzuki_mom", childId: "p2" },
+      ],
+    };
+
+    // 3-A. 指定外の監督（canManagePlayers: true）が取得 → 他世帯の回答・集計・コメント・閲覧者IDが完全除去される
+    const excludedCoachView = buildSpecialEventDetailItemsFromRaw({
+      ...rawParamsBase,
+      candidateUserIds: ["uid_excluded_coach"],
+      callerMemberIds: ["m_excluded_coach"],
+      callerUserName: "佐藤 監督",
+      canManagePlayers: true,
+    }).events[0]!;
+
+    expect(excludedCoachView.canViewResults).toBe(false);
+    expect(excludedCoachView.canManageThisEvent).toBe(false);
+    expect(excludedCoachView.canDelete).toBe(false);
+    expect(excludedCoachView.resultViewerMemberIds).toEqual([]);
+    expect(excludedCoachView.resultViewerNames).toEqual([]);
+    // 自分の回答枠のみ残り、鈴木家の回答データはペイロードから完全消去される
+    expect(excludedCoachView.households.map((h) => h.householdKey)).toEqual([
+      "hh_m_m_excluded_coach",
+    ]);
+    expect(JSON.stringify(excludedCoachView)).not.toContain("極秘の個人相談内容です");
+    expect(JSON.stringify(excludedCoachView)).not.toContain("鈴木家の秘密コメント");
+    expect(excludedCoachView.summary.respondedHouseholdCount).toBe(0);
+    expect(excludedCoachView.summary.activeTargetHouseholdCount).toBe(0);
+    expect(
+      excludedCoachView.summary.questionSummaries[0]?.optionCounts.every(
+        (oc) => oc.count === 0 && oc.householdLabels.length === 0
+      )
+    ).toBe(true);
+    expect(excludedCoachView.summary.questionSummaries[1]?.textAnswers).toEqual(
+      []
+    );
+
+    // HubSummary も完全に秘匿される
+    const redactedHub = toHubSpecialEventSummary(excludedCoachView);
+    expect(redactedHub.canViewResults).toBe(false);
+    expect(redactedHub.respondedHouseholdCount).toBe(0);
+    expect(redactedHub.activeTargetHouseholdCount).toBe(0);
+    expect(redactedHub.tierTotals).toEqual([]);
+    expect(redactedHub.topCandidateSummary).toBeNull();
+
+    // LINE案内文も未回答者氏名を漏洩せず、プライバシー案内を含める
+    const redactedLine = buildSpecialEventAnnouncementLineText({
+      event: excludedCoachView,
+      teamName: "〇〇チーム",
+      includeUnansweredList: true,
+    });
+    expect(redactedLine).toContain("作成者および指定されたメンバーのみ参照");
+    expect(redactedLine).not.toContain("未回答");
+
+    // 3-B. 指定された一般保護者（山田母）が取得 → 集計・自由記述を参照可（ただし編集権限はなし）
+    const allowedParentView = buildSpecialEventDetailItemsFromRaw({
+      ...rawParamsBase,
+      candidateUserIds: ["uid_yamada_mom"],
+      callerMemberIds: ["m_yamada_mom"],
+      callerUserName: "山田 母",
+      canManagePlayers: false,
+    }).events[0]!;
+
+    expect(allowedParentView.canViewResults).toBe(true);
+    expect(allowedParentView.canManageThisEvent).toBe(false);
+    expect(allowedParentView.summary.respondedHouseholdCount).toBe(1);
+    expect(
+      allowedParentView.summary.questionSummaries[1]?.textAnswers[0]?.text
+    ).toBe("極秘の個人相談内容です");
+    expect(allowedParentView.resultViewerNames).toEqual(["山田 母"]);
+
+    // 3-C. redactSpecialEventForNonViewer 直接呼び出しの冪等性確認
+    const directRedacted = redactSpecialEventForNonViewer(allowedParentView);
+    expect(directRedacted.canViewResults).toBe(false);
+    expect(directRedacted.summary.questionSummaries[1]?.textAnswers).toEqual([]);
   });
 });

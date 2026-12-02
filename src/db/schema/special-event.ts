@@ -42,6 +42,10 @@ export const teamSpecialEvents = sqliteTable(
     feeTiersJson: text("fee_tiers_json"), // JSON: SpecialEventFeeTier[]
     candidateDatesJson: text("candidate_dates_json"), // JSON: SpecialEventCandidateDate[]
     questionsJson: text("questions_json"), // JSON: SpecialEventQuestion[]
+    resultsVisibility: text("results_visibility").notNull().default("all"), // 'all' | 'managers_only' | 'selected_members'
+    resultViewerMemberIdsJson: text("result_viewer_member_ids_json")
+      .notNull()
+      .default("[]"), // JSON: string[] (team_members.id)
     createdByUserId: text("created_by_user_id"),
     createdByName: text("created_by_name"),
     createdAt: integer("created_at", { mode: "timestamp" })

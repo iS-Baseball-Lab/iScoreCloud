@@ -2422,6 +2422,7 @@ app.get("/hub", async (c) => {
       };
     });
 
+    const hubSpecialEventCallerMemberId = access.teamRoles.get(teamId)?.memberId;
     const hubSpecialEvents = buildHubSpecialEventSummariesFromRaw({
       eventRows: hubSpecialEventRows,
       responseRows: hubSpecialEventResponseRows,
@@ -2429,8 +2430,15 @@ app.get("/hub", async (c) => {
       teamMembers: teamMemberList,
       relations: teamRelationsRows,
       candidateUserIds: candidateIdsArray,
+      callerMemberIds: hubSpecialEventCallerMemberId
+        ? [hubSpecialEventCallerMemberId]
+        : [],
       callerUserName: cleanName,
-      canManagePlayers: access.canManagePlayersForTeam(teamId),
+      canManagePlayers:
+        access.canManageTeamId(teamId) ||
+        access.canManageOpsForTeam(teamId) ||
+        access.canManagePlayersForTeam(teamId) ||
+        access.canEditScheduleForTeam(teamId),
       todayKey: hubTodayKey,
     });
 

@@ -181,6 +181,175 @@ export function normalizeSpecialEventStatus(raw: unknown): SpecialEventStatus {
   return "open";
 }
 
+export type SpecialEventResultsVisibility =
+  | "all"
+  | "managers_only"
+  | "selected_members";
+
+export interface SpecialEventResultsVisibilityMeta {
+  id: SpecialEventResultsVisibility;
+  label: string;
+  shortLabel: string;
+  icon: string;
+  description: string;
+  badgeClass: string;
+}
+
+export const SPECIAL_EVENT_RESULTS_VISIBILITIES: readonly SpecialEventResultsVisibilityMeta[] =
+  [
+    {
+      id: "all",
+      label: "チーム全員に公開",
+      shortLabel: "全員公開",
+      icon: "🌐",
+      description: "チームメンバー全員が回答一覧・集計・まとめを参照できます",
+      badgeClass:
+        "bg-teal-500/12 text-teal-700 dark:text-teal-300 border-teal-500/30",
+    },
+    {
+      id: "managers_only",
+      label: "管理者・幹事のみ",
+      shortLabel: "管理者のみ",
+      icon: "🛡️",
+      description:
+        "作成者とチーム管理者・幹事のみ結果・集計を参照可能（一般メンバーには自分の回答のみ表示）",
+      badgeClass:
+        "bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-500/35",
+    },
+    {
+      id: "selected_members",
+      label: "作成者＋指定メンバーのみ",
+      shortLabel: "指定メンバー限定",
+      icon: "🔒",
+      description:
+        "作成者と選んだメンバーのみ参照可能（他の監督・管理者を含む指定外メンバーには完全非公開）",
+      badgeClass:
+        "bg-rose-500/12 text-rose-700 dark:text-rose-300 border-rose-500/35",
+    },
+  ] as const;
+
+export function getSpecialEventResultsVisibilityMeta(
+  raw: string | null | undefined
+): SpecialEventResultsVisibilityMeta {
+  const found = SPECIAL_EVENT_RESULTS_VISIBILITIES.find((v) => v.id === raw);
+  return found ?? SPECIAL_EVENT_RESULTS_VISIBILITIES[0];
+}
+
+export function normalizeSpecialEventResultsVisibility(
+  raw: unknown
+): SpecialEventResultsVisibility {
+  if (raw === "managers_only" || raw === "selected_members") return raw;
+  return "all";
+}
+
+export function normalizeResultViewerMemberIds(raw: unknown): string[] {
+  let list: unknown = raw;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) return [];
+    try {
+      list = JSON.parse(trimmed);
+    } catch {
+      return [];
+    }
+  }
+  if (!Array.isArray(list)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of list) {
+    if (typeof item !== "string") continue;
+    const clean = item.trim().slice(0, 80);
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+    if (out.length >= 200) break;
+  }
+  return out;
+}
+
+export interface SpecialEventViewerCandidate {
+  memberId: string;
+  name: string;
+  nameKana: string;
+  memberType: string;
+  role: string;
+  roleLabel: string;
+  isManager: boolean;
+}
+
+export interface SpecialEventResultAccessEvaluation {
+  canViewResults: boolean;
+  isCreator: boolean;
+  isExplicitViewer: boolean;
+  /** このイベントの設定・閲覧者変更・締切・代理回答・削除を行えるか */
+  canManageThisEvent: boolean;
+}
+
+/**
+ * 結果・集計・まとめの参照権限および管理権限を厳格に評価する。
+ * - `all`: チーム全員が参照可能
+ * - `managers_only`: 作成者およびチーム管理者・幹事のみ参照可能
+ * - `selected_members`: 作成者と `resultViewerMemberIds` に含まれるメンバーのみ厳格に参照可能
+ *   （チーム管理者であっても指定外であれば参照・編集・代理回答いずれも不可）
+ */
+export function evaluateSpecialEventResultAccess(params: {
+  resultsVisibility: SpecialEventResultsVisibility;
+  resultViewerMemberIds: readonly string[];
+  createdByUserId: string | null | undefined;
+  candidateUserIds: readonly string[];
+  callerMemberIds: readonly string[];
+  isTeamEventManager: boolean;
+}): SpecialEventResultAccessEvaluation {
+  const {
+    resultsVisibility,
+    resultViewerMemberIds,
+    createdByUserId,
+    candidateUserIds,
+    callerMemberIds,
+    isTeamEventManager,
+  } = params;
+
+  const isCreator = Boolean(
+    createdByUserId && candidateUserIds.includes(createdByUserId)
+  );
+  const viewerSet = new Set(resultViewerMemberIds);
+  const isExplicitViewer = callerMemberIds.some((mid) => viewerSet.has(mid));
+
+  if (resultsVisibility === "selected_members") {
+    // 作成者IDが完全に欠落し指定メンバーも0件の異常データのみ管理者フォールバック
+    const isOrphaned = !createdByUserId && resultViewerMemberIds.length === 0;
+    const canViewResults =
+      isCreator || isExplicitViewer || (isOrphaned && isTeamEventManager);
+    const canManageThisEvent =
+      isCreator ||
+      (isTeamEventManager && isExplicitViewer) ||
+      (isOrphaned && isTeamEventManager);
+    return {
+      canViewResults,
+      isCreator,
+      isExplicitViewer,
+      canManageThisEvent,
+    };
+  }
+
+  if (resultsVisibility === "managers_only") {
+    const canManageThisEvent = isCreator || isTeamEventManager;
+    return {
+      canViewResults: canManageThisEvent,
+      isCreator,
+      isExplicitViewer,
+      canManageThisEvent,
+    };
+  }
+
+  return {
+    canViewResults: true,
+    isCreator,
+    isExplicitViewer,
+    canManageThisEvent: isCreator || isTeamEventManager,
+  };
+}
+
 export interface SpecialEventFeeTier {
   id: string;
   label: string;
@@ -790,6 +959,14 @@ export interface SpecialEventDetailItem {
   feeTiers: SpecialEventFeeTier[];
   candidateDates: SpecialEventCandidateDate[];
   questions: SpecialEventQuestion[];
+  resultsVisibility: SpecialEventResultsVisibility;
+  resultViewerMemberIds: string[];
+  resultViewerNames: string[];
+  resultViewerCount: number;
+  /** ログインユーザーが結果・集計・まとめを参照可能か */
+  canViewResults: boolean;
+  /** ログインユーザーがこのイベントの編集・締切・代理回答・削除を行えるか */
+  canManageThisEvent: boolean;
   createdByUserId: string | null;
   createdByName: string | null;
   canDelete: boolean;
@@ -805,6 +982,68 @@ export interface SpecialEventDetailItem {
   summary: SpecialEventAggregateSummary;
 }
 
+/**
+ * 結果・集計・まとめの参照権限がないユーザー向けに、
+ * 他メンバーの回答内容・集計値・氏名・閲覧者IDリストをAPIペイロードから完全に除去する。
+ */
+export function redactSpecialEventForNonViewer(
+  item: SpecialEventDetailItem
+): SpecialEventDetailItem {
+  const editableKeySet = new Set(item.myEditableHouseholdKeys);
+  if (item.myHouseholdResponse?.householdKey) {
+    editableKeySet.add(item.myHouseholdResponse.householdKey);
+  }
+  const ownHouseholdsOnly = item.households.filter((h) =>
+    editableKeySet.has(h.householdKey)
+  );
+
+  return {
+    ...item,
+    resultViewerMemberIds: [],
+    resultViewerNames: [],
+    canViewResults: false,
+    canManageThisEvent: false,
+    canDelete: false,
+    households: ownHouseholdsOnly,
+    summary: {
+      totalHouseholdCount: 0,
+      activeTargetHouseholdCount: 0,
+      respondedHouseholdCount: 0,
+      attendingHouseholdCount: 0,
+      absentHouseholdCount: 0,
+      unansweredHouseholdCount: 0,
+      presentMemberCount: 0,
+      companionCount: 0,
+      totalHeadcount: 0,
+      expectedFeeTotal: 0,
+      paidFeeTotal: 0,
+      paidHouseholdCount: 0,
+      unpaidAttendingHouseholdCount: 0,
+      tierTotals: [],
+      candidateSummaries: item.summary.candidateSummaries.map((cs) => ({
+        ...cs,
+        okCount: 0,
+        maybeCount: 0,
+        ngCount: 0,
+        estimatedHeadcount: 0,
+        okHouseholdLabels: [],
+        maybeHouseholdLabels: [],
+        isTopCandidate: false,
+      })),
+      questionSummaries: item.summary.questionSummaries.map((qs) => ({
+        ...qs,
+        optionCounts: qs.optionCounts.map((oc) => ({
+          option: oc.option,
+          count: 0,
+          householdLabels: [],
+        })),
+        textAnswers: [],
+      })),
+      dietaryNotes: [],
+    },
+  };
+}
+
 export interface HubSpecialEventSummary {
   id: string;
   title: string;
@@ -812,6 +1051,8 @@ export interface HubSpecialEventSummary {
   category: SpecialEventCategory;
   mode: SpecialEventMode;
   responseUnit?: SpecialEventResponseUnit;
+  resultsVisibility?: SpecialEventResultsVisibility;
+  canViewResults?: boolean;
   status: SpecialEventStatus;
   eventDate: string | null;
   eventDateLabel: string | null;
@@ -2998,7 +3239,19 @@ export function buildSpecialEventAnnouncementLineText(params: {
     lines.push(`📝 ご案内・連絡事項:\n${event.description}`);
   }
 
-  if (includeUnansweredList) {
+  if (event.resultsVisibility === "selected_members") {
+    lines.push("");
+    lines.push(
+      "🔒 回答内容・集計は作成者および指定されたメンバーのみ参照できます（他のメンバーには非公開です）"
+    );
+  } else if (event.resultsVisibility === "managers_only") {
+    lines.push("");
+    lines.push(
+      "🛡️ 回答内容・集計は管理者・幹事のみ参照できます（他のメンバーには非公開です）"
+    );
+  }
+
+  if (includeUnansweredList && event.canViewResults !== false) {
     const unanswered = event.households
       .filter((h) => !h.hasResponded && !h.isAllOnLeave)
       .map((h) => h.householdLabel);
@@ -3059,9 +3312,13 @@ export function buildSpecialEventGroupAnnouncementLineText(params: {
     } else if (ev.eventDateLabel) {
       metaParts.push(`開催 ${ev.eventDateLabel}`);
     }
-    metaParts.push(
-      `回答 ${ev.summary.respondedHouseholdCount}/${ev.summary.activeTargetHouseholdCount}${unitMeta.countSuffix}`
-    );
+    if (ev.resultsVisibility !== "all") {
+      metaParts.push("🔒 結果非公開");
+    } else if (ev.canViewResults !== false) {
+      metaParts.push(
+        `回答 ${ev.summary.respondedHouseholdCount}/${ev.summary.activeTargetHouseholdCount}${unitMeta.countSuffix}`
+      );
+    }
     if (deadlineText) metaParts.push(deadlineText);
     lines.push(`　└ ${metaParts.join(" ・ ")}`);
   });
@@ -3417,6 +3674,7 @@ export function buildDemoSpecialEventsBundle(): {
   events: SpecialEventDetailItem[];
   hubSummaries: HubSpecialEventSummary[];
   myHouseholdKey: string;
+  viewerCandidates: SpecialEventViewerCandidate[];
 } {
   const demoUnits: TeamHouseholdUnit[] = [
     {
@@ -3713,6 +3971,12 @@ export function buildDemoSpecialEventsBundle(): {
     feeTiers: partyTiers,
     candidateDates: [],
     questions: partyQuestions,
+    resultsVisibility: "all",
+    resultViewerMemberIds: [],
+    resultViewerNames: [],
+    resultViewerCount: 0,
+    canViewResults: true,
+    canManageThisEvent: true,
     createdByUserId: "demo-user",
     createdByName: "父母会 幹事",
     canDelete: true,
@@ -3842,6 +4106,12 @@ export function buildDemoSpecialEventsBundle(): {
     feeTiers: SPECIAL_EVENT_TEMPLATES[1].feeTiers.map((t) => ({ ...t })),
     candidateDates: pollCandidates,
     questions: pollQuestions,
+    resultsVisibility: "all",
+    resultViewerMemberIds: [],
+    resultViewerNames: [],
+    resultViewerCount: 0,
+    canViewResults: true,
+    canManageThisEvent: true,
     createdByUserId: "demo-user",
     createdByName: "父母会 幹事",
     canDelete: true,
@@ -3935,6 +4205,12 @@ export function buildDemoSpecialEventsBundle(): {
     feeTiers: [],
     candidateDates: [],
     questions: survey1Questions,
+    resultsVisibility: "selected_members",
+    resultViewerMemberIds: ["demo-mother-1", "demo-mother-2"],
+    resultViewerNames: ["山田 母", "佐藤 母"],
+    resultViewerCount: 2,
+    canViewResults: true,
+    canManageThisEvent: true,
     createdByUserId: "demo-user",
     createdByName: "父母会 幹事",
     canDelete: true,
@@ -4058,6 +4334,12 @@ export function buildDemoSpecialEventsBundle(): {
     feeTiers: [],
     candidateDates: [],
     questions: survey2Questions,
+    resultsVisibility: "managers_only",
+    resultViewerMemberIds: [],
+    resultViewerNames: [],
+    resultViewerCount: 0,
+    canViewResults: true,
+    canManageThisEvent: true,
     createdByUserId: "demo-user",
     createdByName: "父母会 幹事",
     canDelete: true,
@@ -4070,6 +4352,54 @@ export function buildDemoSpecialEventsBundle(): {
     summary: survey2Built.summary,
   };
 
+  const viewerCandidates: SpecialEventViewerCandidate[] = [
+    {
+      memberId: "demo-mother-2",
+      name: "佐藤 母",
+      nameKana: "さとう はは",
+      memberType: "parent",
+      role: "parent",
+      roleLabel: "保護者",
+      isManager: false,
+    },
+    {
+      memberId: "demo-mother-3",
+      name: "鈴木 母",
+      nameKana: "すずき はは",
+      memberType: "parent",
+      role: "parent",
+      roleLabel: "保護者",
+      isManager: false,
+    },
+    {
+      memberId: "demo-coach-1",
+      name: "高橋 監督",
+      nameKana: "たかはし かんとく",
+      memberType: "staff",
+      role: "manager",
+      roleLabel: "監督",
+      isManager: true,
+    },
+    {
+      memberId: "demo-father-1",
+      name: "山田 父",
+      nameKana: "やまだ ちち",
+      memberType: "parent",
+      role: "coach",
+      roleLabel: "コーチ",
+      isManager: true,
+    },
+    {
+      memberId: "demo-mother-1",
+      name: "山田 母",
+      nameKana: "やまだ はは",
+      memberType: "parent",
+      role: "parent",
+      roleLabel: "保護者",
+      isManager: false,
+    },
+  ];
+
   const events = [partyEvent, pollEvent, survey1Event, survey2Event];
   const hubSummaries = events.map((ev) => toHubSpecialEventSummary(ev));
 
@@ -4077,6 +4407,7 @@ export function buildDemoSpecialEventsBundle(): {
     events,
     hubSummaries,
     myHouseholdKey: "hh_p_demo_1",
+    viewerCandidates,
   };
 }
 
@@ -4084,10 +4415,12 @@ export function toHubSpecialEventSummary(
   ev: SpecialEventDetailItem
 ): HubSpecialEventSummary {
   const my = ev.myHouseholdResponse;
-  const topCand =
-    ev.summary.candidateSummaries.find((c) => c.isTopCandidate) ||
-    ev.summary.candidateSummaries[0] ||
-    null;
+  const canViewResults = ev.canViewResults !== false;
+  const topCand = canViewResults
+    ? ev.summary.candidateSummaries.find((c) => c.isTopCandidate) ||
+      ev.summary.candidateSummaries[0] ||
+      null
+    : null;
 
   const myEditableCount =
     ev.myEditableCount ?? (ev.isMyHouseholdTarget ? 1 : 0);
@@ -4105,6 +4438,8 @@ export function toHubSpecialEventSummary(
     category: ev.category,
     mode: ev.mode,
     responseUnit: ev.responseUnit ?? "household",
+    resultsVisibility: ev.resultsVisibility ?? "all",
+    canViewResults,
     status: ev.status,
     eventDate: ev.eventDate,
     eventDateLabel: ev.eventDateLabel,
@@ -4118,19 +4453,29 @@ export function toHubSpecialEventSummary(
     includeStaff: ev.includeStaff,
     isMyHouseholdTarget: ev.isMyHouseholdTarget,
     questionCount: ev.questions.length,
-    totalHeadcount: ev.summary.totalHeadcount,
-    presentMemberCount: ev.summary.presentMemberCount,
-    companionCount: ev.summary.companionCount,
-    attendingHouseholdCount: ev.summary.attendingHouseholdCount,
-    absentHouseholdCount: ev.summary.absentHouseholdCount,
-    unansweredHouseholdCount: ev.summary.unansweredHouseholdCount,
-    respondedHouseholdCount: ev.summary.respondedHouseholdCount,
-    activeTargetHouseholdCount: ev.summary.activeTargetHouseholdCount,
-    tierTotals: ev.summary.tierTotals.map((t) => ({
-      tierId: t.tierId,
-      label: t.label,
-      totalCount: t.totalCount,
-    })),
+    totalHeadcount: canViewResults ? ev.summary.totalHeadcount : 0,
+    presentMemberCount: canViewResults ? ev.summary.presentMemberCount : 0,
+    companionCount: canViewResults ? ev.summary.companionCount : 0,
+    attendingHouseholdCount: canViewResults
+      ? ev.summary.attendingHouseholdCount
+      : 0,
+    absentHouseholdCount: canViewResults ? ev.summary.absentHouseholdCount : 0,
+    unansweredHouseholdCount: canViewResults
+      ? ev.summary.unansweredHouseholdCount
+      : 0,
+    respondedHouseholdCount: canViewResults
+      ? ev.summary.respondedHouseholdCount
+      : 0,
+    activeTargetHouseholdCount: canViewResults
+      ? ev.summary.activeTargetHouseholdCount
+      : 0,
+    tierTotals: canViewResults
+      ? ev.summary.tierTotals.map((t) => ({
+          tierId: t.tierId,
+          label: t.label,
+          totalCount: t.totalCount,
+        }))
+      : [],
     topCandidateSummary: topCand
       ? {
           dateLabel: topCand.dateLabel,

@@ -152,6 +152,8 @@ const REQUIRED_COLUMNS: Record<string, Array<{ name: string; ddl: string }>> = {
     { name: "venue_site_url", ddl: "ALTER TABLE team_special_events ADD COLUMN venue_site_url text" },
     { name: "group_title", ddl: "ALTER TABLE team_special_events ADD COLUMN group_title text" },
     { name: "response_unit", ddl: "ALTER TABLE team_special_events ADD COLUMN response_unit text NOT NULL DEFAULT 'household'" },
+    { name: "results_visibility", ddl: "ALTER TABLE team_special_events ADD COLUMN results_visibility text NOT NULL DEFAULT 'all'" },
+    { name: "result_viewer_member_ids_json", ddl: "ALTER TABLE team_special_events ADD COLUMN result_viewer_member_ids_json text NOT NULL DEFAULT '[]'" },
   ],
   team_umpire_profiles: [
     { name: "member_category", ddl: "ALTER TABLE team_umpire_profiles ADD COLUMN member_category text" },
@@ -382,6 +384,8 @@ const REQUIRED_TABLES: Array<{ name: string; ddl: string }> = [
       fee_tiers_json text,
       candidate_dates_json text,
       questions_json text,
+      results_visibility text NOT NULL DEFAULT 'all',
+      result_viewer_member_ids_json text NOT NULL DEFAULT '[]',
       created_by_user_id text,
       created_by_name text,
       created_at integer NOT NULL DEFAULT (strftime('%s', 'now')),

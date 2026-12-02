@@ -859,6 +859,7 @@ export function HubCalendarSection({
                   );
                   const isPoll = sp.mode === "date_poll";
                   const isSurvey = sp.mode === "survey";
+                  const canViewResults = sp.canViewResults !== false;
                   const myEditableCount =
                     sp.myEditableCount ??
                     (sp.isMyHouseholdTarget === false ? 0 : 1);
@@ -951,30 +952,45 @@ export function HubCalendarSection({
                                     📁 {sp.groupTitle}
                                   </span>
                                 )}
-                                <span className="flex items-center gap-0.5 text-muted-foreground truncate min-w-0 flex-1 tabular-nums">
-                                  <Users className="w-2.5 h-2.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
-                                  <span className="truncate">
-                                    回答 {sp.respondedHouseholdCount}/
-                                    {sp.activeTargetHouseholdCount}
-                                    {unitMeta.countSuffix}
+                                {!canViewResults ? (
+                                  <span className="px-1.5 py-0.2 rounded bg-rose-500/12 text-rose-700 dark:text-rose-300 text-[9px] font-black shrink-0 border border-rose-500/30">
+                                    🔒 結果非公開
                                     {sp.questionCount
                                       ? ` ・ 全${sp.questionCount}問`
                                       : ""}
                                   </span>
-                                </span>
+                                ) : (
+                                  <span className="flex items-center gap-0.5 text-muted-foreground truncate min-w-0 flex-1 tabular-nums">
+                                    <Users className="w-2.5 h-2.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                                    <span className="truncate">
+                                      回答 {sp.respondedHouseholdCount}/
+                                      {sp.activeTargetHouseholdCount}
+                                      {unitMeta.countSuffix}
+                                      {sp.questionCount
+                                        ? ` ・ 全${sp.questionCount}問`
+                                        : ""}
+                                    </span>
+                                  </span>
+                                )}
                               </>
                             ) : isPoll ? (
                               <>
                                 <span className="px-1.5 py-0.2 rounded bg-amber-500/15 text-amber-800 dark:text-amber-300 text-[9px] font-black shrink-0 border border-amber-500/35">
                                   🗳️ 候補日
                                 </span>
-                                <span className="flex items-center gap-0.5 text-muted-foreground truncate min-w-0 flex-1 tabular-nums">
-                                  <Users className="w-2.5 h-2.5 text-teal-600 dark:text-teal-400 shrink-0" />
-                                  <span className="truncate">
-                                    回答 {sp.respondedHouseholdCount}/
-                                    {sp.activeTargetHouseholdCount}世帯
+                                {!canViewResults ? (
+                                  <span className="px-1.5 py-0.2 rounded bg-rose-500/12 text-rose-700 dark:text-rose-300 text-[9px] font-black shrink-0 border border-rose-500/30">
+                                    🔒 集計非公開
                                   </span>
-                                </span>
+                                ) : (
+                                  <span className="flex items-center gap-0.5 text-muted-foreground truncate min-w-0 flex-1 tabular-nums">
+                                    <Users className="w-2.5 h-2.5 text-teal-600 dark:text-teal-400 shrink-0" />
+                                    <span className="truncate">
+                                      回答 {sp.respondedHouseholdCount}/
+                                      {sp.activeTargetHouseholdCount}世帯
+                                    </span>
+                                  </span>
+                                )}
                               </>
                             ) : (
                               <>
@@ -988,9 +1004,15 @@ export function HubCalendarSection({
                                     {sp.location || "会場調整中"}
                                   </span>
                                 </span>
-                                <span className="shrink-0 text-teal-700 dark:text-teal-300 font-black tabular-nums">
-                                  計{sp.totalHeadcount}名
-                                </span>
+                                {canViewResults ? (
+                                  <span className="shrink-0 text-teal-700 dark:text-teal-300 font-black tabular-nums">
+                                    計{sp.totalHeadcount}名
+                                  </span>
+                                ) : (
+                                  <span className="shrink-0 text-rose-700 dark:text-rose-300 font-black">
+                                    🔒 非公開
+                                  </span>
+                                )}
                               </>
                             )}
                             {formatSpecialEventCompactDeadline(sp) && (

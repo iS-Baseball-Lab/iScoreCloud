@@ -23,13 +23,16 @@ import {
   FolderOpen,
   HelpCircle,
   Loader2,
+  Lock,
   MapPin,
   Maximize2,
   PartyPopper,
   Plus,
   RotateCcw,
   Save,
+  Search,
   Send,
+  Shield,
   Sparkles,
   Trash2,
   UserPlus,
@@ -55,6 +58,7 @@ import {
   DEFAULT_SPECIAL_EVENT_FEE_TIERS,
   SPECIAL_EVENT_CATEGORIES,
   SPECIAL_EVENT_RESPONSE_UNITS,
+  SPECIAL_EVENT_RESULTS_VISIBILITIES,
   SPECIAL_EVENT_TEMPLATES,
   SURVEY_QUESTION_PRESETS,
   buildSpecialEventAnnouncementLineText,
@@ -65,6 +69,7 @@ import {
   formatDateKeyToJaLabel,
   getSpecialEventCategoryMeta,
   getSpecialEventResponseUnitMeta,
+  getSpecialEventResultsVisibilityMeta,
   resolveVenueSiteLabel,
   type HouseholdResponseView,
   type SpecialEventAttendanceStatus,
@@ -80,8 +85,10 @@ import {
   type SpecialEventQuestion,
   type SpecialEventQuestionType,
   type SpecialEventResponseUnit,
+  type SpecialEventResultsVisibility,
   type SpecialEventStatus,
   type SpecialEventSurveyAnswers,
+  type SpecialEventViewerCandidate,
 } from "@/lib/liff/special-events-schema";
 import { ImportantNoticeBanner } from "@/components/liff/ImportantNoticeBanner";
 import {
@@ -172,6 +179,8 @@ export interface UpsertSpecialEventPayload {
   feeTiers: SpecialEventFeeTier[];
   candidateDates: SpecialEventCandidateDate[];
   questions: SpecialEventQuestion[];
+  resultsVisibility: SpecialEventResultsVisibility;
+  resultViewerMemberIds: string[];
 }
 
 interface CreateOrEditSpecialEventModalProps {
@@ -180,6 +189,8 @@ interface CreateOrEditSpecialEventModalProps {
   initialMode?: SpecialEventMode;
   initialGroupTitle?: string | null;
   existingGroupTitles?: string[];
+  viewerCandidates?: SpecialEventViewerCandidate[];
+  myMemberId?: string | null;
   grounds: LiffGroundItem[];
   isSaving: boolean;
   onClose: () => void;
@@ -524,6 +535,8 @@ export function CreateOrEditSpecialEventModal({
   initialMode,
   initialGroupTitle,
   existingGroupTitles = [],
+  viewerCandidates = [],
+  myMemberId = null,
   grounds,
   isSaving,
   onClose,
@@ -561,6 +574,12 @@ export function CreateOrEditSpecialEventModal({
     SpecialEventCandidateDate[]
   >([]);
   const [questions, setQuestions] = useState<SpecialEventQuestion[]>([]);
+  const [resultsVisibility, setResultsVisibility] =
+    useState<SpecialEventResultsVisibility>("all");
+  const [resultViewerMemberIds, setResultViewerMemberIds] = useState<string[]>(
+    []
+  );
+  const [viewerSearch, setViewerSearch] = useState("");
   const [newOptionDrafts, setNewOptionDrafts] = useState<Record<string, string>>(
     {}
   );
@@ -579,6 +598,7 @@ export function CreateOrEditSpecialEventModal({
     setExpandedTextField(null);
     setConfirmDeleteChecked(false);
     setNewOptionDrafts({});
+    setViewerSearch("");
 
     if (editingEvent) {
       const initialUrls = resolveInitialEventUrls(editingEvent);
@@ -615,6 +635,12 @@ export function CreateOrEditSpecialEventModal({
           options: [...q.options],
         }))
       );
+      setResultsVisibility(editingEvent.resultsVisibility || "all");
+      setResultViewerMemberIds(
+        Array.isArray(editingEvent.resultViewerMemberIds)
+          ? [...editingEvent.resultViewerMemberIds]
+          : []
+      );
     } else {
       const startMode: SpecialEventMode = initialMode || "rsvp";
       const tpl =
@@ -650,6 +676,8 @@ export function CreateOrEditSpecialEventModal({
           ? tpl.feeTiers.map((t) => ({ ...t }))
           : DEFAULT_SPECIAL_EVENT_FEE_TIERS.map((t) => ({ ...t }))
       );
+      setResultsVisibility("all");
+      setResultViewerMemberIds([]);
       setCandidateDates([
         {
           id: makeLocalId("cand"),
@@ -918,6 +946,9 @@ export function CreateOrEditSpecialEventModal({
         feeTiers: isSurveyMode ? [] : feeTiers,
         candidateDates: isSurveyMode ? [] : candidateDates,
         questions,
+        resultsVisibility,
+        resultViewerMemberIds:
+          resultsVisibility === "selected_members" ? resultViewerMemberIds : [],
       },
       { addAnotherInGroup }
     );
@@ -1245,6 +1276,204 @@ export function CreateOrEditSpecialEventModal({
               </div>
             </div>
           )}
+
+          {/* 2D. 🔒 結果・集計・まとめの参照権限（プライバシー・セキュリティ設定） */}
+          <div className="space-y-2 rounded-2xl border border-border bg-muted/25 p-3">
+            <div className="flex items-center justify-between gap-2">
+              <label className="text-xs font-black text-foreground flex items-center gap-1.5">
+                <Lock className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 shrink-0" />
+                <span>結果・集計・まとめの参照権限</span>
+              </label>
+              <span
+                className={cn(
+                  "px-2 py-0.5 rounded-full text-[9.5px] font-black border shrink-0",
+                  getSpecialEventResultsVisibilityMeta(resultsVisibility)
+                    .badgeClass
+                )}
+              >
+                {getSpecialEventResultsVisibilityMeta(resultsVisibility).icon}{" "}
+                {
+                  getSpecialEventResultsVisibilityMeta(resultsVisibility)
+                    .shortLabel
+                }
+              </span>
+            </div>
+
+            <div className="grid grid-cols-3 gap-1.5 p-1 rounded-2xl bg-muted border border-border">
+              {SPECIAL_EVENT_RESULTS_VISIBILITIES.map((vis) => {
+                const isSelected = resultsVisibility === vis.id;
+                return (
+                  <button
+                    key={vis.id}
+                    type="button"
+                    onClick={() => setResultsVisibility(vis.id)}
+                    className={cn(
+                      "py-2 px-1.5 rounded-xl text-[10.5px] transition-all cursor-pointer flex flex-col items-center gap-0.5 text-center",
+                      isSelected
+                        ? vis.id === "selected_members"
+                          ? "bg-card text-foreground font-black border-2 border-rose-500 shadow-xs"
+                          : vis.id === "managers_only"
+                          ? "bg-card text-foreground font-black border-2 border-amber-500 shadow-xs"
+                          : "bg-card text-foreground font-black border-2 border-teal-500 shadow-xs"
+                        : "text-muted-foreground font-bold border border-transparent"
+                    )}
+                  >
+                    <span>
+                      {vis.icon} {vis.shortLabel}
+                    </span>
+                    <span className="text-[8.5px] opacity-80 leading-tight">
+                      {vis.id === "all"
+                        ? "全員が閲覧可"
+                        : vis.id === "managers_only"
+                        ? "作成者＋管理者"
+                        : "厳格メンバー指定"}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <p className="text-[10.5px] font-bold text-muted-foreground leading-relaxed">
+              {
+                getSpecialEventResultsVisibilityMeta(resultsVisibility)
+                  .description
+              }
+            </p>
+
+            {resultsVisibility === "selected_members" && (
+              <div className="space-y-2 pt-1">
+                <div className="rounded-xl border border-rose-500/35 bg-rose-500/8 px-2.5 py-2 text-[10.5px] font-bold text-rose-800 dark:text-rose-200 leading-relaxed">
+                  🔒 <strong>厳格プライバシー保護：</strong>
+                  作成者（あなた）と下で選んだメンバーのみ結果・集計・まとめを参照できます。
+                  <strong>指定外の監督・チーム管理者を含む他メンバーには他人の回答や集計が一切表示されません。</strong>
+                </div>
+
+                {/* 検索＋一括選択クイックボタン */}
+                <div className="space-y-1.5">
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-muted-foreground absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={viewerSearch}
+                      onChange={(e) => setViewerSearch(e.target.value)}
+                      placeholder="メンバー名・役職で絞り込み..."
+                      className="w-full h-8 pl-8 pr-2.5 rounded-xl border border-border bg-card text-[11px] font-bold text-foreground focus:outline-none focus:border-rose-500"
+                    />
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const mgrIds = viewerCandidates
+                          .filter((c) => c.isManager)
+                          .map((c) => c.memberId);
+                        setResultViewerMemberIds((prev) =>
+                          Array.from(new Set([...prev, ...mgrIds]))
+                        );
+                      }}
+                      className="px-2 py-1 rounded-lg border border-border bg-card hover:bg-muted text-[10px] font-black text-foreground cursor-pointer active:scale-95 transition-all"
+                    >
+                      ＋ 管理者・指導者を追加
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const staffIds = viewerCandidates
+                          .filter((c) => c.memberType === "staff")
+                          .map((c) => c.memberId);
+                        setResultViewerMemberIds((prev) =>
+                          Array.from(new Set([...prev, ...staffIds]))
+                        );
+                      }}
+                      className="px-2 py-1 rounded-lg border border-border bg-card hover:bg-muted text-[10px] font-black text-foreground cursor-pointer active:scale-95 transition-all"
+                    >
+                      ＋ スタッフを追加
+                    </button>
+                    {resultViewerMemberIds.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setResultViewerMemberIds([])}
+                        className="px-2 py-1 rounded-lg border border-rose-500/30 bg-rose-500/8 text-[10px] font-black text-rose-700 dark:text-rose-300 cursor-pointer active:scale-95 transition-all"
+                      >
+                        選択をクリア
+                      </button>
+                    )}
+                    <span className="ml-auto text-[10px] font-black text-rose-700 dark:text-rose-300 tabular-nums">
+                      指定中: {resultViewerMemberIds.length}名（＋作成者）
+                    </span>
+                  </div>
+                </div>
+
+                {/* メンバー選択チェックリスト */}
+                {viewerCandidates.length === 0 ? (
+                  <p className="text-[10.5px] font-bold text-muted-foreground rounded-xl border border-border bg-card px-3 py-2.5">
+                    チームメンバーが見つかりません（作成者のみ閲覧可能な状態で保存されます）
+                  </p>
+                ) : (
+                  <div className="max-h-44 overflow-y-auto overscroll-contain rounded-xl border border-border bg-card divide-y divide-border">
+                    {viewerCandidates
+                      .filter((c) => {
+                        const q = viewerSearch.trim().toLowerCase();
+                        if (!q) return true;
+                        return (
+                          c.name.toLowerCase().includes(q) ||
+                          c.nameKana.toLowerCase().includes(q) ||
+                          c.roleLabel.toLowerCase().includes(q)
+                        );
+                      })
+                      .map((cand) => {
+                        const isChecked = resultViewerMemberIds.includes(
+                          cand.memberId
+                        );
+                        const isSelfCreator = Boolean(
+                          myMemberId && cand.memberId === myMemberId
+                        );
+                        return (
+                          <label
+                            key={cand.memberId}
+                            className={cn(
+                              "flex items-center justify-between gap-2 px-3 py-2 cursor-pointer transition-colors",
+                              isChecked
+                                ? "bg-rose-500/8"
+                                : "hover:bg-muted/40"
+                            )}
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <input
+                                type="checkbox"
+                                checked={isChecked}
+                                onChange={(e) => {
+                                  const checked = e.target.checked;
+                                  setResultViewerMemberIds((prev) =>
+                                    checked
+                                      ? Array.from(
+                                          new Set([...prev, cand.memberId])
+                                        )
+                                      : prev.filter((id) => id !== cand.memberId)
+                                  );
+                                }}
+                                className="w-4 h-4 accent-rose-600 shrink-0"
+                              />
+                              <span className="text-xs font-black text-foreground truncate">
+                                {cand.name}
+                              </span>
+                              {isSelfCreator && (
+                                <span className="px-1.5 py-0.2 rounded-full bg-teal-500/15 text-teal-700 dark:text-teal-300 border border-teal-500/30 text-[9px] font-black shrink-0">
+                                  作成者（常時可）
+                                </span>
+                              )}
+                            </div>
+                            <span className="px-1.5 py-0.5 rounded-md bg-muted border border-border text-[9.5px] font-bold text-muted-foreground shrink-0">
+                              {cand.roleLabel}
+                            </span>
+                          </label>
+                        );
+                      })}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
 
           {/* 3. 基本情報 */}
           <div className="space-y-3 rounded-2xl border border-border bg-muted/25 p-3.5">
@@ -2777,6 +3006,29 @@ export function RespondSpecialEventModal({
 
         {/* Scrollable Body */}
         <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-4 space-y-4 bg-card">
+          {/* 00. 結果非公開（プライバシー保護）の安心案内 */}
+          {event.resultsVisibility !== "all" && (
+            <div
+              className={cn(
+                "rounded-xl border px-3 py-2 flex items-start gap-2 text-[11px] font-bold leading-relaxed",
+                event.resultsVisibility === "selected_members"
+                  ? "bg-rose-500/8 border-rose-500/35 text-rose-800 dark:text-rose-200"
+                  : "bg-amber-500/10 border-amber-500/35 text-amber-900 dark:text-amber-200"
+              )}
+            >
+              {event.resultsVisibility === "selected_members" ? (
+                <Lock className="w-3.5 h-3.5 shrink-0 mt-0.5 text-rose-600 dark:text-rose-400" />
+              ) : (
+                <Shield className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+              )}
+              <span>
+                {event.resultsVisibility === "selected_members"
+                  ? "ご回答の内容・集計は作成者および指定されたメンバーのみ参照できます（他のメンバーや指定外の管理者には公開されません）。"
+                  : "ご回答の内容・集計はチーム管理者・幹事のみ参照できます（他の一般メンバーには公開されません）。"}
+              </span>
+            </div>
+          )}
+
           {/* 0A. 2段階回答期限バッジ（設定がある場合のみ表示） */}
           {(event.interimDeadlineDateLabel || event.deadlineDateLabel) && (
             <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
@@ -3707,6 +3959,12 @@ export function SpecialEventResponsesSummaryModal({
     toast.success("CSVファイルをダウンロードしました！");
   };
 
+  if (event.canViewResults === false) {
+    return null;
+  }
+
+  const visMeta = getSpecialEventResultsVisibilityMeta(event.resultsVisibility);
+
   return createPortal(
     <div
       className="fixed inset-0 z-[9999] bg-slate-950/60 flex items-end sm:items-center justify-center p-0 sm:p-4"
@@ -3746,6 +4004,38 @@ export function SpecialEventResponsesSummaryModal({
             <X className="w-4 h-4" />
           </button>
         </div>
+
+        {/* 結果参照権限バー（限定公開時のみ表示） */}
+        {event.resultsVisibility !== "all" && (
+          <div
+            className={cn(
+              "px-3.5 py-2 border-b text-[10.5px] font-bold flex flex-wrap items-center gap-x-2 gap-y-1 shrink-0",
+              event.resultsVisibility === "selected_members"
+                ? "bg-rose-500/8 border-rose-500/25 text-rose-800 dark:text-rose-200"
+                : "bg-amber-500/10 border-amber-500/25 text-amber-900 dark:text-amber-200"
+            )}
+          >
+            <span className="font-black shrink-0">
+              {visMeta.icon} {visMeta.shortLabel}
+            </span>
+            {event.resultsVisibility === "selected_members" ? (
+              <span className="min-w-0 truncate">
+                閲覧可: 作成者
+                {event.createdByName ? `（${event.createdByName}）` : ""}
+                {event.resultViewerNames.length > 0
+                  ? `・${event.resultViewerNames.join("・")}`
+                  : "のみ"}
+              </span>
+            ) : (
+              <span>作成者およびチーム管理者・幹事のみ閲覧可能</span>
+            )}
+            {!canEditResponses && (
+              <span className="ml-auto px-1.5 py-0.2 rounded bg-card border border-border text-[9.5px] font-black text-muted-foreground shrink-0">
+                閲覧専用
+              </span>
+            )}
+          </div>
+        )}
 
         {/* 3タブバー */}
         <div className="px-3 py-2 bg-muted/60 border-b border-border grid grid-cols-3 gap-1 shrink-0">
@@ -4238,6 +4528,15 @@ export function SpecialEventResponsesSummaryModal({
 
           {activeTab === "share" && (
             <div className="space-y-3">
+              {event.resultsVisibility !== "all" && (
+                <div className="rounded-xl border border-rose-500/35 bg-rose-500/8 px-3 py-2 text-[11px] font-bold text-rose-800 dark:text-rose-200 leading-relaxed flex items-start gap-2">
+                  <Lock className="w-3.5 h-3.5 shrink-0 mt-0.5 text-rose-600 dark:text-rose-400" />
+                  <span>
+                    このアンケートは<strong>{visMeta.label}</strong>設定です。
+                    「集計まとめ」や未回答者リストを全体LINEグループへ共有する際は、送信先にご注意ください。
+                  </span>
+                </div>
+              )}
               <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-muted border border-border">
                 <button
                   type="button"

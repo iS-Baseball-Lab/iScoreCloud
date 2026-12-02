@@ -1015,6 +1015,7 @@ export default function LiffHubPage() {
                   );
                   const isPoll = sp.mode === "date_poll";
                   const isSurvey = sp.mode === "survey";
+                  const canViewResults = sp.canViewResults !== false;
                   const myEditableCount =
                     sp.myEditableCount ??
                     (sp.isMyHouseholdTarget === false ? 0 : 1);
@@ -1026,9 +1027,9 @@ export default function LiffHubPage() {
                     myRespondedCount > 0 &&
                     myRespondedCount < myEditableCount;
                   const compactDeadline = formatSpecialEventCompactDeadline(sp);
-                  const nonZeroTiers = (sp.tierTotals || []).filter(
-                    (t) => t.totalCount > 0
-                  );
+                  const nonZeroTiers = canViewResults
+                    ? (sp.tierTotals || []).filter((t) => t.totalCount > 0)
+                    : [];
                   const compactTierText = nonZeroTiers
                     .map((t) => {
                       const shortName =
@@ -1118,7 +1119,18 @@ export default function LiffHubPage() {
                         </div>
 
                         <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] font-bold text-muted-foreground leading-tight">
-                          {isSurvey ? (
+                          {!canViewResults ? (
+                            <span className="truncate max-w-full">
+                              {sp.groupTitle ? `📁 ${sp.groupTitle} ・ ` : ""}
+                              {isSurvey && sp.questionCount
+                                ? `全${sp.questionCount}問 ・ `
+                                : ""}
+                              🔒 集計非公開
+                              {!isSurvey && sp.location
+                                ? ` ・ ${sp.location}`
+                                : ""}
+                            </span>
+                          ) : isSurvey ? (
                             <span className="truncate max-w-full tabular-nums">
                               {sp.groupTitle ? `📁 ${sp.groupTitle} ・ ` : ""}
                               {sp.questionCount
@@ -1159,7 +1171,16 @@ export default function LiffHubPage() {
 
                       {/* 右: 一目で人数・回答数が飛び込むコンパクトバッジ */}
                       <div className="flex items-center gap-1 shrink-0">
-                        {isSurvey ? (
+                        {!canViewResults ? (
+                          <div className="min-w-[54px] px-2 py-1.5 rounded-xl bg-rose-500/10 border border-rose-500/30 flex flex-col items-center justify-center">
+                            <span className="text-[9px] font-black text-rose-700 dark:text-rose-300 leading-none">
+                              🔒 非公開
+                            </span>
+                            <span className="text-[8.5px] font-bold text-rose-700/80 dark:text-rose-300/80 leading-tight mt-0.5">
+                              限定閲覧
+                            </span>
+                          </div>
+                        ) : isSurvey ? (
                           <div className="min-w-[54px] px-2 py-1 rounded-xl bg-indigo-500/12 border border-indigo-500/35 flex flex-col items-center justify-center">
                             <span className="text-[8.5px] font-black text-indigo-800 dark:text-indigo-300 leading-none">
                               回答{unitMeta.countSuffix}

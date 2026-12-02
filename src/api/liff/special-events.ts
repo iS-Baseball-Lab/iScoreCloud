@@ -15,25 +15,31 @@ import {
   buildSpecialEventHouseholdsAndSummary,
   buildSpecialEventTimeRangeLabel,
   buildTeamResponseUnits,
+  evaluateSpecialEventResultAccess,
   formatDateKeyToJaLabel,
   normalizeCandidateDates,
   normalizeCompanionsList,
   normalizeDateVotesList,
   normalizeMemberAttendanceEntries,
+  normalizeResultViewerMemberIds,
   normalizeSpecialEventCategory,
   normalizeSpecialEventFeeTiers,
   normalizeSpecialEventGroupTitle,
   normalizeSpecialEventMode,
   normalizeSpecialEventResponseUnit,
+  normalizeSpecialEventResultsVisibility,
   normalizeSpecialEventStatus,
   normalizeSurveyAnswersMap,
   normalizeSurveyQuestions,
+  redactSpecialEventForNonViewer,
+  resolveHouseholdSortKana,
   resolveSpecialEventSortDateKey,
   toHubSpecialEventSummary,
   type HubSpecialEventSummary,
   type RawSpecialEventResponseRow,
   type SpecialEventDetailItem,
   type SpecialEventResponseUnit,
+  type SpecialEventViewerCandidate,
   type TeamHouseholdUnit,
 } from "@/lib/liff/special-events-schema";
 import type { PlayerConditionPeriod } from "@/lib/liff/player-condition";
@@ -49,6 +55,116 @@ import { validateSafeHttpUrl } from "@/lib/utils";
 import type { WorkerEnv } from "@/types/api";
 
 const liffSpecialEventsRouter = new Hono<{ Bindings: WorkerEnv }>();
+
+const ROLE_JA_LABELS: Record<string, string> = {
+  admin: "IT管理者",
+  manager: "代表・監督",
+  coach: "コーチ",
+  scorer: "スコアラー",
+  umpire: "審判",
+  staff: "スタッフ",
+  parent: "保護者",
+  player: "選手",
+  viewer: "関係者",
+};
+
+const MANAGER_ROLE_SET = new Set(["admin", "manager", "coach", "staff"]);
+
+function resolveViewerCandidateRoleLabel(
+  role?: string | null,
+  memberType?: string | null
+): string {
+  const cleanRole = (role || "").trim().toLowerCase();
+  if (cleanRole && ROLE_JA_LABELS[cleanRole]) {
+    return ROLE_JA_LABELS[cleanRole];
+  }
+  if (memberType === "staff") return "スタッフ";
+  if (memberType === "player") return "選手";
+  return "保護者";
+}
+
+function buildViewerCandidatesFromTeamMembers(
+  teamMembersList: ReadonlyArray<{
+    id: string;
+    name?: string | null;
+    nameKana?: string | null;
+    memberType?: string | null;
+    role?: string | null;
+    subRoles?: string | null;
+    status?: string | null;
+  }>
+): SpecialEventViewerCandidate[] {
+  const candidates: Array<SpecialEventViewerCandidate & { sortKey: string }> = [];
+  for (const m of teamMembersList) {
+    if (m.status && m.status !== "active") continue;
+    const cleanName = (m.name || "").trim();
+    if (!cleanName) continue;
+    const cleanRole = (m.role || "parent").trim().toLowerCase();
+    const subRoleList = (m.subRoles || "")
+      .split(",")
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean);
+    const isManager =
+      MANAGER_ROLE_SET.has(cleanRole) ||
+      subRoleList.some((r) => MANAGER_ROLE_SET.has(r));
+    const sortKey = resolveHouseholdSortKana({
+      householdLabel: cleanName,
+      explicitKanaList: [m.nameKana],
+    });
+    candidates.push({
+      memberId: m.id,
+      name: cleanName,
+      nameKana: (m.nameKana || "").trim(),
+      memberType: (m.memberType || "parent").trim(),
+      role: cleanRole || "parent",
+      roleLabel: resolveViewerCandidateRoleLabel(cleanRole, m.memberType),
+      isManager,
+      sortKey,
+    });
+  }
+  candidates.sort((a, b) => {
+    const k = a.sortKey.localeCompare(b.sortKey, "ja");
+    if (k !== 0) return k;
+    return a.name.localeCompare(b.name, "ja");
+  });
+  return candidates.map(({ sortKey: _ignored, ...rest }) => rest);
+}
+
+function isTeamSpecialEventManager(
+  access: CallerTeamAccess,
+  teamId: string
+): boolean {
+  return (
+    access.canManageTeamId(teamId) ||
+    access.canManageOpsForTeam(teamId) ||
+    access.canManagePlayersForTeam(teamId) ||
+    access.canEditScheduleForTeam(teamId)
+  );
+}
+
+function resolveCallerMemberIdsFromAccess(
+  access: CallerTeamAccess,
+  teamId: string,
+  memberRows?: ReadonlyArray<{
+    id: string;
+    userId?: string | null;
+    status?: string | null;
+  }>
+): string[] {
+  const idSet = new Set<string>();
+  const grantMemberId = access.teamRoles.get(teamId)?.memberId;
+  if (grantMemberId) idSet.add(grantMemberId);
+  if (memberRows && access.candidateUserIds.length > 0) {
+    const candidateSet = new Set(access.candidateUserIds);
+    for (const m of memberRows) {
+      if (m.status && m.status !== "active") continue;
+      if (m.userId && candidateSet.has(m.userId)) {
+        idSet.add(m.id);
+      }
+    }
+  }
+  return Array.from(idSet);
+}
 
 function getTodayJstDateKey(): string {
   const parts = new Intl.DateTimeFormat("ja-JP", {
@@ -84,23 +200,6 @@ function sanitizeSafeOptionalUrl(raw: unknown): string {
   return validateSafeHttpUrl(candidate, { allowEmpty: false }).ok
     ? candidate
     : "";
-}
-
-function canManageSpecialEvents(
-  access: CallerTeamAccess,
-  teamId: string,
-  createdByUserId?: string | null
-): boolean {
-  const isCreator = Boolean(
-    createdByUserId && access.candidateUserIds.includes(createdByUserId)
-  );
-  return (
-    access.canManageTeamId(teamId) ||
-    access.canManageOpsForTeam(teamId) ||
-    access.canManagePlayersForTeam(teamId) ||
-    access.canEditScheduleForTeam(teamId) ||
-    isCreator
-  );
 }
 
 async function resolveEmbedMapUrlAsync(rawUrl: string | null | undefined): Promise<string> {
@@ -160,6 +259,8 @@ export interface RawSpecialEventDbRow {
   feeTiersJson: string | null;
   candidateDatesJson: string | null;
   questionsJson: string | null;
+  resultsVisibility?: string | null;
+  resultViewerMemberIdsJson?: string | null;
   createdByUserId: string | null;
   createdByName: string | null;
 }
@@ -192,6 +293,7 @@ export function buildSpecialEventDetailItemsFromRaw(params: {
     childId: string | null;
   }>;
   candidateUserIds: readonly string[];
+  callerMemberIds?: readonly string[];
   callerUserName: string;
   canManagePlayers: boolean;
   todayKey?: string;
@@ -202,6 +304,18 @@ export function buildSpecialEventDetailItemsFromRaw(params: {
 } {
   const todayKey = params.todayKey || getTodayJstDateKey();
   const candidateIdSet = new Set(params.candidateUserIds);
+
+  const callerMemberIdSet = new Set<string>(params.callerMemberIds || []);
+  const memberNameById = new Map<string, string>();
+  for (const m of params.teamMembers) {
+    if (m.status && m.status !== "active") continue;
+    const cleanName = (m.name || "").trim();
+    if (cleanName) memberNameById.set(m.id, cleanName);
+    if (m.userId && candidateIdSet.has(m.userId)) {
+      callerMemberIdSet.add(m.id);
+    }
+  }
+  const resolvedCallerMemberIds = Array.from(callerMemberIdSet);
 
   const unitsByDateCache = new Map<
     string,
@@ -250,6 +364,26 @@ export function buildSpecialEventDetailItemsFromRaw(params: {
     const responseUnit = normalizeSpecialEventResponseUnit(row.responseUnit, mode);
     const groupTitle = normalizeSpecialEventGroupTitle(row.groupTitle);
     const status = normalizeSpecialEventStatus(row.status);
+    const resultsVisibility = normalizeSpecialEventResultsVisibility(
+      row.resultsVisibility
+    );
+    const resultViewerMemberIds =
+      resultsVisibility === "selected_members"
+        ? normalizeResultViewerMemberIds(row.resultViewerMemberIdsJson)
+        : [];
+    const resultViewerNames = resultViewerMemberIds
+      .map((mid) => memberNameById.get(mid))
+      .filter((n): n is string => Boolean(n));
+
+    const accessEval = evaluateSpecialEventResultAccess({
+      resultsVisibility,
+      resultViewerMemberIds,
+      createdByUserId: row.createdByUserId,
+      candidateUserIds: params.candidateUserIds,
+      callerMemberIds: resolvedCallerMemberIds,
+      isTeamEventManager: params.canManagePlayers,
+    });
+
     const includeStaff =
       mode === "survey" && responseUnit === "player"
         ? false
@@ -308,17 +442,13 @@ export function buildSpecialEventDetailItemsFromRaw(params: {
       myEditableResponses[0] ||
       null;
 
-    const isCreator = Boolean(
-      row.createdByUserId && candidateIdSet.has(row.createdByUserId)
-    );
-
     const resolvedEmbed =
       mode === "survey"
         ? ""
         : params.resolvedEmbedMapByEventId?.get(row.id) ||
           buildGoogleMapsEmbedFromUrl(row.locationUrl);
 
-    return {
+    const detailItem: SpecialEventDetailItem = {
       id: row.id,
       teamId: row.teamId,
       title: row.title,
@@ -351,9 +481,15 @@ export function buildSpecialEventDetailItemsFromRaw(params: {
       feeTiers,
       candidateDates,
       questions,
+      resultsVisibility,
+      resultViewerMemberIds,
+      resultViewerNames,
+      resultViewerCount: resultViewerMemberIds.length,
+      canViewResults: accessEval.canViewResults,
+      canManageThisEvent: accessEval.canManageThisEvent,
       createdByUserId: row.createdByUserId || null,
       createdByName: row.createdByName || null,
-      canDelete: params.canManagePlayers || isCreator,
+      canDelete: accessEval.canManageThisEvent,
       isMyHouseholdTarget: myEditableCount > 0,
       myHouseholdResponse,
       myEditableHouseholdKeys,
@@ -362,6 +498,10 @@ export function buildSpecialEventDetailItemsFromRaw(params: {
       households: built.households,
       summary: built.summary,
     };
+
+    return accessEval.canViewResults
+      ? detailItem
+      : redactSpecialEventForNonViewer(detailItem);
   });
 
   return {
@@ -467,6 +607,8 @@ liffSpecialEventsRouter.get("/", async (c) => {
         success: true,
         isDemo: true,
         myHouseholdKey: demo.myHouseholdKey,
+        myMemberId: "demo-mother-1",
+        viewerCandidates: demo.viewerCandidates,
         events: demo.events,
       });
     }
@@ -564,6 +706,13 @@ liffSpecialEventsRouter.get("/", async (c) => {
       if (embed) resolvedEmbedMapByEventId.set(evId, embed);
     }
 
+    const isTeamManager = isTeamSpecialEventManager(access, teamId);
+    const callerMemberIds = resolveCallerMemberIdsFromAccess(
+      access,
+      teamId,
+      memberRows
+    );
+
     const built = buildSpecialEventDetailItemsFromRaw({
       eventRows,
       responseRows,
@@ -571,18 +720,23 @@ liffSpecialEventsRouter.get("/", async (c) => {
       teamMembers: memberRows,
       relations: relationRows,
       candidateUserIds: access.candidateUserIds,
+      callerMemberIds,
       callerUserName: resolveCallerDisplayName(access, queryUserName),
-      canManagePlayers:
-        access.canEditScheduleForTeam(teamId) ||
-        access.canManagePlayersForTeam(teamId) ||
-        access.canManageTeamId(teamId),
+      canManagePlayers: isTeamManager,
       resolvedEmbedMapByEventId,
     });
+
+    const canCreateOrEditAny =
+      isTeamManager || built.events.some((ev) => ev.canManageThisEvent);
 
     return c.json({
       success: true,
       isDemo: false,
       myHouseholdKey: built.myHouseholdKey,
+      myMemberId: callerMemberIds[0] || null,
+      viewerCandidates: canCreateOrEditAny
+        ? buildViewerCandidatesFromTeamMembers(memberRows)
+        : [],
       events: built.events,
     });
   } catch (err: unknown) {
@@ -621,6 +775,8 @@ interface UpsertSpecialEventBody {
   feeTiers?: unknown;
   candidateDates?: unknown;
   questions?: unknown;
+  resultsVisibility?: string;
+  resultViewerMemberIds?: unknown;
   createdByName?: string;
 }
 
@@ -748,11 +904,7 @@ liffSpecialEventsRouter.post("/", async (c) => {
 
     await ensureAllSchemasOnce(c.env.DB);
     const access = await resolveCallerTeamAccess(c);
-    if (
-      !access.canEditScheduleForTeam(teamId) &&
-      !access.canManagePlayersForTeam(teamId) &&
-      !access.canManageTeamId(teamId)
-    ) {
+    if (!isTeamSpecialEventManager(access, teamId)) {
       return c.json(
         { success: false, error: "行事・アンケートの作成権限がありません" },
         403
@@ -789,6 +941,13 @@ liffSpecialEventsRouter.post("/", async (c) => {
       ? []
       : normalizeCandidateDates(body.candidateDates);
     const questions = normalizeSurveyQuestions(body.questions);
+    const resultsVisibility = normalizeSpecialEventResultsVisibility(
+      body.resultsVisibility
+    );
+    const requestedViewerIds =
+      resultsVisibility === "selected_members"
+        ? normalizeResultViewerMemberIds(body.resultViewerMemberIds)
+        : [];
 
     if (mode === "date_poll" && candidateDates.length === 0) {
       return c.json(
@@ -810,6 +969,23 @@ liffSpecialEventsRouter.post("/", async (c) => {
     }
 
     const db = drizzle(c.env.DB);
+    let validatedViewerIds: string[] = [];
+    if (resultsVisibility === "selected_members" && requestedViewerIds.length > 0) {
+      const teamMemberRows = await db
+        .select({ id: teamMembers.id, status: teamMembers.status })
+        .from(teamMembers)
+        .where(eq(teamMembers.teamId, teamId))
+        .all();
+      const validMemberIdSet = new Set(
+        teamMemberRows
+          .filter((m) => !m.status || m.status === "active")
+          .map((m) => m.id)
+      );
+      validatedViewerIds = requestedViewerIds.filter((id) =>
+        validMemberIdSet.has(id)
+      );
+    }
+
     const newId = `spev_${crypto.randomUUID().replace(/-/g, "")}`;
     const now = new Date();
     const creatorName = resolveCallerDisplayName(access, body.createdByName);
@@ -839,6 +1015,8 @@ liffSpecialEventsRouter.post("/", async (c) => {
       feeTiersJson: JSON.stringify(feeTiers),
       candidateDatesJson: JSON.stringify(candidateDates),
       questionsJson: JSON.stringify(questions),
+      resultsVisibility,
+      resultViewerMemberIdsJson: JSON.stringify(validatedViewerIds),
       createdByUserId: access.primaryUserId || null,
       createdByName: creatorName.slice(0, 60),
       createdAt: now,
@@ -922,18 +1100,45 @@ liffSpecialEventsRouter.put("/:specialEventId", async (c) => {
     }
 
     const access = await resolveCallerTeamAccess(c);
-    const isCreator = Boolean(
-      existing.createdByUserId &&
-        access.candidateUserIds.includes(existing.createdByUserId)
+    const existingMemberRows = await db
+      .select({
+        id: teamMembers.id,
+        userId: teamMembers.userId,
+        status: teamMembers.status,
+      })
+      .from(teamMembers)
+      .where(eq(teamMembers.teamId, existing.teamId))
+      .all();
+
+    const existingVisibility = normalizeSpecialEventResultsVisibility(
+      existing.resultsVisibility
     );
-    if (
-      !access.canEditScheduleForTeam(existing.teamId) &&
-      !access.canManagePlayersForTeam(existing.teamId) &&
-      !access.canManageTeamId(existing.teamId) &&
-      !isCreator
-    ) {
+    const existingViewerIds =
+      existingVisibility === "selected_members"
+        ? normalizeResultViewerMemberIds(existing.resultViewerMemberIdsJson)
+        : [];
+    const existingAccess = evaluateSpecialEventResultAccess({
+      resultsVisibility: existingVisibility,
+      resultViewerMemberIds: existingViewerIds,
+      createdByUserId: existing.createdByUserId,
+      candidateUserIds: access.candidateUserIds,
+      callerMemberIds: resolveCallerMemberIdsFromAccess(
+        access,
+        existing.teamId,
+        existingMemberRows
+      ),
+      isTeamEventManager: isTeamSpecialEventManager(access, existing.teamId),
+    });
+
+    if (!existingAccess.canManageThisEvent) {
       return c.json(
-        { success: false, error: "行事・アンケートの編集権限がありません" },
+        {
+          success: false,
+          error:
+            existingVisibility === "selected_members"
+              ? "指定メンバー限定アンケートのため、作成者または許可された管理者のみ編集できます"
+              : "行事・アンケートの編集権限がありません",
+        },
         403
       );
     }
@@ -1060,6 +1265,25 @@ liffSpecialEventsRouter.put("/:specialEventId", async (c) => {
         ? normalizeSurveyQuestions(body.questions)
         : normalizeSurveyQuestions(existing.questionsJson);
 
+    const resultsVisibility =
+      body.resultsVisibility !== undefined
+        ? normalizeSpecialEventResultsVisibility(body.resultsVisibility)
+        : existingVisibility;
+    const rawViewerIds =
+      resultsVisibility === "selected_members"
+        ? body.resultViewerMemberIds !== undefined
+          ? normalizeResultViewerMemberIds(body.resultViewerMemberIds)
+          : existingViewerIds
+        : [];
+    const validActiveMemberIdSet = new Set(
+      existingMemberRows
+        .filter((m) => !m.status || m.status === "active")
+        .map((m) => m.id)
+    );
+    const validatedViewerIds = rawViewerIds.filter((id) =>
+      validActiveMemberIdSet.has(id)
+    );
+
     if (mode === "date_poll" && candidateDates.length === 0) {
       return c.json(
         {
@@ -1104,6 +1328,8 @@ liffSpecialEventsRouter.put("/:specialEventId", async (c) => {
         feeTiersJson: JSON.stringify(feeTiers),
         candidateDatesJson: JSON.stringify(candidateDates),
         questionsJson: JSON.stringify(questions),
+        resultsVisibility,
+        resultViewerMemberIdsJson: JSON.stringify(validatedViewerIds),
         updatedAt: new Date(),
       })
       .where(
@@ -1156,11 +1382,43 @@ liffSpecialEventsRouter.delete("/:specialEventId", async (c) => {
     }
 
     const access = await resolveCallerTeamAccess(c);
-    if (!canManageSpecialEvents(access, existing.teamId, existing.createdByUserId)) {
+    const delMemberRows = await db
+      .select({
+        id: teamMembers.id,
+        userId: teamMembers.userId,
+        status: teamMembers.status,
+      })
+      .from(teamMembers)
+      .where(eq(teamMembers.teamId, existing.teamId))
+      .all();
+    const delVisibility = normalizeSpecialEventResultsVisibility(
+      existing.resultsVisibility
+    );
+    const delViewerIds =
+      delVisibility === "selected_members"
+        ? normalizeResultViewerMemberIds(existing.resultViewerMemberIdsJson)
+        : [];
+    const delAccess = evaluateSpecialEventResultAccess({
+      resultsVisibility: delVisibility,
+      resultViewerMemberIds: delViewerIds,
+      createdByUserId: existing.createdByUserId,
+      candidateUserIds: access.candidateUserIds,
+      callerMemberIds: resolveCallerMemberIdsFromAccess(
+        access,
+        existing.teamId,
+        delMemberRows
+      ),
+      isTeamEventManager: isTeamSpecialEventManager(access, existing.teamId),
+    });
+
+    if (!delAccess.canManageThisEvent) {
       return c.json(
         {
           success: false,
-          error: "削除できるのは予定・行事編集権限メンバーまたは作成者のみです",
+          error:
+            delVisibility === "selected_members"
+              ? "指定メンバー限定アンケートのため、作成者または許可された管理者のみ削除できます"
+              : "削除できるのは予定・行事編集権限メンバーまたは作成者のみです",
         },
         403
       );
@@ -1249,11 +1507,39 @@ liffSpecialEventsRouter.post("/:specialEventId/respond", async (c) => {
       return c.json({ success: false, error: "回答権限がありません" }, 403);
     }
 
-    const isEventManager = canManageSpecialEvents(
-      access,
-      existingEvent.teamId,
-      existingEvent.createdByUserId
+    const respVisibility = normalizeSpecialEventResultsVisibility(
+      existingEvent.resultsVisibility
     );
+    const respViewerIds =
+      respVisibility === "selected_members"
+        ? normalizeResultViewerMemberIds(existingEvent.resultViewerMemberIdsJson)
+        : [];
+    const respMemberRowsForAccess =
+      respVisibility === "selected_members"
+        ? await db
+            .select({
+              id: teamMembers.id,
+              userId: teamMembers.userId,
+              status: teamMembers.status,
+            })
+            .from(teamMembers)
+            .where(eq(teamMembers.teamId, existingEvent.teamId))
+            .all()
+        : undefined;
+    const respAccess = evaluateSpecialEventResultAccess({
+      resultsVisibility: respVisibility,
+      resultViewerMemberIds: respViewerIds,
+      createdByUserId: existingEvent.createdByUserId,
+      candidateUserIds: access.candidateUserIds,
+      callerMemberIds: resolveCallerMemberIdsFromAccess(
+        access,
+        existingEvent.teamId,
+        respMemberRowsForAccess
+      ),
+      isTeamEventManager: isTeamSpecialEventManager(access, existingEvent.teamId),
+    });
+
+    const isEventManager = respAccess.canManageThisEvent;
 
     if (existingEvent.status !== "open" && !isEventManager) {
       return c.json(
@@ -1474,6 +1760,7 @@ liffSpecialEventsRouter.patch("/:specialEventId/fee-paid", async (c) => {
       });
     }
 
+    await ensureAllSchemasOnce(c.env.DB);
     const db = drizzle(c.env.DB);
     const existingEvent = await db
       .select()
@@ -1489,16 +1776,38 @@ liffSpecialEventsRouter.patch("/:specialEventId/fee-paid", async (c) => {
     }
 
     const access = await resolveCallerTeamAccess(c);
-    const isCreator = Boolean(
-      existingEvent.createdByUserId &&
-        access.candidateUserIds.includes(existingEvent.createdByUserId)
+    const feeVisibility = normalizeSpecialEventResultsVisibility(
+      existingEvent.resultsVisibility
     );
-    if (
-      !access.canEditScheduleForTeam(existingEvent.teamId) &&
-      !access.canManagePlayersForTeam(existingEvent.teamId) &&
-      !access.canManageTeamId(existingEvent.teamId) &&
-      !isCreator
-    ) {
+    const feeViewerIds =
+      feeVisibility === "selected_members"
+        ? normalizeResultViewerMemberIds(existingEvent.resultViewerMemberIdsJson)
+        : [];
+    const feeMemberRows =
+      feeVisibility === "selected_members"
+        ? await db
+            .select({
+              id: teamMembers.id,
+              userId: teamMembers.userId,
+              status: teamMembers.status,
+            })
+            .from(teamMembers)
+            .where(eq(teamMembers.teamId, existingEvent.teamId))
+            .all()
+        : undefined;
+    const feeAccess = evaluateSpecialEventResultAccess({
+      resultsVisibility: feeVisibility,
+      resultViewerMemberIds: feeViewerIds,
+      createdByUserId: existingEvent.createdByUserId,
+      candidateUserIds: access.candidateUserIds,
+      callerMemberIds: resolveCallerMemberIdsFromAccess(
+        access,
+        existingEvent.teamId,
+        feeMemberRows
+      ),
+      isTeamEventManager: isTeamSpecialEventManager(access, existingEvent.teamId),
+    });
+    if (!feeAccess.canManageThisEvent) {
       return c.json(
         { success: false, error: "集金状況の更新権限がありません" },
         403
