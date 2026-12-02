@@ -63,6 +63,7 @@ import {
   formatNameList,
   JST_OFFSET_MS,
   MAX_CAROUSEL_EVENTS,
+  resolveAttendanceStatusTextColor,
   safeFlexText,
   sanitizeHttpsUri,
   truncateLabel,
@@ -1354,16 +1355,41 @@ export function buildWeekendSummaryFlexMessage(params: {
 
     // 自分・家族の出欠
     if (ev.familyStatuses.length > 0) {
-      const famLines = ev.familyStatuses.slice(0, 4).map((fs) => {
-        const icon = ATTENDANCE_GROUP_META[fs.target.groupKey]?.icon || "👤";
-        return `${icon} ${fs.target.name}：${fs.statusMark} ${fs.statusLabel}`;
-      });
+      const famRows: Record<string, unknown>[] = ev.familyStatuses
+        .slice(0, 4)
+        .map((fs) => {
+          const icon = ATTENDANCE_GROUP_META[fs.target.groupKey]?.icon || "👤";
+          return {
+            type: "box",
+            layout: "horizontal",
+            margin: "xs",
+            contents: [
+              {
+                type: "text",
+                text: `${icon} ${truncateLabel(fs.target.name, 14)}`,
+                size: "xs",
+                weight: "bold",
+                color: COLOR_TEXT,
+                flex: 3,
+              },
+              {
+                type: "text",
+                text: `${fs.statusMark} ${fs.statusLabel}`,
+                size: "xs",
+                weight: "bold",
+                color: resolveAttendanceStatusTextColor(fs.status),
+                align: "end",
+                flex: 2,
+              },
+            ],
+          };
+        });
       bodyItems.push({
         type: "box",
         layout: "vertical",
-        backgroundColor: "#ECFDF5",
+        backgroundColor: "#F8FAFC",
         borderWidth: "1px",
-        borderColor: "#A7F3D0",
+        borderColor: COLOR_BORDER,
         cornerRadius: "8px",
         paddingAll: "10px",
         contents: [
@@ -1372,17 +1398,9 @@ export function buildWeekendSummaryFlexMessage(params: {
             text: "📋 出欠状況（あなた・ご家族）",
             size: "xxs",
             weight: "bold",
-            color: "#047857",
+            color: COLOR_MUTED,
           },
-          {
-            type: "text",
-            text: famLines.join("\n"),
-            size: "xs",
-            weight: "bold",
-            color: COLOR_TEXT,
-            wrap: true,
-            margin: "xs",
-          },
+          ...famRows,
         ],
       });
     }

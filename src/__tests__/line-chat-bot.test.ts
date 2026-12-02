@@ -23,6 +23,8 @@ import {
   decodeChatPostback,
   encodeChatPostback,
   parseDirectChatIntent,
+  resolveAttendanceStatusButtonColor,
+  resolveAttendanceStatusTextColor,
   resolveDefaultAttendStatusForGroup,
   resolveStatusBadgeInfo,
   resolveThisWeekBriefDateWindowJst,
@@ -907,5 +909,68 @@ describe("LINE 1対1トークチャットボット（全部入り）", () => {
     expect(serialized).toContain("今週（〜12/6(日)）");
     expect(serialized).toContain("来週以降の予定・出欠を見る");
     expect(serialized).toContain(`a=ev&t=${SAMPLE_TEAM.id}`);
+  });
+
+  it("出欠ボタン・ステータス文字色がミニアプリの出欠表カラーと一致する", () => {
+    // ミニアプリ共通カラー：◎=red-500(#EF4444), ○=blue-600(#2563EB), ▲=amber-500(#F59E0B), △=emerald-600(#059669), ×=slate-600(#475569)
+    expect(resolveAttendanceStatusButtonColor("duty", false)).toBe("#EF4444");
+    expect(resolveAttendanceStatusButtonColor("help", false)).toBe("#2563EB");
+    expect(resolveAttendanceStatusButtonColor("setup", false)).toBe("#F59E0B");
+    expect(resolveAttendanceStatusButtonColor("game", false)).toBe("#059669");
+    expect(resolveAttendanceStatusButtonColor("absent", false)).toBe("#475569");
+    expect(resolveAttendanceStatusButtonColor("pending", false)).toBe("#64748B");
+
+    // 選択中ステータスは同色相の濃いトーンになる
+    expect(resolveAttendanceStatusButtonColor("duty", true)).toBe("#DC2626");
+    expect(resolveAttendanceStatusButtonColor("help", true)).toBe("#1D4ED8");
+    expect(resolveAttendanceStatusButtonColor("setup", true)).toBe("#D97706");
+    expect(resolveAttendanceStatusButtonColor("game", true)).toBe("#047857");
+    expect(resolveAttendanceStatusButtonColor("absent", true)).toBe("#334155");
+
+    // テキスト表示色もミニアプリと同色相
+    expect(resolveAttendanceStatusTextColor("duty")).toBe("#DC2626");
+    expect(resolveAttendanceStatusTextColor("help")).toBe("#2563EB");
+    expect(resolveAttendanceStatusTextColor("setup")).toBe("#D97706");
+    expect(resolveAttendanceStatusTextColor("game")).toBe("#059669");
+    expect(resolveAttendanceStatusTextColor("absent")).toBe("#475569");
+
+    // 家族ピッカーFlexカードのボタン色がミニアプリと一致することを検証
+    const picker = buildFamilyPickerFlexMessage({
+      team: SAMPLE_TEAM,
+      ev: makeSampleEvent(2),
+      statusConfig: DEFAULT_GROUP_STATUS_SUMMARY_CONFIG,
+      hasMultipleTeams: false,
+      scheduleUrl: "https://iscorecloud.com/liff/schedule?teamId=team-a-id",
+    });
+    assertValidFlexMessage(picker);
+
+    const buttons: Array<{ label: string; color?: string }> = [];
+    const collectButtons = (node: unknown) => {
+      if (!node || typeof node !== "object") return;
+      if (Array.isArray(node)) {
+        node.forEach(collectButtons);
+        return;
+      }
+      const obj = node as Record<string, unknown>;
+      if (obj.type === "button" && obj.action && typeof obj.action === "object") {
+        const act = obj.action as Record<string, unknown>;
+        buttons.push({
+          label: String(act.label || ""),
+          color: typeof obj.color === "string" ? obj.color : undefined,
+        });
+      }
+      Object.values(obj).forEach(collectButtons);
+    };
+    collectButtons(picker.contents);
+
+    expect(buttons.find((b) => b.label === "◎出席")?.color).toBe("#EF4444");
+    expect(buttons.find((b) => b.label === "◎当番")?.color).toBe("#EF4444");
+    // 山田 花子は現在 status="help" 選択中のため blue-700(#1D4ED8)
+    expect(buttons.find((b) => b.label === "○ヘルプ")?.color).toBe("#1D4ED8");
+    expect(buttons.find((b) => b.label === "▲設営撤収")?.color).toBe("#F59E0B");
+    expect(buttons.find((b) => b.label === "△試合のみ")?.color).toBe("#059669");
+    expect(buttons.find((b) => b.label === "×欠席")?.color).toBe("#475569");
+    expect(buttons.find((b) => b.label === "◎ 全員参加")?.color).toBe("#EF4444");
+    expect(buttons.find((b) => b.label === "× 全員欠席")?.color).toBe("#475569");
   });
 });

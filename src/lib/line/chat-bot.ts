@@ -51,13 +51,14 @@ import {
   buildDarkHeader,
   buildLiffAppUrl,
   buildStandardQuickReply,
-  COLOR_ABSENT,
   COLOR_AMBER,
   COLOR_BORDER,
   COLOR_LINE_GREEN,
   COLOR_MUTED,
   COLOR_PRIMARY,
   COLOR_SLATE_BTN,
+  COLOR_STATUS_ABSENT,
+  COLOR_STATUS_DUTY,
   COLOR_SURFACE,
   COLOR_TEAL,
   COLOR_TEXT,
@@ -68,6 +69,8 @@ import {
   MAX_CAROUSEL_EVENTS,
   normalizeChatBucket,
   parseDirectChatIntent,
+  resolveAttendanceStatusButtonColor,
+  resolveAttendanceStatusTextColor,
   resolveDefaultAttendStatusForGroup,
   resolveEnabledStatusOptionsForGroup,
   resolveStatusBadgeInfo,
@@ -99,25 +102,6 @@ const {
   eventCarpools,
   user: authUsers,
 } = schema;
-
-function resolveButtonColorForStatus(
-  statusId: ChatAttendanceStatusValue,
-  isSelected: boolean
-): string {
-  if (statusId === "absent") {
-    return isSelected ? COLOR_ABSENT : "#E11D48";
-  }
-  if (statusId === "duty") {
-    return isSelected ? "#059669" : COLOR_LINE_GREEN;
-  }
-  if (statusId === "help") {
-    return isSelected ? "#1D4ED8" : COLOR_PRIMARY;
-  }
-  if (statusId === "pending") {
-    return COLOR_SLATE_BTN;
-  }
-  return isSelected ? "#0F172A" : "#334155";
-}
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 // Flex Message ビルダー（未連携・全部入りメニュー・チーム切替・出欠）
@@ -570,12 +554,7 @@ function buildEventBubble(params: {
     ];
     for (const fs of ev.familyStatuses.slice(0, 5)) {
       const icon = ATTENDANCE_GROUP_META[fs.target.groupKey]?.icon || "👤";
-      const statusColor =
-        fs.status === "pending"
-          ? COLOR_AMBER
-          : fs.status === "absent"
-            ? COLOR_ABSENT
-            : "#059669";
+      const statusColor = resolveAttendanceStatusTextColor(fs.status);
       familyRows.push({
         type: "box",
         layout: "horizontal",
@@ -638,7 +617,7 @@ function buildEventBubble(params: {
         return {
           type: "button",
           style: "primary",
-          color: resolveButtonColorForStatus(opt.id, isCurrent),
+          color: resolveAttendanceStatusButtonColor(opt.id, isCurrent),
           height: "sm",
           flex: 1,
           adjustMode: "shrink-to-fit",
@@ -685,7 +664,7 @@ function buildEventBubble(params: {
         {
           type: "button",
           style: "primary",
-          color: COLOR_LINE_GREEN,
+          color: COLOR_STATUS_DUTY,
           height: "sm",
           flex: 1,
           action: {
@@ -703,7 +682,7 @@ function buildEventBubble(params: {
         {
           type: "button",
           style: "primary",
-          color: COLOR_ABSENT,
+          color: COLOR_STATUS_ABSENT,
           height: "sm",
           flex: 1,
           action: {
@@ -915,12 +894,7 @@ export function buildFamilyPickerFlexMessage(params: {
         fs.target.groupKey,
         statusConfig
       );
-      const statusColor =
-        fs.status === "pending"
-          ? COLOR_AMBER
-          : fs.status === "absent"
-            ? COLOR_ABSENT
-            : "#059669";
+      const statusColor = resolveAttendanceStatusTextColor(fs.status);
 
       const rows: GroupStatusLabelItem[][] = [];
       for (let i = 0; i < options.length; i += 3) {
@@ -937,7 +911,7 @@ export function buildFamilyPickerFlexMessage(params: {
           return {
             type: "button",
             style: "primary",
-            color: resolveButtonColorForStatus(opt.id, isCurrent),
+            color: resolveAttendanceStatusButtonColor(opt.id, isCurrent),
             height: "sm",
             flex: 1,
             adjustMode: "shrink-to-fit",
@@ -1004,7 +978,7 @@ export function buildFamilyPickerFlexMessage(params: {
         {
           type: "button",
           style: "primary",
-          color: COLOR_LINE_GREEN,
+          color: COLOR_STATUS_DUTY,
           height: "sm",
           flex: 1,
           action: {
@@ -1022,7 +996,7 @@ export function buildFamilyPickerFlexMessage(params: {
         {
           type: "button",
           style: "primary",
-          color: COLOR_ABSENT,
+          color: COLOR_STATUS_ABSENT,
           height: "sm",
           flex: 1,
           action: {
@@ -1348,7 +1322,7 @@ export function buildEventDetailFlexMessage(params: {
           type: "text",
           text: `× 欠席：${formatNameList(playerAbsent)}`,
           size: "xs",
-          color: COLOR_ABSENT,
+          color: COLOR_STATUS_ABSENT,
           wrap: true,
         },
         {

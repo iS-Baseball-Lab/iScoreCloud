@@ -33,6 +33,14 @@ export const COLOR_BORDER = "#CBD5E1";
 export const COLOR_TEXT = "#0F172A";
 export const COLOR_MUTED = "#64748B";
 
+// ミニアプリ（出欠表・スケジュール）共通の出欠ステータスカラー
+export const COLOR_STATUS_DUTY = "#EF4444"; // bg-red-500（◎ 出席・当番）
+export const COLOR_STATUS_HELP = "#2563EB"; // bg-blue-600（○ ヘルプ）
+export const COLOR_STATUS_SETUP = "#F59E0B"; // bg-amber-500（▲ 設営撤収）
+export const COLOR_STATUS_GAME = "#059669"; // bg-emerald-600（△ 試合のみ）
+export const COLOR_STATUS_ABSENT = "#475569"; // bg-slate-600（× 欠席）
+export const COLOR_STATUS_PENDING = "#64748B"; // slate-500（－・⏳ 未回答）
+
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 // 型定義
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -299,6 +307,57 @@ export function resolveStatusBadgeInfo(
     return { mark: "×", label: "欠席", isAttending: false };
   }
   return { mark: "◎", label: "参加", isAttending: true };
+}
+
+/**
+ * 出欠ステータスごとのボタン背景色（ミニアプリの出欠表・スケジュールと完全一致）
+ * - duty  (◎ 出席・当番): bg-red-500 (#EF4444) / 選択中 red-600 (#DC2626)
+ * - help  (○ ヘルプ):     bg-blue-600 (#2563EB) / 選択中 blue-700 (#1D4ED8)
+ * - setup (▲ 設営撤収):   bg-amber-500 (#F59E0B) / 選択中 amber-600 (#D97706)
+ * - game  (△ 試合のみ):   bg-emerald-600 (#059669) / 選択中 emerald-700 (#047857)
+ * - absent(× 欠席):       bg-slate-600 (#475569) / 選択中 slate-700 (#334155)
+ * - pending(－ 未回答):   slate-500 (#64748B) / 選択中 slate-600 (#475569)
+ */
+export function resolveAttendanceStatusButtonColor(
+  statusId: ChatAttendanceStatusValue,
+  isSelected = false
+): string {
+  switch (statusId) {
+    case "duty":
+      return isSelected ? "#DC2626" : COLOR_STATUS_DUTY;
+    case "help":
+      return isSelected ? "#1D4ED8" : COLOR_STATUS_HELP;
+    case "setup":
+      return isSelected ? "#D97706" : COLOR_STATUS_SETUP;
+    case "game":
+      return isSelected ? "#047857" : COLOR_STATUS_GAME;
+    case "absent":
+      return isSelected ? "#334155" : COLOR_STATUS_ABSENT;
+    default:
+      return isSelected ? "#475569" : COLOR_STATUS_PENDING;
+  }
+}
+
+/**
+ * 白/淡色背景上で読みやすい出欠ステータス文字色（ミニアプリと同じ色相）
+ */
+export function resolveAttendanceStatusTextColor(
+  statusId: ChatAttendanceStatusValue
+): string {
+  switch (statusId) {
+    case "duty":
+      return "#DC2626";
+    case "help":
+      return COLOR_STATUS_HELP;
+    case "setup":
+      return "#D97706";
+    case "game":
+      return COLOR_STATUS_GAME;
+    case "absent":
+      return COLOR_STATUS_ABSENT;
+    default:
+      return COLOR_STATUS_PENDING;
+  }
 }
 
 export function resolveEnabledStatusOptionsForGroup(
