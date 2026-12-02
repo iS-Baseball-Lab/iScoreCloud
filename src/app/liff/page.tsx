@@ -845,7 +845,7 @@ export default function LiffHubPage() {
                     重要なお知らせ・回覧板
                   </h3>
                   {unconfirmedPinnedCount > 0 && (
-                    <span className="px-2 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-black shrink-0 tabular-nums">
+                    <span className="inline-flex items-center justify-center h-5 px-2 rounded-full bg-rose-600 text-white text-[10.5px] font-black leading-none shrink-0 tabular-nums">
                       未確認 {unconfirmedPinnedCount}
                     </span>
                   )}
@@ -993,14 +993,14 @@ export default function LiffHubPage() {
                 <div className="h-[3px] bg-amber-500" />
 
                 {/* スリム見出しヘッダー */}
-                <div className="px-3 py-1.5 bg-muted/45 border-b border-border flex items-center justify-between gap-2">
+                <div className="px-3 py-2 bg-muted/45 border-b border-border flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 min-w-0">
                     <PartyPopper className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
-                    <h3 className="text-[11px] font-black text-foreground truncate">
+                    <h3 className="text-[11.5px] font-black text-foreground truncate">
                       行事・アンケート
                     </h3>
                     {unansweredSpecialCount > 0 && (
-                      <span className="px-1.5 py-0.5 rounded-full bg-amber-500 text-slate-950 text-[10px] font-black leading-none shrink-0">
+                      <span className="inline-flex items-center justify-center h-5 px-2 rounded-full bg-amber-500 text-slate-950 border border-amber-400 text-[10.5px] font-black leading-none shrink-0 tabular-nums">
                         未回答 {unansweredSpecialCount}
                       </span>
                     )}
@@ -1105,7 +1105,7 @@ export default function LiffHubPage() {
                               {sp.title}
                             </h4>
                             <span
-                              className={`inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[10.5px] font-black leading-tight shrink-0 border ${
+                              className={`inline-flex items-center justify-center gap-0.5 h-5 px-2 rounded-full text-[10.5px] font-black leading-none shrink-0 border ${
                                 isNeedsMyAction
                                   ? "bg-amber-500 text-slate-950 border-amber-400"
                                   : isPositiveStatus

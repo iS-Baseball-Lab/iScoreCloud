@@ -360,7 +360,7 @@ export function HubTopNewsTicker({
           <button
             type="button"
             onClick={() => setIsEditorOpen(true)}
-            className="px-2.5 py-0.5 rounded-md bg-primary hover:bg-primary/90 text-primary-foreground text-[10.5px] font-black inline-flex items-center gap-1 shrink-0 cursor-pointer shadow-2xs"
+            className="h-6 px-2.5 rounded-md bg-primary hover:bg-primary/90 text-primary-foreground text-[10.5px] font-black leading-none inline-flex items-center justify-center gap-1 shrink-0 cursor-pointer shadow-2xs"
           >
             <Pencil className="w-3 h-3" />
             <span>再開・編集</span>
@@ -392,10 +392,10 @@ export function HubTopNewsTicker({
       key={`${activeItem.id}:${safeIndex}`}
       className="flex items-center gap-2 min-w-0 flex-1 animate-liff-ticker-up"
     >
-      {/* 左: 高視認ソリッド種別バッジ */}
+      {/* 左: 高視認ソリッド種別バッジ（右端の 1/6・編集ボタンと同じ h-6 に統一） */}
       <span
         className={cn(
-          "px-1.5 py-0.5 rounded-md border text-[10px] font-black leading-none tracking-tight shrink-0 select-none",
+          "h-6 px-2 rounded-md border text-[10.5px] font-black leading-none tracking-tight inline-flex items-center justify-center shrink-0 select-none",
           BADGE_VARIANT_STYLES[activeItem.badgeVariant]
         )}
       >
@@ -458,7 +458,7 @@ export function HubTopNewsTicker({
                 swipedDuringTouchRef.current = false;
               }
             }}
-            className="flex items-center min-w-0 flex-1 py-0.5 group outline-hidden cursor-pointer"
+            className="flex items-center min-w-0 flex-1 min-h-6 group outline-hidden cursor-pointer"
           >
             {tickerTextStage}
           </Link>
@@ -472,7 +472,7 @@ export function HubTopNewsTicker({
               }
               setDetailItem(activeItem);
             }}
-            className="flex items-center min-w-0 flex-1 py-0.5 text-left group outline-hidden cursor-pointer"
+            className="flex items-center min-w-0 flex-1 min-h-6 text-left group outline-hidden cursor-pointer"
           >
             {tickerTextStage}
           </button>
@@ -560,7 +560,7 @@ export function HubTopNewsTicker({
                       <div className="flex items-center gap-1.5">
                         <span
                           className={cn(
-                            "px-1.5 py-0.5 rounded-md border text-[10px] font-black leading-none shrink-0",
+                            "h-5 px-2 rounded-md border text-[10px] font-black leading-none inline-flex items-center justify-center shrink-0",
                             LIST_CARD_BADGE_STYLES[item.badgeVariant]
                           )}
                         >
@@ -645,7 +645,7 @@ export function HubTopNewsTicker({
               <div className="px-4 py-3 bg-[#0f172a] text-slate-50 border-b-[3px] border-primary flex items-center justify-between gap-2 shrink-0">
                 <span
                   className={cn(
-                    "px-2 py-0.5 rounded-md border text-[11px] font-black",
+                    "h-6 px-2.5 rounded-md border text-[11px] font-black leading-none inline-flex items-center justify-center",
                     LIST_CARD_BADGE_STYLES[detailItem.badgeVariant]
                   )}
                 >

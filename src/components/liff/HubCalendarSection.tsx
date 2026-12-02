@@ -858,7 +858,7 @@ export function HubCalendarSection({
                   行事・アンケート
                 </span>
                 {unansweredSpecialCount > 0 && (
-                  <span className="px-1.5 py-0.5 rounded-full bg-amber-500 text-slate-950 text-[9.5px] font-black leading-none shrink-0">
+                  <span className="inline-flex items-center justify-center h-5 px-2 rounded-full bg-amber-500 text-slate-950 border border-amber-400 text-[10.5px] font-black leading-none shrink-0 tabular-nums">
                     未回答 {unansweredSpecialCount}
                   </span>
                 )}
@@ -1054,7 +1054,7 @@ export function HubCalendarSection({
                             </h4>
                             <span
                               className={cn(
-                                "inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[10px] font-black leading-tight shrink-0 border",
+                                "inline-flex items-center justify-center gap-0.5 h-5 px-2 rounded-full text-[10.5px] font-black leading-none shrink-0 border",
                                 isNeedsMyAction
                                   ? "bg-amber-500 text-slate-950 border-amber-400"
                                   : isPositiveStatus
