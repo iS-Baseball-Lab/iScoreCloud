@@ -137,6 +137,7 @@ interface MyFamilyApiResponse {
   memberName?: string | null;
   memberRole?: string | null;
   memberType?: string | null;
+  isAttendanceTarget?: boolean;
   children?: FamilyChildItem[];
   attendances?: Record<string, Record<string, "present" | "absent" | "pending" | "late">>;
   parentAttendances?: Record<string, "present" | "absent" | "pending" | "late">;
@@ -180,6 +181,7 @@ interface HydratedFamilyState {
   children: FamilyChildItem[];
   memberId: string | null;
   memberName: string | null;
+  isAttendanceTarget: boolean;
   attendanceMap: Record<string, AttendanceChoice>;
   childAttendanceMap: Record<string, Record<string, AttendanceChoice>>;
   carStatusMap: Record<string, CarChoice>;
@@ -197,6 +199,7 @@ function hydrateFamilyStateFromJson(
       children: [],
       memberId: null,
       memberName: null,
+      isAttendanceTarget: true,
       attendanceMap: {},
       childAttendanceMap: {},
       carStatusMap: {},
@@ -269,6 +272,7 @@ function hydrateFamilyStateFromJson(
     children: resolvedChildren,
     memberId: json.memberId ?? null,
     memberName: json.memberName ?? null,
+    isAttendanceTarget: json.isAttendanceTarget !== false,
     attendanceMap: json.parentAttendances ? { ...json.parentAttendances } : {},
     childAttendanceMap: json.attendances ? { ...json.attendances } : {},
     carStatusMap: hydratedCarMap,
@@ -342,6 +346,9 @@ export function HubHeroSection({
   );
   const [, setMemberName] = useState<string | null>(
     initialFamilyState.memberName
+  );
+  const [memberIsAttendanceTarget, setMemberIsAttendanceTarget] = useState<boolean>(
+    initialFamilyState.isAttendanceTarget
   );
 
   // 出欠ステート（保護者本人 & お子様）
@@ -423,6 +430,7 @@ export function HubHeroSection({
     setChildren(nextHydrated.children);
     setMemberId(nextHydrated.memberId);
     setMemberName(nextHydrated.memberName);
+    setMemberIsAttendanceTarget(nextHydrated.isAttendanceTarget);
     setAttendanceMap(nextHydrated.attendanceMap);
     setChildAttendanceMap(nextHydrated.childAttendanceMap);
     setCarStatusMap(nextHydrated.carStatusMap);
@@ -451,6 +459,7 @@ export function HubHeroSection({
           );
           setMemberId(hydrated.memberId);
           setMemberName(hydrated.memberName);
+          setMemberIsAttendanceTarget(hydrated.isAttendanceTarget);
           setFamilyMemberRole(hydrated.familyMemberRole);
           setChildren(hydrated.children);
           setUserRole(hydrated.userRole);
@@ -1581,6 +1590,7 @@ export function HubHeroSection({
                             isFamilyOnLeaveForEvent &&
                             pStatus === "pending" &&
                             !manualParentOverrideEvents[ev.id];
+                          const isSelfAttendanceExcluded = !memberIsAttendanceTarget;
 
                           return (
                             <>
@@ -1599,7 +1609,9 @@ export function HubHeroSection({
                                     {/* 現在のステータス要約バッジ */}
                                     <span
                                       className={`px-2.5 py-0.5 rounded-full text-[10.5px] font-black border ${
-                                        pStatus === "present"
+                                        isSelfAttendanceExcluded
+                                          ? "bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700"
+                                          : pStatus === "present"
                                           ? "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/25"
                                           : pStatus === "late"
                                           ? "bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/25"
@@ -1610,7 +1622,9 @@ export function HubHeroSection({
                                           : "bg-muted/50 text-muted-foreground border-border/60"
                                       }`}
                                     >
-                                      {pStatus === "present"
+                                      {isSelfAttendanceExcluded
+                                        ? "対象外（回答不要）"
+                                        : pStatus === "present"
                                         ? "○ 出席"
                                         : pStatus === "late"
                                         ? "△ 調整"
@@ -1833,7 +1847,24 @@ export function HubHeroSection({
                                     })}
 
                                   {/* 👨 2. 保護者本人（または選手本人）の出欠回答 */}
-                                  {showParentLeaveCard ? (
+                                  {isSelfAttendanceExcluded ? (
+                                    <div className="p-3 rounded-2xl bg-slate-100 dark:bg-slate-800/60 border border-slate-300 dark:border-slate-700 space-y-1.5">
+                                      <div className="flex items-center justify-between gap-2 text-xs">
+                                        <span className="font-black text-muted-foreground flex items-center gap-1.5">
+                                          <span className="w-5 h-5 rounded-full bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300 flex items-center justify-center text-xs shrink-0">
+                                            🧢
+                                          </span>
+                                          <span>ご本人の出欠回答</span>
+                                        </span>
+                                        <span className="px-2 py-0.5 rounded bg-slate-600 text-white border border-slate-700 text-[10px] font-black">
+                                          出欠対象外
+                                        </span>
+                                      </div>
+                                      <p className="text-[11px] font-bold text-muted-foreground leading-relaxed pl-6">
+                                        この編成では通常予定の出欠確認対象外に設定されているため、ご本人の回答は不要です。
+                                      </p>
+                                    </div>
+                                  ) : showParentLeaveCard ? (
                                     <div className="p-3 rounded-2xl bg-slate-100 dark:bg-slate-800/60 border border-slate-300 dark:border-slate-700 space-y-2">
                                       <div className="flex items-center justify-between gap-2 text-xs">
                                         <span className="font-black text-muted-foreground flex items-center gap-1.5">
@@ -1973,7 +2004,8 @@ export function HubHeroSection({
                                   )}
 
                             {/* 参加・未定時の配車アンケート (※試合・遠征時のみ表示 / 未定から車出し可をタップで自動的に参加＋車出し登録) */}
-                            {!showParentLeaveCard &&
+                            {!isSelfAttendanceExcluded &&
+                              !showParentLeaveCard &&
                               (isMatch ||
                                 isCamp ||
                                 (ev.title &&

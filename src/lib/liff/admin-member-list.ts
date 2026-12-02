@@ -30,6 +30,16 @@ export interface RankedAdminRosterPlayer extends AdminRosterPlayerItem {
   isSameSurnameMatch: boolean;
 }
 
+export interface AdminMemberLinkedSquadState {
+  teamId: string;
+  teamName: string;
+  year: number;
+  tier: string | null;
+  memberId: string;
+  isAttendanceTarget: boolean;
+  canManage: boolean;
+}
+
 export interface AdminMemberListItem {
   memberId: string;
   userId?: string | null;
@@ -42,6 +52,10 @@ export interface AdminMemberListItem {
   subRoles?: string[];
   subLabel?: string;
   isLineLinked?: boolean;
+  isOrgWide?: boolean;
+  orgMemberKey?: string | null;
+  isAttendanceTarget?: boolean;
+  linkedSquadStates?: AdminMemberLinkedSquadState[];
   joinedAt?: string;
   linkedChildren?: AdminMemberLinkedChild[];
   selfPlayerId?: string | null;
@@ -59,9 +73,16 @@ export type AdminMemberCategoryKey =
  * 絞り込みチップID:
  * - `"all"`: 全員
  * - `"unlinked"`: 手動登録（LINE未連携）のみ
+ * - `"org_wide"`: チーム全体連携（全編成に連携）メンバーのみ
+ * - `"attendance_excluded"`: 出欠対象外メンバーのみ
  * - `"role:<roleKey>"`: 指定した役職（主役職または兼務ロール）を持つメンバー
  */
-export type AdminMemberFilterId = "all" | "unlinked" | `role:${string}`;
+export type AdminMemberFilterId =
+  | "all"
+  | "unlinked"
+  | "org_wide"
+  | "attendance_excluded"
+  | `role:${string}`;
 
 export type AdminMemberSortMode = "role" | "kana" | "duty";
 
@@ -403,15 +424,25 @@ export function computeAdminMemberFilterSummary(
 ): {
   totalCount: number;
   unlinkedCount: number;
+  orgWideCount: number;
+  attendanceExcludedCount: number;
   roleChips: AdminMemberRoleFilterChip[];
 } {
   const roleCountMap = new Map<string, number>();
   let unlinkedCount = 0;
+  let orgWideCount = 0;
+  let attendanceExcludedCount = 0;
 
   for (const m of members) {
     const isLinked = m.isLineLinked ?? Boolean(m.userId);
     if (!isLinked) {
       unlinkedCount += 1;
+    }
+    if (m.isOrgWide === true) {
+      orgWideCount += 1;
+    }
+    if (m.isAttendanceTarget === false) {
+      attendanceExcludedCount += 1;
     }
     for (const rk of extractMemberAssignedRoleKeys(m)) {
       roleCountMap.set(rk, (roleCountMap.get(rk) || 0) + 1);
@@ -452,12 +483,14 @@ export function computeAdminMemberFilterSummary(
   return {
     totalCount: members.length,
     unlinkedCount,
+    orgWideCount,
+    attendanceExcludedCount,
     roleChips,
   };
 }
 
 /**
- * 検索キーワード＋役職/未連携チップでメンバーを絞り込む
+ * 検索キーワード＋役職/未連携/全編成連携/出欠対象外チップでメンバーを絞り込む
  * （氏名・ふりがな・役職名・当番班・電話番号に加え、紐付けお子様名・背番号でもヒット）
  */
 export function filterAdminMembers<T extends AdminMemberListItem>(
@@ -479,6 +512,10 @@ export function filterAdminMembers<T extends AdminMemberListItem>(
     const isLinked = m.isLineLinked ?? Boolean(m.userId);
     if (filter === "unlinked") {
       if (isLinked) return false;
+    } else if (filter === "org_wide") {
+      if (m.isOrgWide !== true) return false;
+    } else if (filter === "attendance_excluded") {
+      if (m.isAttendanceTarget !== false) return false;
     } else if (targetRoleKey) {
       const assigned = extractMemberAssignedRoleKeys(m);
       if (!assigned.includes(targetRoleKey)) return false;
@@ -499,10 +536,13 @@ export function filterAdminMembers<T extends AdminMemberListItem>(
     const playerNumText = m.playerUniformNumber
       ? `#${m.playerUniformNumber} ${m.playerUniformNumber}`
       : "";
+    const statusTagsText = `${m.isOrgWide ? "全編成連携 チーム全体" : ""} ${
+      m.isAttendanceTarget === false ? "出欠対象外 回答不要" : ""
+    }`;
 
     const rawHay = `${m.name} ${m.nameKana || ""} ${roleLabels} ${
       m.subLabel || ""
-    } ${m.phone || ""} ${childrenText} ${playerNumText}`.toLowerCase();
+    } ${m.phone || ""} ${childrenText} ${playerNumText} ${statusTagsText}`.toLowerCase();
 
     if (rawHay.includes(q)) return true;
     if (qHira && normalizeToHiragana(rawHay).includes(qHira)) return true;

@@ -153,6 +153,11 @@ const REQUIRED_COLUMNS: Record<string, Array<{ name: string; ddl: string }>> = {
   team_umpire_profiles: [
     { name: "member_category", ddl: "ALTER TABLE team_umpire_profiles ADD COLUMN member_category text" },
   ],
+  team_members: [
+    { name: "is_org_wide", ddl: "ALTER TABLE team_members ADD COLUMN is_org_wide integer NOT NULL DEFAULT 0" },
+    { name: "org_member_key", ddl: "ALTER TABLE team_members ADD COLUMN org_member_key text" },
+    { name: "is_attendance_target", ddl: "ALTER TABLE team_members ADD COLUMN is_attendance_target integer NOT NULL DEFAULT 1" },
+  ],
 };
 
 const REQUIRED_TABLES: Array<{ name: string; ddl: string }> = [
@@ -639,6 +644,7 @@ const REQUIRED_INDEXES: Array<{ name: string; ddl: string }> = [
   { name: "idx_players_user_id", ddl: "CREATE INDEX IF NOT EXISTS idx_players_user_id ON players (user_id)" },
   { name: "idx_team_members_team_id", ddl: "CREATE INDEX IF NOT EXISTS idx_team_members_team_id ON team_members (team_id)" },
   { name: "idx_team_members_user_id", ddl: "CREATE INDEX IF NOT EXISTS idx_team_members_user_id ON team_members (user_id)" },
+  { name: "idx_team_members_org_key", ddl: "CREATE INDEX IF NOT EXISTS idx_team_members_org_key ON team_members (org_member_key)" },
   { name: "idx_org_members_org_id", ddl: "CREATE INDEX IF NOT EXISTS idx_org_members_org_id ON organization_members (organization_id)" },
   { name: "idx_org_members_user_id", ddl: "CREATE INDEX IF NOT EXISTS idx_org_members_user_id ON organization_members (user_id)" },
   { name: "idx_attendances_user_id", ddl: "CREATE INDEX IF NOT EXISTS idx_attendances_user_id ON attendances (user_id)" },

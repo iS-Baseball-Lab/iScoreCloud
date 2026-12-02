@@ -102,6 +102,14 @@ import {
 import { ensureAllSchemasOnce, ensureEventColumns, ensureRulesTable, ensureLinksTable, ensureMemberOrderColumn, ensureStatusConfigColumn, ensureMemberSubLabelsColumn, ensureMatchLineupColumns, ensurePlayerProfileColumns, ensurePlayerConditionPeriodsTable, ensureVenuesColumns, ensureScheduleDefaultTimesColumn } from "@/lib/db-helper";
 import { loadPreferredActiveTeam, savePreferredActiveTeam } from "@/lib/user-active-team";
 import { syncAdminMemberPlayerLinks } from "@/lib/liff/admin-member-links";
+import {
+  isMemberAttendanceTargetFlag,
+  isMemberOrgWideFlag,
+  syncOrgWideMemberAcrossSiblingSquads,
+  syncOrgWideMemberProfileFields,
+  type LinkedSquadMemberState,
+  type SiblingSquadSummary,
+} from "@/lib/liff/org-member-sync";
 import { deleteR2UrlsSafely } from "@/lib/r2-cleanup";
 import {
   parseSubLinksJson,
@@ -113,6 +121,7 @@ import {
   classifyTeamAttendanceRosters,
   computeEventGroupAttendance,
   DEMO_GROUP_ATTEND_COUNT_LIST,
+  isMemberAttendanceTarget,
   normalizeGroupStatusSummaryConfig,
   type ClassifiedTeamAttendanceRosters,
 } from "@/lib/liff/group-attendance";
@@ -2034,6 +2043,7 @@ app.get("/hub", async (c) => {
             role: teamMembers.role,
             subRoles: teamMembers.subRoles,
             status: teamMembers.status,
+            isAttendanceTarget: teamMembers.isAttendanceTarget,
           })
           .from(teamMembers)
           .where(eq(teamMembers.teamId, teamId)),
@@ -2547,6 +2557,9 @@ app.get("/hub", async (c) => {
         : 0,
       slogan: resolvedSlogan,
       myMatchIdentity: hubMyMatchIdentity,
+      isMyAttendanceTarget: currentMemberRow
+        ? isMemberAttendanceTarget(currentMemberRow)
+        : true,
     };
 
     const hubTickerConfig = parseHubTickerConfigJson(targetTeam.hubTickerJson);
@@ -2901,6 +2914,7 @@ app.get("/schedule", async (c) => {
             role: teamMembers.role,
             subRoles: teamMembers.subRoles,
             status: teamMembers.status,
+            isAttendanceTarget: teamMembers.isAttendanceTarget,
           })
           .from(teamMembers)
           .where(eq(teamMembers.teamId, teamId)),
@@ -3734,8 +3748,10 @@ app.get("/attendance-matrix", async (c) => {
 
     const formattedPlayerById = new Map(formattedPlayers.map((fp) => [fp.id, fp]));
 
-    // 4. 大人のメンバー一覧分類 (選手除外 & 承認済みアクティブのみ)
-    const allTeamMembers = activeAllMembers.filter(m => m.memberType !== "player");
+    // 4. 大人のメンバー一覧分類 (選手除外 & 承認済みアクティブ & 出欠対象ONのみ)
+    const allTeamMembers = activeAllMembers.filter(
+      (m) => m.memberType !== "player" && isMemberAttendanceTarget(m)
+    );
 
     // 親ID -> 子供IDリスト・子供名リストのマッピング（親子関係テーブル ＋ 未設定時の苗字一致補完）
     const parentToChildIdsMap = buildParentToChildrenMap({
@@ -4956,6 +4972,7 @@ app.get("/my-family", async (c) => {
       memberName: member?.name || null,
       memberRole: member?.role || null,
       memberType: member?.memberType || null,
+      isAttendanceTarget: member ? isMemberAttendanceTarget(member) : true,
       children: childrenList,
       attendances: childAttMap,
       childGroupMap,
@@ -11174,6 +11191,20 @@ app.get("/admin/dashboard", async (c) => {
           subLabel: "監督",
           phone: "090-0000-1111",
           isLineLinked: true,
+          isOrgWide: true,
+          orgMemberKey: "demo-org-key-1",
+          isAttendanceTarget: true,
+          linkedSquadStates: [
+            {
+              teamId: "demo-team-b",
+              teamName: "2026年度 Bチーム（低学年）",
+              year: 2026,
+              tier: "Bチーム",
+              memberId: "demo-mem-b-1",
+              isAttendanceTarget: false,
+              canManage: true,
+            },
+          ],
           linkedChildren: [],
           selfPlayerId: null,
           selfPlayerName: null,
@@ -11190,6 +11221,20 @@ app.get("/admin/dashboard", async (c) => {
           subLabel: "1班",
           phone: "090-0000-2222",
           isLineLinked: true,
+          isOrgWide: true,
+          orgMemberKey: "demo-org-key-2",
+          isAttendanceTarget: false,
+          linkedSquadStates: [
+            {
+              teamId: "demo-team-b",
+              teamName: "2026年度 Bチーム（低学年）",
+              year: 2026,
+              tier: "Bチーム",
+              memberId: "demo-mem-b-2",
+              isAttendanceTarget: false,
+              canManage: true,
+            },
+          ],
           linkedChildren: [
             {
               id: "demo-p-1",
@@ -11213,6 +11258,10 @@ app.get("/admin/dashboard", async (c) => {
           subLabel: "1班",
           phone: "090-0000-3333",
           isLineLinked: true,
+          isOrgWide: false,
+          orgMemberKey: null,
+          isAttendanceTarget: true,
+          linkedSquadStates: [],
           linkedChildren: [
             {
               id: "demo-p-2",
@@ -11236,6 +11285,10 @@ app.get("/admin/dashboard", async (c) => {
           subLabel: "2班",
           phone: "090-0000-4444",
           isLineLinked: false,
+          isOrgWide: false,
+          orgMemberKey: null,
+          isAttendanceTarget: true,
+          linkedSquadStates: [],
           linkedChildren: [
             {
               id: "demo-p-3",
@@ -11259,6 +11312,10 @@ app.get("/admin/dashboard", async (c) => {
           subLabel: "1班",
           phone: "",
           isLineLinked: true,
+          isOrgWide: false,
+          orgMemberKey: null,
+          isAttendanceTarget: true,
+          linkedSquadStates: [],
           linkedChildren: [
             {
               id: "demo-p-4",
@@ -11288,6 +11345,10 @@ app.get("/admin/dashboard", async (c) => {
           subLabel: "2班",
           phone: "",
           isLineLinked: true,
+          isOrgWide: false,
+          orgMemberKey: null,
+          isAttendanceTarget: true,
+          linkedSquadStates: [],
           linkedChildren: [
             {
               id: "demo-p-6",
@@ -11311,10 +11372,32 @@ app.get("/admin/dashboard", async (c) => {
           subLabel: "",
           phone: "",
           isLineLinked: true,
+          isOrgWide: false,
+          orgMemberKey: null,
+          isAttendanceTarget: true,
+          linkedSquadStates: [],
           linkedChildren: [],
           selfPlayerId: "demo-p-4",
           selfPlayerName: "鈴木 翔太",
           playerUniformNumber: "10",
+        },
+      ],
+      siblingSquads: [
+        {
+          id: "demo-team",
+          name: "2026年度 Aチーム",
+          year: 2026,
+          tier: "Aチーム",
+          isCurrent: true,
+          canManage: true,
+        },
+        {
+          id: "demo-team-b",
+          name: "2026年度 Bチーム（低学年）",
+          year: 2026,
+          tier: "Bチーム",
+          isCurrent: false,
+          canManage: true,
         },
       ],
       rosterPlayers: [
@@ -11424,8 +11507,8 @@ app.get("/admin/dashboard", async (c) => {
       );
     }
 
-    // 4. メンバー一覧・選手名簿・親子紐付け・役職カスタム呼称を並列取得
-    const [allMembers, playersList, relationRows, roleRows] = await Promise.all([
+    // 4. メンバー一覧・選手名簿・親子紐付け・役職カスタム呼称・同一クラブ他編成を並列取得
+    const [allMembers, playersList, relationRows, roleRows, rawOrgSquads] = await Promise.all([
       db
         .select({
           memberId: teamMembers.id,
@@ -11437,6 +11520,9 @@ app.get("/admin/dashboard", async (c) => {
           email: teamMembers.email,
           role: teamMembers.role,
           subRoles: teamMembers.subRoles,
+          isOrgWide: teamMembers.isOrgWide,
+          orgMemberKey: teamMembers.orgMemberKey,
+          isAttendanceTarget: teamMembers.isAttendanceTarget,
           status: teamMembers.status,
           joinedAt: teamMembers.joinedAt,
         })
@@ -11474,6 +11560,35 @@ app.get("/admin/dashboard", async (c) => {
         .where(eq(teamRoleSettings.teamId, teamId))
         .all()
         .catch(() => [] as Array<{ role: string; customLabel: string }>),
+      targetTeam.organizationId
+        ? db
+            .select({
+              id: teams.id,
+              name: teams.name,
+              year: teams.year,
+              tier: teams.tier,
+            })
+            .from(teams)
+            .where(eq(teams.organizationId, targetTeam.organizationId))
+            .orderBy(desc(teams.year), desc(teams.createdAt))
+            .all()
+            .catch(
+              () =>
+                [] as Array<{
+                  id: string;
+                  name: string;
+                  year: number;
+                  tier: string | null;
+                }>
+            )
+        : Promise.resolve(
+            [] as Array<{
+              id: string;
+              name: string;
+              year: number;
+              tier: string | null;
+            }>
+          ),
     ]);
 
     const roleDefinitions = parseTeamRoleDefinitions(
@@ -11546,6 +11661,76 @@ app.get("/admin/dashboard", async (c) => {
       : orgMapsKey
       ? "org"
       : "none";
+
+    // 🌐 同一クラブ内の編成一覧 ＆ チーム全体連携メンバーの他編成出欠対象状態を一括取得（N+1ゼロ）
+    const siblingSquads: SiblingSquadSummary[] = rawOrgSquads
+      .filter((sq) => sq.id === teamId || access.canAccessTeam(sq.id))
+      .map((sq) => ({
+        id: sq.id,
+        name: sq.name,
+        year: sq.year || new Date().getFullYear(),
+        tier: sq.tier || null,
+        isCurrent: sq.id === teamId,
+        canManage:
+          sq.id === teamId
+            ? canManage
+            : access.isSystemAdmin || access.canManageTeamId(sq.id),
+      }));
+    const squadSummaryById = new Map(siblingSquads.map((sq) => [sq.id, sq]));
+    const otherSquadIds = siblingSquads
+      .filter((sq) => !sq.isCurrent)
+      .map((sq) => sq.id);
+    const orgMemberKeysInCurrent = Array.from(
+      new Set(
+        allMembers
+          .filter(
+            (m) =>
+              m.status === "active" &&
+              isMemberOrgWideFlag(m) &&
+              Boolean(m.orgMemberKey)
+          )
+          .map((m) => m.orgMemberKey as string)
+      )
+    );
+    const linkedStatesByOrgKey = new Map<string, LinkedSquadMemberState[]>();
+    if (canManage && otherSquadIds.length > 0 && orgMemberKeysInCurrent.length > 0) {
+      for (let i = 0; i < orgMemberKeysInCurrent.length; i += 80) {
+        const keyChunk = orgMemberKeysInCurrent.slice(i, i + 80);
+        const siblingRows = await db
+          .select({
+            id: teamMembers.id,
+            teamId: teamMembers.teamId,
+            orgMemberKey: teamMembers.orgMemberKey,
+            isAttendanceTarget: teamMembers.isAttendanceTarget,
+            status: teamMembers.status,
+          })
+          .from(teamMembers)
+          .where(
+            and(
+              inArray(teamMembers.teamId, otherSquadIds),
+              inArray(teamMembers.orgMemberKey, keyChunk)
+            )
+          )
+          .all()
+          .catch(() => []);
+        for (const sr of siblingRows) {
+          if (!sr.orgMemberKey || sr.status === "rejected") continue;
+          const sqMeta = squadSummaryById.get(sr.teamId);
+          if (!sqMeta) continue;
+          const list = linkedStatesByOrgKey.get(sr.orgMemberKey) || [];
+          list.push({
+            teamId: sr.teamId,
+            teamName: sqMeta.name,
+            year: sqMeta.year,
+            tier: sqMeta.tier,
+            memberId: sr.id,
+            isAttendanceTarget: isMemberAttendanceTargetFlag(sr),
+            canManage: sqMeta.canManage,
+          });
+          linkedStatesByOrgKey.set(sr.orgMemberKey, list);
+        }
+      }
+    }
 
     // 5. サブラベル・当番班プリセット・親子紐付けのパース
     let subLabelsMap: Record<string, string> = {};
@@ -11684,6 +11869,8 @@ app.get("/admin/dashboard", async (c) => {
         const safeRole = validRoleSet.has(normRole) ? normRole : "parent";
         const linkedChildren = childrenByParentId.get(m.memberId) || [];
         const selfPlayer = m.userId ? selfPlayerByUserId.get(m.userId) : undefined;
+        const orgWide = isMemberOrgWideFlag(m);
+        const orgKey = m.orgMemberKey || null;
         return {
           memberId: m.memberId,
           userId: m.userId,
@@ -11696,6 +11883,11 @@ app.get("/admin/dashboard", async (c) => {
           subRoles: parseMemberSubRoles(m.subRoles, safeRole),
           subLabel: subLabelsMap[m.memberId] || "",
           isLineLinked: Boolean(m.userId),
+          isOrgWide: orgWide,
+          orgMemberKey: orgKey,
+          isAttendanceTarget: isMemberAttendanceTargetFlag(m),
+          linkedSquadStates:
+            orgWide && orgKey ? linkedStatesByOrgKey.get(orgKey) || [] : [],
           joinedAt: m.joinedAt ? new Date(m.joinedAt).toISOString() : undefined,
           linkedChildren,
           selfPlayerId: selfPlayer?.id || null,
@@ -11734,6 +11926,7 @@ app.get("/admin/dashboard", async (c) => {
       },
       pendingRequests: canManage ? pendingRequests : [],
       activeMembers: canManage ? activeMembers : [],
+      siblingSquads: canManage ? siblingSquads : [],
       rosterPlayers: canManage ? rosterPlayers : [],
       presetDutyGroups: canManage ? presetDutyGroups : [],
       roleSettings: roleDefinitions
@@ -11771,6 +11964,9 @@ app.post("/admin/requests/action", async (c) => {
       subLabel?: string;
       childIds?: string[];
       selfPlayerId?: string | null;
+      isOrgWide?: boolean;
+      isAttendanceTarget?: boolean;
+      defaultOtherSquadsAttendanceTarget?: boolean;
     };
     const { teamId, memberId, action, role: rawRole = "parent" } = body;
 
@@ -11795,6 +11991,7 @@ app.post("/admin/requests/action", async (c) => {
       const [tRow, targetMemberRow] = await Promise.all([
         db
           .select({
+            organizationId: teams.organizationId,
             rolePermissionsJson: teams.rolePermissionsJson,
             memberSubLabels: teams.memberSubLabels,
           })
@@ -11806,7 +12003,12 @@ app.post("/admin/requests/action", async (c) => {
             id: teamMembers.id,
             userId: teamMembers.userId,
             name: teamMembers.name,
+            nameKana: teamMembers.nameKana,
+            phone: teamMembers.phone,
+            email: teamMembers.email,
+            avatarUrl: teamMembers.avatarUrl,
             memberType: teamMembers.memberType,
+            orgMemberKey: teamMembers.orgMemberKey,
           })
           .from(teamMembers)
           .where(and(eq(teamMembers.id, memberId), eq(teamMembers.teamId, teamId)))
@@ -11830,9 +12032,25 @@ app.post("/admin/requests/action", async (c) => {
           )
         : [];
 
+      const nextIsOrgWide = body.isOrgWide === true;
+      const nextIsAttendanceTarget =
+        typeof body.isAttendanceTarget === "boolean"
+          ? body.isAttendanceTarget
+          : true;
+      const nextOrgMemberKey = nextIsOrgWide
+        ? targetMemberRow?.orgMemberKey || crypto.randomUUID()
+        : null;
+      const resolvedMemberType =
+        safeRole === "player"
+          ? "player"
+          : targetMemberRow?.memberType || "parent";
+
       const approveUpdate: Partial<typeof teamMembers.$inferInsert> = {
         status: "active",
         role: safeRole,
+        isOrgWide: nextIsOrgWide,
+        orgMemberKey: nextOrgMemberKey,
+        isAttendanceTarget: nextIsAttendanceTarget,
       };
       if (safeSubRoles.length > 0) {
         approveUpdate.subRoles = JSON.stringify(safeSubRoles);
@@ -11871,6 +12089,29 @@ app.post("/admin/requests/action", async (c) => {
         childIds: body.childIds,
         selfPlayerId: body.selfPlayerId,
       });
+
+      if (nextIsOrgWide && nextOrgMemberKey && targetMemberRow) {
+        await syncOrgWideMemberAcrossSiblingSquads(db, {
+          organizationId: tRow?.organizationId,
+          source: {
+            id: memberId,
+            teamId,
+            userId: targetMemberRow.userId,
+            name: targetMemberRow.name || "メンバー",
+            nameKana: targetMemberRow.nameKana || null,
+            memberType: resolvedMemberType,
+            phone: targetMemberRow.phone || null,
+            email: targetMemberRow.email || null,
+            avatarUrl: targetMemberRow.avatarUrl || null,
+            role: safeRole,
+            subRoles: safeSubRoles,
+            orgMemberKey: nextOrgMemberKey,
+          },
+          access,
+          defaultOtherSquadsAttendanceTarget:
+            body.defaultOtherSquadsAttendanceTarget === true,
+        });
+      }
 
       invalidateCallerTeamAccessBurstCache();
       return c.json({ success: true, message: "参加申請を承認しました" });
@@ -12269,11 +12510,16 @@ app.post("/admin/members/merge", async (c) => {
       // optional fee ledger table
     }
 
-    // 8. 👤 ターゲットメンバーの更新 (userId, contact, status)
+    // 8. 👤 ターゲットメンバーの更新 (userId, contact, status, org-wide sync)
     const newAvatar = target.avatarUrl || source.avatarUrl || null;
     const newPhone = target.phone || source.phone || null;
     const newEmail = target.email || source.email || null;
     const newNameKana = target.nameKana || source.nameKana || null;
+    const mergedIsOrgWide =
+      isMemberOrgWideFlag(target) || isMemberOrgWideFlag(source);
+    const mergedOrgMemberKey = mergedIsOrgWide
+      ? target.orgMemberKey || source.orgMemberKey || crypto.randomUUID()
+      : null;
 
     await db.update(teamMembers).set({
       userId: resolvedUserId,
@@ -12281,8 +12527,23 @@ app.post("/admin/members/merge", async (c) => {
       phone: newPhone,
       email: newEmail,
       nameKana: newNameKana,
+      isOrgWide: mergedIsOrgWide,
+      orgMemberKey: mergedOrgMemberKey,
       status: 'active',
     }).where(eq(teamMembers.id, targetMemberId));
+
+    if (mergedIsOrgWide && mergedOrgMemberKey) {
+      await syncOrgWideMemberProfileFields(db, {
+        currentTeamId: teamId,
+        orgMemberKey: mergedOrgMemberKey,
+        userId: resolvedUserId,
+        name: target.name || source.name || null,
+        nameKana: newNameKana,
+        phone: newPhone,
+        email: newEmail,
+        avatarUrl: newAvatar,
+      });
+    }
 
     // 9. 🏷️ チームの並び順・班サブラベル設定からの旧IDクリーンアップ＆引き継ぎ
     try {
@@ -12568,6 +12829,9 @@ async function resolveProfileMember(
         avatarUrl: null as string | null,
         role: assignedRole,
         subRoles: null as string | null,
+        isOrgWide: false,
+        orgMemberKey: null as string | null,
+        isAttendanceTarget: true,
         status: "active",
         joinedAt: new Date(),
       };
@@ -12892,6 +13156,17 @@ app.post("/profile", async (c) => {
         memberType: nextMemberType,
       })
       .where(and(eq(teamMembers.id, member.id), eq(teamMembers.teamId, teamId)));
+
+    if (isMemberOrgWideFlag(member) && member.orgMemberKey) {
+      await syncOrgWideMemberProfileFields(db, {
+        currentTeamId: teamId,
+        orgMemberKey: member.orgMemberKey,
+        name: trimmedName,
+        nameKana: body.nameKana?.trim() || null,
+        phone: body.phone?.trim() || null,
+        memberType: nextMemberType,
+      });
+    }
 
     // サブラベル（担当班・役割タグ）の同期
     if (body.subLabel !== undefined) {

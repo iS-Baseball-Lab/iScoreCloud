@@ -1331,6 +1331,9 @@ liffCarpoolSimpleRouter.post("/save", async (c) => {
             avatarUrl: null,
             role: "parent",
             subRoles: null,
+            isOrgWide: false,
+            orgMemberKey: null,
+            isAttendanceTarget: true,
             status: "active",
             joinedAt: new Date(),
           };

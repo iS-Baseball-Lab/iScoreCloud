@@ -38,6 +38,8 @@ import {
   ChevronDown,
   ChevronRight,
   ArrowUpDown,
+  Globe,
+  CalendarOff,
 } from "lucide-react";
 import type { Liff } from "@line/liff";
 import { LiffHeader } from "@/components/liff/LiffHeader";
@@ -173,6 +175,15 @@ interface RoleSettingItem {
   customLabel: string;
 }
 
+interface AdminSiblingSquadItem {
+  id: string;
+  name: string;
+  year: number;
+  tier: string | null;
+  isCurrent: boolean;
+  canManage: boolean;
+}
+
 interface AdminDashboardData {
   success: boolean;
   isDemo?: boolean;
@@ -196,6 +207,7 @@ interface AdminDashboardData {
   };
   pendingRequests?: PendingRequest[];
   activeMembers?: ActiveMember[];
+  siblingSquads?: AdminSiblingSquadItem[];
   rosterPlayers?: AdminRosterPlayerItem[];
   presetDutyGroups?: string[];
   roleSettings?: RoleSettingItem[];
@@ -293,13 +305,19 @@ function LiffAdminDashboardContent() {
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
 
-  // 参加承認時の初期ロール・選手紐付けマップ
+  // 参加承認時の初期ロール・選手紐付け・全体連携/出欠対象マップ
   const [approveRoles, setApproveRoles] = useState<Record<string, string>>({});
   const [approveChildIds, setApproveChildIds] = useState<
     Record<string, string[]>
   >({});
   const [approveSelfPlayerIds, setApproveSelfPlayerIds] = useState<
     Record<string, string>
+  >({});
+  const [approveIsOrgWide, setApproveIsOrgWide] = useState<
+    Record<string, boolean>
+  >({});
+  const [approveIsAttendanceTarget, setApproveIsAttendanceTarget] = useState<
+    Record<string, boolean>
   >({});
   const [expandedApprovePickerIds, setExpandedApprovePickerIds] = useState<
     Set<string>
@@ -358,7 +376,7 @@ function LiffAdminDashboardContent() {
   const [isResetRolesConfirmOpen, setIsResetRolesConfirmOpen] = useState(false);
   const { requestConfirm, confirmDialogNode } = useLiffConfirmDialog();
 
-  // メンバー手動追加・権限/兼務・選手紐付け編集モーダル
+  // メンバー手動追加・権限/兼務・選手紐付け・全体連携/出欠対象編集モーダル
   const [isMemberModalOpen, setIsMemberModalOpen] = useState(false);
   const [editingMember, setEditingMember] = useState<ActiveMember | null>(null);
   const [formName, setFormName] = useState("");
@@ -373,12 +391,19 @@ function LiffAdminDashboardContent() {
   const [formPlayerSearch, setFormPlayerSearch] = useState<string>("");
   const [showSelfPlayerInAdultMode, setShowSelfPlayerInAdultMode] =
     useState(false);
+  const [formIsOrgWide, setFormIsOrgWide] = useState(false);
+  const [formIsAttendanceTarget, setFormIsAttendanceTarget] = useState(true);
+  const [formSiblingAttendanceTargets, setFormSiblingAttendanceTargets] =
+    useState<Record<string, boolean>>({});
+  const [formRemoveFromSiblingSquads, setFormRemoveFromSiblingSquads] =
+    useState(false);
   const [isSavingMember, setIsSavingMember] = useState(false);
 
   // メンバー削除確認モーダル
   const [deletingMember, setDeletingMember] = useState<ActiveMember | null>(
     null
   );
+  const [deleteAllSquads, setDeleteAllSquads] = useState(false);
   const [isDeletingMember, setIsDeletingMember] = useState(false);
 
   // 🔗 メンバー統合（マージ）モーダル
@@ -617,6 +642,16 @@ function LiffAdminDashboardContent() {
     );
   }, []);
 
+  // 同一クラブの他編成リスト（管理可能な他編成を含む）
+  const siblingSquads = useMemo(
+    () => (Array.isArray(data?.siblingSquads) ? data.siblingSquads : []),
+    [data?.siblingSquads]
+  );
+  const otherManageableSquads = useMemo(
+    () => siblingSquads.filter((sq) => !sq.isCurrent && sq.canManage),
+    [siblingSquads]
+  );
+
   // ─── 参加申請の承認・却下アクション ─────────────────
   const handleRequestAction = async (
     req: PendingRequest,
@@ -632,6 +667,9 @@ function LiffAdminDashboardContent() {
     const selectedSelfPlayerId = isApproveAsPlayer
       ? approveSelfPlayerIds[req.memberId] || null
       : null;
+    const selectedIsOrgWide = Boolean(approveIsOrgWide[req.memberId]);
+    const selectedIsAttendanceTarget =
+      approveIsAttendanceTarget[req.memberId] !== false;
 
     setProcessingRequestMemberId(req.memberId);
     try {
@@ -645,6 +683,10 @@ function LiffAdminDashboardContent() {
           role: selectedRole,
           childIds: action === "approve" ? selectedChildIds : undefined,
           selfPlayerId: action === "approve" ? selectedSelfPlayerId : undefined,
+          isOrgWide: action === "approve" ? selectedIsOrgWide : undefined,
+          isAttendanceTarget:
+            action === "approve" ? selectedIsAttendanceTarget : undefined,
+          defaultOtherSquadsAttendanceTarget: false,
         }),
       });
 
@@ -684,7 +726,25 @@ function LiffAdminDashboardContent() {
     }
   };
 
-  // ─── メンバー手動追加・権限/兼務・選手紐付けモーダル ─────────────
+  // ─── メンバー手動追加・権限/兼務・選手紐付け・全体連携/出欠対象モーダル ─────────────
+  const buildInitialSiblingAttendanceMap = (
+    member: ActiveMember | null
+  ): Record<string, boolean> => {
+    const map: Record<string, boolean> = {};
+    const existingStates = new Map(
+      (member?.linkedSquadStates || []).map((st) => [
+        st.teamId,
+        st.isAttendanceTarget,
+      ])
+    );
+    for (const sq of otherManageableSquads) {
+      map[sq.id] = existingStates.has(sq.id)
+        ? Boolean(existingStates.get(sq.id))
+        : false;
+    }
+    return map;
+  };
+
   const openAddMemberModal = () => {
     setEditingMember(null);
     setFormName("");
@@ -698,6 +758,10 @@ function LiffAdminDashboardContent() {
     setFormSelfPlayerId("");
     setFormPlayerSearch("");
     setShowSelfPlayerInAdultMode(false);
+    setFormIsOrgWide(false);
+    setFormIsAttendanceTarget(true);
+    setFormSiblingAttendanceTargets(buildInitialSiblingAttendanceMap(null));
+    setFormRemoveFromSiblingSquads(false);
     setIsMemberModalOpen(true);
   };
 
@@ -722,6 +786,10 @@ function LiffAdminDashboardContent() {
     setShowSelfPlayerInAdultMode(
       Boolean(m.selfPlayerId) || subs.includes("player")
     );
+    setFormIsOrgWide(Boolean(m.isOrgWide));
+    setFormIsAttendanceTarget(m.isAttendanceTarget !== false);
+    setFormSiblingAttendanceTargets(buildInitialSiblingAttendanceMap(m));
+    setFormRemoveFromSiblingSquads(false);
     setIsMemberModalOpen(true);
   };
 
@@ -760,6 +828,16 @@ function LiffAdminDashboardContent() {
           subLabel: formSubLabel.trim(),
           childIds: isPlayerAccount ? [] : formChildIds,
           selfPlayerId: formSelfPlayerId.trim() ? formSelfPlayerId.trim() : null,
+          isOrgWide: formIsOrgWide,
+          isAttendanceTarget: formIsAttendanceTarget,
+          defaultOtherSquadsAttendanceTarget: false,
+          siblingAttendanceTargets: formIsOrgWide
+            ? formSiblingAttendanceTargets
+            : undefined,
+          removeFromSiblingSquads:
+            Boolean(editingMember?.isOrgWide) && !formIsOrgWide
+              ? formRemoveFromSiblingSquads
+              : false,
         }),
       });
       const json = (await res.json()) as {
@@ -795,6 +873,9 @@ function LiffAdminDashboardContent() {
     try {
       const qs = new URLSearchParams({ teamId });
       if (profile?.userId) qs.set("userId", profile.userId);
+      if (deletingMember.isOrgWide && deleteAllSquads) {
+        qs.set("deleteAllSquads", "1");
+      }
       const res = await fetch(
         `/api/liff/admin/mgmt/roles/member/${encodeURIComponent(
           deletingMember.memberId
@@ -812,6 +893,7 @@ function LiffAdminDashboardContent() {
       }
 
       setDeletingMember(null);
+      setDeleteAllSquads(false);
       invalidateLiffApiCache();
       await loadDashboardData(true);
       toast.success(json.message || "メンバーを削除しました");
@@ -1884,6 +1966,56 @@ function LiffAdminDashboardContent() {
                               />
                             </div>
 
+                            {/* 承認と同時の全体連携・出欠対象クイック設定（任意） */}
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setApproveIsOrgWide((prev) => ({
+                                    ...prev,
+                                    [req.memberId]: !prev[req.memberId],
+                                  }))
+                                }
+                                className={cn(
+                                  "px-2.5 py-1 rounded-lg border text-[10.5px] font-black inline-flex items-center gap-1 cursor-pointer transition-colors",
+                                  approveIsOrgWide[req.memberId]
+                                    ? "bg-sky-600 text-white border-sky-600"
+                                    : "bg-card text-muted-foreground border-border hover:text-foreground"
+                                )}
+                              >
+                                <Globe className="w-3 h-3 shrink-0" />
+                                <span>
+                                  {approveIsOrgWide[req.memberId]
+                                    ? "チーム全体へ連携: ON"
+                                    : "チーム全体へ連携: OFF"}
+                                </span>
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setApproveIsAttendanceTarget((prev) => ({
+                                    ...prev,
+                                    [req.memberId]:
+                                      prev[req.memberId] === false ? true : false,
+                                  }))
+                                }
+                                className={cn(
+                                  "px-2.5 py-1 rounded-lg border text-[10.5px] font-black inline-flex items-center gap-1 cursor-pointer transition-colors",
+                                  approveIsAttendanceTarget[req.memberId] === false
+                                    ? "bg-slate-600 text-white border-slate-600"
+                                    : "bg-card text-muted-foreground border-border hover:text-foreground"
+                                )}
+                              >
+                                <CalendarOff className="w-3 h-3 shrink-0" />
+                                <span>
+                                  {approveIsAttendanceTarget[req.memberId] === false
+                                    ? "出欠対象外（回答不要）"
+                                    : "出欠対象: ON"}
+                                </span>
+                              </button>
+                            </div>
+
                             {/* 承認と同時の選手紐付け（役職に応じて「選手本人」または「お子様」を切替） */}
                             {rosterPlayers.length > 0 && (
                               <div className="p-2.5 rounded-xl bg-muted/35 border border-border space-y-2 text-xs">
@@ -2389,6 +2521,70 @@ function LiffAdminDashboardContent() {
                         );
                       })}
 
+                      {(memberFilterSummary.orgWideCount > 0 ||
+                        memberFilter === "org_wide") && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setMemberFilter((prev) =>
+                              prev === "org_wide" ? "all" : "org_wide"
+                            )
+                          }
+                          className={cn(
+                            "h-7 px-2.5 rounded-xl border text-[11px] inline-flex items-center gap-1 shrink-0 transition-colors cursor-pointer",
+                            memberFilter === "org_wide"
+                              ? "bg-[#0f172a] text-white border-[#0f172a] font-black"
+                              : "bg-background text-muted-foreground border-border hover:text-foreground font-bold"
+                          )}
+                        >
+                          <Globe className="w-3 h-3 text-sky-500 shrink-0" />
+                          <span>全編成連携</span>
+                          <span
+                            className={cn(
+                              "text-[10px] font-black",
+                              memberFilter === "org_wide"
+                                ? "text-sky-300"
+                                : "text-muted-foreground/80"
+                            )}
+                          >
+                            {memberFilterSummary.orgWideCount}
+                          </span>
+                        </button>
+                      )}
+
+                      {(memberFilterSummary.attendanceExcludedCount > 0 ||
+                        memberFilter === "attendance_excluded") && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setMemberFilter((prev) =>
+                              prev === "attendance_excluded"
+                                ? "all"
+                                : "attendance_excluded"
+                            )
+                          }
+                          className={cn(
+                            "h-7 px-2.5 rounded-xl border text-[11px] inline-flex items-center gap-1 shrink-0 transition-colors cursor-pointer",
+                            memberFilter === "attendance_excluded"
+                              ? "bg-[#0f172a] text-white border-[#0f172a] font-black"
+                              : "bg-background text-muted-foreground border-border hover:text-foreground font-bold"
+                          )}
+                        >
+                          <CalendarOff className="w-3 h-3 text-slate-500 shrink-0" />
+                          <span>出欠対象外</span>
+                          <span
+                            className={cn(
+                              "text-[10px] font-black",
+                              memberFilter === "attendance_excluded"
+                                ? "text-slate-300"
+                                : "text-muted-foreground/80"
+                            )}
+                          >
+                            {memberFilterSummary.attendanceExcludedCount}
+                          </span>
+                        </button>
+                      )}
+
                       {(memberFilterSummary.unlinkedCount > 0 ||
                         memberFilter === "unlinked") && (
                         <button
@@ -2612,6 +2808,20 @@ function LiffAdminDashboardContent() {
                                         {!isLinked && (
                                           <span className="px-1.5 py-0.2 rounded bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/35 text-[9.5px] font-black shrink-0">
                                             未連携
+                                          </span>
+                                        )}
+
+                                        {member.isOrgWide && (
+                                          <span className="px-1.5 py-0.2 rounded bg-sky-500/12 text-sky-700 dark:text-sky-300 border border-sky-500/30 text-[9.5px] font-black inline-flex items-center gap-0.5 shrink-0">
+                                            <Globe className="w-2.5 h-2.5 shrink-0" />
+                                            <span>全編成連携</span>
+                                          </span>
+                                        )}
+
+                                        {member.isAttendanceTarget === false && (
+                                          <span className="px-1.5 py-0.2 rounded bg-slate-500/15 text-slate-700 dark:text-slate-300 border border-slate-500/35 text-[9.5px] font-black inline-flex items-center gap-0.5 shrink-0">
+                                            <CalendarOff className="w-2.5 h-2.5 shrink-0" />
+                                            <span>出欠対象外</span>
                                           </span>
                                         )}
 
@@ -3576,6 +3786,269 @@ function LiffAdminDashboardContent() {
                   </div>
                 </div>
 
+                {/* チーム全体連携・出欠対象の設定 */}
+                <div className="p-3 rounded-xl bg-muted/40 border border-border space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <Globe className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
+                      <span className="text-[11px] font-black text-foreground">
+                        チーム全体連携・出欠対象の設定
+                      </span>
+                    </div>
+                    <span className="text-[10px] font-bold text-muted-foreground shrink-0">
+                      編成をまたぐスタッフ等向け
+                    </span>
+                  </div>
+
+                  {/* ① 所属・連携範囲（この編成のみ / チーム全体） */}
+                  <div className="space-y-1.5">
+                    <label className="block text-[10.5px] font-black text-foreground">
+                      チーム編成をまたぐ連携
+                    </label>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setFormIsOrgWide(false)}
+                        className={cn(
+                          "px-2.5 py-2 rounded-xl border text-left transition-colors cursor-pointer",
+                          !formIsOrgWide
+                            ? "bg-[#0f172a] text-white border-[#0f172a] font-black"
+                            : "bg-card text-foreground border-border hover:bg-muted font-bold"
+                        )}
+                      >
+                        <div className="text-[11px] leading-tight">
+                          この編成のみ
+                        </div>
+                        <div
+                          className={cn(
+                            "text-[9.5px] mt-0.5",
+                            !formIsOrgWide
+                              ? "text-slate-300 font-bold"
+                              : "text-muted-foreground font-semibold"
+                          )}
+                        >
+                          現在の編成だけで管理
+                        </div>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setFormIsOrgWide(true)}
+                        className={cn(
+                          "px-2.5 py-2 rounded-xl border text-left transition-colors cursor-pointer",
+                          formIsOrgWide
+                            ? "bg-sky-600 text-white border-sky-600 font-black"
+                            : "bg-card text-foreground border-border hover:bg-muted font-bold"
+                        )}
+                      >
+                        <div className="text-[11px] leading-tight flex items-center gap-1">
+                          <Globe className="w-3 h-3 shrink-0" />
+                          <span>チーム全体へ連携</span>
+                        </div>
+                        <div
+                          className={cn(
+                            "text-[9.5px] mt-0.5",
+                            formIsOrgWide
+                              ? "text-sky-100 font-bold"
+                              : "text-muted-foreground font-semibold"
+                          )}
+                        >
+                          全編成＆今後の新編成へ自動同期
+                        </div>
+                      </button>
+                    </div>
+                    <p className="text-[10px] font-bold text-muted-foreground leading-relaxed">
+                      {otherManageableSquads.length > 0
+                        ? formIsOrgWide
+                          ? `ONにすると、同じクラブの他${otherManageableSquads.length}編成（および今後追加する新編成）へ氏名・役職・LINE連携を自動同期します。`
+                          : "代表・総監督・事務局など複数編成をまたぐメンバーは「チーム全体へ連携」をONにすると一括管理できます。"
+                        : "現在は1編成のみですが、ONにしておくと今後Bチームや次年度などの新編成を追加した際に自動で連携されます。"}
+                    </p>
+
+                    {Boolean(editingMember?.isOrgWide) &&
+                      !formIsOrgWide &&
+                      otherManageableSquads.length > 0 && (
+                        <label className="mt-1 p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/35 flex items-start gap-2 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={formRemoveFromSiblingSquads}
+                            onChange={(e) =>
+                              setFormRemoveFromSiblingSquads(e.target.checked)
+                            }
+                            className="mt-0.5 w-4 h-4 accent-amber-600 shrink-0"
+                          />
+                          <span className="text-[10.5px] font-bold text-foreground leading-relaxed">
+                            連携中の他編成（{otherManageableSquads.length}編成）からもこのメンバーを削除する
+                            <span className="block text-[9.5px] text-muted-foreground">
+                              ※オフのまま保存すると、他編成の既存データは残したまま自動同期だけを解除します
+                            </span>
+                          </span>
+                        </label>
+                      )}
+                  </div>
+
+                  {/* ② この編成の出欠対象 */}
+                  <div className="pt-2.5 border-t border-border space-y-1.5">
+                    <label className="block text-[10.5px] font-black text-foreground">
+                      この編成での出欠対象（通常予定・出欠一覧表）
+                    </label>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setFormIsAttendanceTarget(true)}
+                        className={cn(
+                          "px-2.5 py-2 rounded-xl border text-left transition-colors cursor-pointer",
+                          formIsAttendanceTarget
+                            ? "bg-teal-600 text-white border-teal-600 font-black"
+                            : "bg-card text-foreground border-border hover:bg-muted font-bold"
+                        )}
+                      >
+                        <div className="text-[11px] leading-tight">
+                          出欠対象にする（標準）
+                        </div>
+                        <div
+                          className={cn(
+                            "text-[9.5px] mt-0.5",
+                            formIsAttendanceTarget
+                              ? "text-teal-100 font-bold"
+                              : "text-muted-foreground font-semibold"
+                          )}
+                        >
+                          出欠表・未回答カウントに含める
+                        </div>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setFormIsAttendanceTarget(false)}
+                        className={cn(
+                          "px-2.5 py-2 rounded-xl border text-left transition-colors cursor-pointer",
+                          !formIsAttendanceTarget
+                            ? "bg-slate-700 text-white border-slate-700 font-black"
+                            : "bg-card text-foreground border-border hover:bg-muted font-bold"
+                        )}
+                      >
+                        <div className="text-[11px] leading-tight flex items-center gap-1">
+                          <CalendarOff className="w-3 h-3 shrink-0" />
+                          <span>出欠対象外（回答不要）</span>
+                        </div>
+                        <div
+                          className={cn(
+                            "text-[9.5px] mt-0.5",
+                            !formIsAttendanceTarget
+                              ? "text-slate-200 font-bold"
+                              : "text-muted-foreground font-semibold"
+                          )}
+                        >
+                          出欠表・未回答から除外
+                        </div>
+                      </button>
+                    </div>
+                    <p className="text-[10px] font-bold text-muted-foreground leading-relaxed">
+                      ※対象外にしても、お知らせの既読確認や特別行事・アンケート（忘年会・総会など）は従来通り対象となります。
+                    </p>
+                  </div>
+
+                  {/* ③ チーム全体連携ON時の他編成ごとの出欠対象設定 */}
+                  {formIsOrgWide && otherManageableSquads.length > 0 && (
+                    <div className="pt-2.5 border-t border-border space-y-2">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <span className="text-[10.5px] font-black text-foreground">
+                          他編成での出欠対象（編成ごとに個別設定）
+                        </span>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const next: Record<string, boolean> = {};
+                              for (const sq of otherManageableSquads) {
+                                next[sq.id] = true;
+                              }
+                              setFormSiblingAttendanceTargets(next);
+                            }}
+                            className="px-2 py-0.5 rounded-md border border-border bg-card hover:bg-muted text-[9.5px] font-black text-teal-700 dark:text-teal-300 cursor-pointer"
+                          >
+                            すべて対象
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const next: Record<string, boolean> = {};
+                              for (const sq of otherManageableSquads) {
+                                next[sq.id] = false;
+                              }
+                              setFormSiblingAttendanceTargets(next);
+                            }}
+                            className="px-2 py-0.5 rounded-md border border-border bg-card hover:bg-muted text-[9.5px] font-black text-muted-foreground hover:text-foreground cursor-pointer"
+                          >
+                            すべて対象外
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="rounded-xl border border-border bg-card divide-y divide-border overflow-hidden">
+                        {otherManageableSquads.map((sq) => {
+                          const isTargetInSq = Boolean(
+                            formSiblingAttendanceTargets[sq.id]
+                          );
+                          return (
+                            <div
+                              key={sq.id}
+                              className="px-2.5 py-2 flex items-center justify-between gap-2"
+                            >
+                              <div className="min-w-0">
+                                <div className="text-[11px] font-black text-foreground truncate">
+                                  {sq.name}
+                                </div>
+                                <div className="text-[9.5px] font-bold text-muted-foreground">
+                                  {sq.year}年度
+                                  {sq.tier ? ` / ${sq.tier}` : ""}
+                                </div>
+                              </div>
+                              <div className="inline-flex rounded-lg border border-border bg-muted/60 p-0.5 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setFormSiblingAttendanceTargets((prev) => ({
+                                      ...prev,
+                                      [sq.id]: true,
+                                    }))
+                                  }
+                                  className={cn(
+                                    "px-2 py-1 rounded-md text-[10px] font-black transition-colors cursor-pointer",
+                                    isTargetInSq
+                                      ? "bg-teal-600 text-white"
+                                      : "text-muted-foreground hover:text-foreground"
+                                  )}
+                                >
+                                  対象
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setFormSiblingAttendanceTargets((prev) => ({
+                                      ...prev,
+                                      [sq.id]: false,
+                                    }))
+                                  }
+                                  className={cn(
+                                    "px-2 py-1 rounded-md text-[10px] font-black transition-colors cursor-pointer",
+                                    !isTargetInSq
+                                      ? "bg-slate-700 text-white"
+                                      : "text-muted-foreground hover:text-foreground"
+                                  )}
+                                >
+                                  対象外
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
                 {/* 選手の紐付け設定（お子様の親子紐付け ／ 選手本人データの紐付け） */}
                 {rosterPlayers.length === 0 ? (
                   <div className="p-2.5 rounded-xl bg-muted/35 border border-border text-[11px] font-bold text-muted-foreground">
@@ -3963,6 +4436,7 @@ function LiffAdminDashboardContent() {
                     onClick={() => {
                       const target = editingMember;
                       setIsMemberModalOpen(false);
+                      setDeleteAllSquads(false);
                       setDeletingMember(target);
                     }}
                     className="h-10 px-3 rounded-xl border border-rose-500/35 bg-rose-500/10 hover:bg-rose-600 text-rose-600 dark:text-rose-400 hover:text-white hover:border-rose-600 text-xs font-black inline-flex items-center gap-1 cursor-pointer transition-colors"
@@ -4028,13 +4502,30 @@ function LiffAdminDashboardContent() {
                   <X className="w-4 h-4" />
                 </button>
               </div>
-              <div className="p-4 space-y-1.5 text-xs">
+              <div className="p-4 space-y-2.5 text-xs">
                 <p className="font-black text-foreground">
                   「{deletingMember.name}」さんをこのチーム名簿から削除しますか？
                 </p>
                 <p className="text-[11px] font-bold text-muted-foreground leading-relaxed">
                   手動登録とLINE参加の重複整理であれば、削除ではなく「LINE重複統合」を使うと過去の出欠・車両データを引き継げます。
                 </p>
+                {deletingMember.isOrgWide &&
+                  otherManageableSquads.length > 0 && (
+                    <label className="p-2.5 rounded-xl bg-rose-500/8 border border-rose-500/30 flex items-start gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={deleteAllSquads}
+                        onChange={(e) => setDeleteAllSquads(e.target.checked)}
+                        className="mt-0.5 w-4 h-4 accent-rose-600 shrink-0"
+                      />
+                      <span className="text-[11px] font-bold text-foreground leading-relaxed">
+                        連携中の他編成（{otherManageableSquads.length}編成）からもまとめて削除する
+                        <span className="block text-[10px] text-muted-foreground">
+                          ※オフの場合はこの編成からのみ削除し、他編成のデータは残ります
+                        </span>
+                      </span>
+                    </label>
+                  )}
               </div>
               <div className="px-4 pt-3 pb-[max(env(safe-area-inset-bottom),20px)] sm:pb-3.5 border-t border-border bg-card flex items-center justify-end gap-2">
                 <button

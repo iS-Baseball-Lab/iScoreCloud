@@ -1813,6 +1813,7 @@ async function loadDirectChatTeamSnapshot(params: {
         role: teamMembers.role,
         subRoles: teamMembers.subRoles,
         status: teamMembers.status,
+        isAttendanceTarget: teamMembers.isAttendanceTarget,
       })
       .from(teamMembers)
       .where(eq(teamMembers.teamId, team.id))
@@ -1932,6 +1933,7 @@ async function loadDirectChatTeamSnapshot(params: {
   }
   for (const om of ownMembers) {
     if (om.memberType === "player") continue;
+    if (om.isAttendanceTarget === false) continue;
     familyTargets.push({
       kind: "m",
       id: om.id,

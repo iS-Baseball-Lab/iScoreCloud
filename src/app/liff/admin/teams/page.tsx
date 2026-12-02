@@ -1023,7 +1023,7 @@ export default function LiffAdminTeamsPage() {
                       現在の監督・IT管理者・コーチ陣を自動引き継ぎ
                     </span>
                     <span className="block text-[11px] font-bold text-muted-foreground">
-                      チェックを入れると、指導者スタッフが再招待不要ですぐ新編成を閲覧・管理できます
+                      ※「チーム全体連携 ON」のメンバーはチェック有無にかかわらず自動で新編成へ連携されます。チェックを入れると、その他の指導者スタッフも新編成へ引き継ぎます。
                     </span>
                   </span>
                 </label>

@@ -309,6 +309,14 @@ export interface RosterTeamMemberRow {
   role?: string | null;
   subRoles?: string | null;
   status?: string | null;
+  isAttendanceTarget?: boolean | number | null;
+}
+
+export function isMemberAttendanceTarget(
+  member: { isAttendanceTarget?: boolean | number | null } | null | undefined
+): boolean {
+  if (!member) return true;
+  return member.isAttendanceTarget !== false && member.isAttendanceTarget !== 0;
 }
 
 export interface RosterParentChildRow {
@@ -326,6 +334,7 @@ export interface ClassifiedTeamAttendanceRosters {
   onLeaveMotherIds: Set<string>;
   onLeaveFatherIds: Set<string>;
   onLeaveMemberIds: Set<string>;
+  excludedAttendanceMemberIds: Set<string>;
   parentToChildrenMap: Map<string, string[]>;
   memberIdByUserId: Map<string, string>;
   playerIdByUserId: Map<string, string>;
@@ -400,6 +409,7 @@ export function buildParentToChildrenMap(params: {
  * 出欠一覧表（`/api/liff/attendance-matrix`）と100%同一ルールで
  * 指定日（`dateKey`: YYYY-MM-DD）時点のチーム在籍メンバーを「選手 / 母 / 父 / スタッフ」に分類する（O(N)・DBクエリゼロ）
  * ※お子様が全員休部期間中（`on_leave`）の父母は `onLeaveMotherIds` / `onLeaveFatherIds` に分類し未回答カウントから自動除外する。
+ * ※出欠対象外（`isAttendanceTarget === false`）のメンバーも集計・未回答カウントから自動除外する。
  */
 export function classifyTeamAttendanceRosters(params: {
   players: RosterPlayerRow[];
@@ -412,6 +422,7 @@ export function classifyTeamAttendanceRosters(params: {
   const onLeaveMotherIds = new Set<string>();
   const onLeaveFatherIds = new Set<string>();
   const onLeaveMemberIds = new Set<string>();
+  const excludedAttendanceMemberIds = new Set<string>();
   const playerIds: string[] = [];
   const playerIdByUserId = new Map<string, string>();
 
@@ -439,9 +450,17 @@ export function classifyTeamAttendanceRosters(params: {
     relations: params.relations,
   });
 
-  const activeAdults = params.teamMembers.filter(
+  const allActiveAdults = params.teamMembers.filter(
     (m) => (m.status === "active" || !m.status) && m.memberType !== "player"
   );
+  const activeAdults: RosterTeamMemberRow[] = [];
+  for (const m of allActiveAdults) {
+    if (!isMemberAttendanceTarget(m)) {
+      excludedAttendanceMemberIds.add(m.id);
+      continue;
+    }
+    activeAdults.push(m);
+  }
 
   const memberIdByUserId = new Map<string, string>();
   for (const m of activeAdults) {
@@ -519,6 +538,7 @@ export function classifyTeamAttendanceRosters(params: {
     onLeaveMotherIds,
     onLeaveFatherIds,
     onLeaveMemberIds,
+    excludedAttendanceMemberIds,
     parentToChildrenMap,
     memberIdByUserId,
     playerIdByUserId,

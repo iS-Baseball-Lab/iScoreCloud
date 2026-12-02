@@ -53,6 +53,7 @@ import {
 } from '@/db/schema'
 import { desc, eq, and, inArray, sql } from 'drizzle-orm'
 import { parsePlayerProfileDetails } from '@/lib/liff/player-profile-schema'
+import { propagateOrgWideMembersToNewSquad } from '@/lib/liff/org-member-sync'
 import { deleteR2UrlsSafely } from '@/lib/r2-cleanup'
 import { purgeR2EdgeCacheKeys } from '@/lib/r2-edge-cache'
 import {
@@ -479,6 +480,17 @@ app.post('/', async (c) => {
       role: initialRole,
       status: 'active',
     })
+    if (body.organizationId) {
+      try {
+        await propagateOrgWideMembersToNewSquad(db, {
+          organizationId: targetOrgId,
+          newTeamId: teamId,
+          alreadyAddedUserIds: new Set<string>([access.sessionUser.id]),
+        })
+      } catch (syncErr) {
+        console.warn('[POST /api/teams] org-wide member propagation warning:', syncErr)
+      }
+    }
     invalidateCallerTeamAccessBurstCache()
     return c.json({ success: true, teamId })
   } catch {

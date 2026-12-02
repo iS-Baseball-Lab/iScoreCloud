@@ -98,6 +98,7 @@ export interface HubTickerServerContext {
   pendingMemberCount: number;
   slogan: string | null;
   myMatchIdentity: LiffMyMatchIdentity | null;
+  isMyAttendanceTarget?: boolean;
 }
 
 export interface HubTickerResolvedItem {
@@ -957,13 +958,16 @@ export function buildHubTickerFeed(
       }
     }
 
-    // 3-B. 未回答の通常活動予定（直近21日以内）
-    const unansweredEvents = effectiveUpcomingEvents.filter((ev) => {
-      if (ev.myStatus !== "pending") return false;
-      if (!ev.dateStr || isDemo) return true;
-      const diff = diffDaysBetweenIsoDates(todayKey, ev.dateStr);
-      return diff !== null && diff >= 0 && diff <= 21;
-    });
+    // 3-B. 未回答の通常活動予定（直近21日以内・出欠対象外のメンバーは除外）
+    const unansweredEvents =
+      serverContext?.isMyAttendanceTarget === false
+        ? []
+        : effectiveUpcomingEvents.filter((ev) => {
+            if (ev.myStatus !== "pending") return false;
+            if (!ev.dateStr || isDemo) return true;
+            const diff = diffDaysBetweenIsoDates(todayKey, ev.dateStr);
+            return diff !== null && diff >= 0 && diff <= 21;
+          });
 
     if (unansweredEvents.length > 0) {
       const firstEv = unansweredEvents[0];

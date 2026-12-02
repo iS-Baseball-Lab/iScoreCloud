@@ -154,11 +154,15 @@ export const teamMembers = sqliteTable('team_members', {
   
   role: text('role').notNull().default('player'), // 例: 'MANAGER'(監督・スコアラー), 'PLAYER'(閲覧のみ), 'pending'(申請中)
   subRoles: text('sub_roles'), // 💡 兼務（マルチロール）用JSON配列文字列 例: '["scorer", "parent"]'
+  isOrgWide: integer('is_org_wide', { mode: 'boolean' }).notNull().default(false), // 🌐 チーム全体（全編成）連携フラグ
+  orgMemberKey: text('org_member_key'), // 🔗 編成をまたぐ同一人物を紐付ける共通キー
+  isAttendanceTarget: integer('is_attendance_target', { mode: 'boolean' }).notNull().default(true), // 📋 この編成の通常活動予定の出欠対象フラグ
   status: text("status").notNull().default("active"),
   joinedAt: integer('joined_at', { mode: 'timestamp' }).notNull().default(sql`(strftime('%s', 'now'))`),
 }, (table) => ({
   teamIdx: index("idx_team_members_team_id").on(table.teamId),
   userIdx: index("idx_team_members_user_id").on(table.userId),
+  orgMemberKeyIdx: index("idx_team_members_org_key").on(table.orgMemberKey),
 }));
 
 export const teamRoleSettings = sqliteTable('team_role_settings', {
