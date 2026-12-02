@@ -5,11 +5,16 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { createPortal } from "react-dom";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
+import { Reorder, useDragControls } from "motion/react";
 import { toast } from "sonner";
 import {
+  ArrowDown,
   ArrowRightLeft,
+  ArrowUp,
+  ArrowUpDown,
   Building2,
   Check,
+  GripVertical,
   Image as ImageIcon,
   Layers,
   Loader2,
@@ -35,6 +40,11 @@ import {
   peekLiffApiCache,
 } from "@/lib/liff/api-cache";
 import { navigateToLiffRoot } from "@/lib/liff/navigation";
+import {
+  SQUAD_SORT_PRESETS,
+  sortSquadsByPreset,
+  type SquadSortPreset,
+} from "@/lib/liff/squad-sort";
 
 const CATEGORY_OPTIONS = [
   { value: "gakudou", label: "学童野球（小学生・軟式）" },
@@ -68,6 +78,104 @@ function readStoredTeamIdFallback(): string {
   } catch {
     return "demo-team";
   }
+}
+
+function SortableSquadRow({
+  squad,
+  index,
+  total,
+  onMoveUp,
+  onMoveDown,
+}: {
+  squad: AdminSquadItem;
+  index: number;
+  total: number;
+  onMoveUp: () => void;
+  onMoveDown: () => void;
+}) {
+  const controls = useDragControls();
+  const isFirst = index === 0;
+  const isLast = index === total - 1;
+
+  return (
+    <Reorder.Item
+      as="div"
+      value={squad}
+      id={squad.id}
+      dragListener={false}
+      dragControls={controls}
+      className={`p-2.5 sm:p-3 rounded-xl border flex items-center justify-between gap-2 select-none ${
+        squad.isCurrent
+          ? "border-primary bg-primary/5"
+          : "border-border bg-card"
+      }`}
+      whileDrag={{
+        scale: 1.015,
+        boxShadow:
+          "0 10px 25px -5px rgba(15, 23, 42, 0.22), 0 8px 10px -6px rgba(15, 23, 42, 0.15)",
+        borderColor: "var(--primary)",
+        zIndex: 50,
+      }}
+    >
+      <div className="flex items-center gap-2 min-w-0 flex-1">
+        <div
+          onPointerDown={(e) => controls.start(e)}
+          className="p-1.5 -ml-1 text-muted-foreground hover:text-foreground active:text-primary cursor-grab active:cursor-grabbing touch-none shrink-0 rounded-lg hover:bg-muted"
+          title="ドラッグして並び替え"
+          aria-label={`${squad.name}をドラッグして並び替え`}
+        >
+          <GripVertical className="w-4 h-4" />
+        </div>
+
+        <span
+          className={`w-6 h-6 rounded-lg text-[11px] font-black flex items-center justify-center shrink-0 tabular-nums ${
+            squad.isCurrent
+              ? "bg-primary text-primary-foreground"
+              : "bg-[#0f172a] text-white"
+          }`}
+        >
+          {index + 1}
+        </span>
+
+        <div className="min-w-0 flex-1 space-y-0.5">
+          <div className="flex items-center gap-1.5 flex-wrap">
+            {squad.isCurrent && (
+              <span className="px-1.5 py-0.5 rounded bg-primary text-primary-foreground text-[9.5px] font-black">
+                選択中
+              </span>
+            )}
+            <span className="px-1.5 py-0.5 rounded bg-muted text-foreground border border-border text-[9.5px] font-black tabular-nums">
+              {squad.year}年度 / {squad.tier || "A"}
+            </span>
+          </div>
+          <p className="text-xs sm:text-sm font-black text-foreground truncate">
+            {squad.name}
+          </p>
+        </div>
+      </div>
+
+      <div className="flex items-center gap-1 shrink-0">
+        <button
+          type="button"
+          disabled={isFirst}
+          onClick={onMoveUp}
+          aria-label={`${squad.name}を1つ上へ`}
+          className="w-8 h-8 rounded-lg border border-border bg-background hover:bg-muted text-foreground flex items-center justify-center cursor-pointer disabled:opacity-30 disabled:pointer-events-none active:scale-90 transition-all"
+        >
+          <ArrowUp className="w-3.5 h-3.5" />
+        </button>
+        <button
+          type="button"
+          disabled={isLast}
+          onClick={onMoveDown}
+          aria-label={`${squad.name}を1つ下へ`}
+          className="w-8 h-8 rounded-lg border border-border bg-background hover:bg-muted text-foreground flex items-center justify-center cursor-pointer disabled:opacity-30 disabled:pointer-events-none active:scale-90 transition-all"
+        >
+          <ArrowDown className="w-3.5 h-3.5" />
+        </button>
+      </div>
+    </Reorder.Item>
+  );
 }
 
 export default function LiffAdminTeamsPage() {
@@ -177,6 +285,17 @@ export default function LiffAdminTeamsPage() {
   );
   const [newClubGround, setNewClubGround] = useState("");
   const [isCreatingClub, setIsCreatingClub] = useState(false);
+
+  // クラブ内編成の並び順設定モード
+  const [isReorderingSquads, setIsReorderingSquads] = useState(false);
+  const [draftOrderedSquads, setDraftOrderedSquads] = useState<AdminSquadItem[]>(
+    []
+  );
+  const [activeSortPreset, setActiveSortPreset] =
+    useState<SquadSortPreset | null>(null);
+  const [isSavingSquadOrder, setIsSavingSquadOrder] = useState(false);
+  const squadListSectionRef = useRef<HTMLElement | null>(null);
+  const autoOpenedSortQueryRef = useRef(false);
 
   const hydrateFormFromResponse = useCallback((res: AdminTeamsResponse) => {
     setOrgName(res.organization.name || "");
@@ -498,6 +617,130 @@ export default function LiffAdminTeamsPage() {
     }
   };
 
+  // チーム切替時に並び替えモードを安全にリセット
+  useEffect(() => {
+    setIsReorderingSquads(false);
+    setDraftOrderedSquads([]);
+    setActiveSortPreset(null);
+  }, [teamId]);
+
+  // ヘッダー等から `?sort=1` で遷移した場合、自動で並び替えモードを開き編成一覧へフォーカス
+  useEffect(() => {
+    if (autoOpenedSortQueryRef.current) return;
+    if (typeof window === "undefined") return;
+    const squads = data?.siblingSquads || [];
+    if (squads.length <= 1) return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("sort") !== "1") return;
+    autoOpenedSortQueryRef.current = true;
+    setDraftOrderedSquads([...squads]);
+    setActiveSortPreset(null);
+    setIsReorderingSquads(true);
+    requestAnimationFrame(() => {
+      squadListSectionRef.current?.scrollIntoView({
+        behavior: "smooth",
+        block: "start",
+      });
+    });
+  }, [data?.siblingSquads]);
+
+  const handleOpenSquadReorder = () => {
+    const squads = data?.siblingSquads || [];
+    if (squads.length <= 1) return;
+    setDraftOrderedSquads([...squads]);
+    setActiveSortPreset(null);
+    setIsReorderingSquads(true);
+  };
+
+  const handleCancelSquadReorder = () => {
+    setIsReorderingSquads(false);
+    setDraftOrderedSquads([]);
+    setActiveSortPreset(null);
+  };
+
+  const handleApplySortPreset = (preset: SquadSortPreset) => {
+    setDraftOrderedSquads((prev) => sortSquadsByPreset(prev, preset));
+    setActiveSortPreset(preset);
+  };
+
+  const handleMoveDraftSquad = (index: number, delta: -1 | 1) => {
+    setDraftOrderedSquads((prev) => {
+      const targetIndex = index + delta;
+      if (targetIndex < 0 || targetIndex >= prev.length) return prev;
+      const next = [...prev];
+      const [moved] = next.splice(index, 1);
+      next.splice(targetIndex, 0, moved);
+      return next;
+    });
+    setActiveSortPreset(null);
+  };
+
+  const handleSaveSquadOrder = async () => {
+    if (draftOrderedSquads.length === 0) return;
+    setIsSavingSquadOrder(true);
+    try {
+      const orderedTeamIds = draftOrderedSquads.map((sq) => sq.id);
+      const res = await fetch("/api/liff/admin/mgmt/teams/sort-order", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          teamId,
+          userId: profile?.userId || undefined,
+          orderedTeamIds,
+        }),
+      });
+      const json = (await res.json()) as {
+        success: boolean;
+        isDemo?: boolean;
+        message?: string;
+        error?: string;
+      };
+      if (!res.ok || !json.success) {
+        toast.error(json.error || "並び順の保存に失敗しました");
+        return;
+      }
+
+      if (json.isDemo || isDemo) {
+        setData((prev) => {
+          if (!prev) return prev;
+          const updated = draftOrderedSquads.map((sq, idx) => ({
+            ...sq,
+            sortOrder: idx,
+          }));
+          return { ...prev, siblingSquads: updated };
+        });
+        setIsReorderingSquads(false);
+        setDraftOrderedSquads([]);
+        setActiveSortPreset(null);
+        toast.success(
+          json.message || "チーム編成の並び順を保存しました（デモ）"
+        );
+        return;
+      }
+
+      invalidateLiffApiCache();
+      await Promise.all([refreshTeams(), loadTeamsData(true)]);
+      setIsReorderingSquads(false);
+      setDraftOrderedSquads([]);
+      setActiveSortPreset(null);
+      toast.success(
+        "チーム編成の並び順を保存しました！ヘッダーのチーム切替にも反映されます"
+      );
+    } catch {
+      toast.error("通信エラーにより並び順を保存できませんでした");
+    } finally {
+      setIsSavingSquadOrder(false);
+    }
+  };
+
+  const hasSquadOrderChanged = useMemo(() => {
+    const currentList = data?.siblingSquads || [];
+    if (!isReorderingSquads || draftOrderedSquads.length !== currentList.length) {
+      return false;
+    }
+    return draftOrderedSquads.some((sq, idx) => sq.id !== currentList[idx]?.id);
+  }, [data?.siblingSquads, draftOrderedSquads, isReorderingSquads]);
+
   const canManage = data
     ? Boolean(data.canManage)
     : canManageCurrentTeam(currentTeam, isDemo);
@@ -505,7 +748,7 @@ export default function LiffAdminTeamsPage() {
   return (
     <AdminMgmtShell
       title="チーム・編成管理"
-      subtitle="クラブ基本情報・A/B編成の追加・切替"
+      subtitle="クラブ基本情報・A/B編成の追加・並び順・切替"
       icon={
         <span className="w-8 h-8 rounded-xl bg-primary/12 text-primary flex items-center justify-center font-black">
           <Building2 className="w-4 h-4" />
@@ -782,102 +1025,245 @@ export default function LiffAdminTeamsPage() {
       </section>
 
       {/* ==================== 2. クラブ内の編成一覧（Aチーム・Bチーム・年度別） ==================== */}
-      <section className="rounded-2xl border border-border bg-card shadow-xs overflow-hidden">
-        <div className="px-4 py-2.5 bg-[#0f172a] text-slate-50 border-b-[3px] border-teal-500 flex items-center justify-between gap-2">
+      <section
+        ref={squadListSectionRef}
+        className="rounded-2xl border border-border bg-card shadow-xs overflow-hidden scroll-mt-20"
+      >
+        <div className="px-4 py-2.5 bg-[#0f172a] text-slate-50 border-b-[3px] border-teal-500 flex items-center justify-between gap-2 flex-wrap">
           <div className="flex items-center gap-2 min-w-0">
             <Layers className="w-4 h-4 text-teal-400 shrink-0" />
             <h2 className="text-sm font-black text-white truncate">
               2. クラブ内の編成一覧（{data?.siblingSquads.length || 1}編成）
             </h2>
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              setNewSquadName(`${new Date().getFullYear()}年度 Bチーム`);
-              setNewSquadManager(managerName);
-              setNewSquadGround(homeGround);
-              setIsAddSquadOpen(true);
-            }}
-            className="px-2.5 py-1 rounded-lg bg-teal-500 text-slate-950 text-[11px] font-black flex items-center gap-1 cursor-pointer shrink-0"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>編成を追加</span>
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {(data?.siblingSquads.length || 0) > 1 && canManage && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (isReorderingSquads) {
+                    handleCancelSquadReorder();
+                  } else {
+                    handleOpenSquadReorder();
+                  }
+                }}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-black flex items-center gap-1 cursor-pointer transition-colors ${
+                  isReorderingSquads
+                    ? "bg-amber-500 text-slate-950"
+                    : "bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-600"
+                }`}
+              >
+                <ArrowUpDown className="w-3.5 h-3.5" />
+                <span>{isReorderingSquads ? "並び替え中" : "並び順変更"}</span>
+              </button>
+            )}
+            {!isReorderingSquads && (
+              <button
+                type="button"
+                onClick={() => {
+                  setNewSquadName(`${new Date().getFullYear()}年度 Bチーム`);
+                  setNewSquadManager(managerName);
+                  setNewSquadGround(homeGround);
+                  setIsAddSquadOpen(true);
+                }}
+                className="px-2.5 py-1 rounded-lg bg-teal-500 hover:bg-teal-400 text-slate-950 text-[11px] font-black flex items-center gap-1 cursor-pointer shrink-0 transition-colors"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>編成を追加</span>
+              </button>
+            )}
+          </div>
         </div>
 
-        <div className="p-4 space-y-2.5">
-          <p className="text-[11px] font-bold text-muted-foreground leading-relaxed">
-            Aチーム（上級生）・Bチーム（育成・低学年）や次年度の新体制を別編成として追加し、同じクラブ内で切り替えながら運用できます。
-          </p>
-
-          <div className="space-y-2">
-            {(data?.siblingSquads || []).map((sq) => {
-              const canDelete =
-                (data?.siblingSquads.length || 0) > 1 && sq.matchCount === 0;
-              return (
-                <div
-                  key={sq.id}
-                  className={`p-3 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 ${
-                    sq.isCurrent
-                      ? "border-primary bg-primary/5"
-                      : "border-border bg-background"
-                  }`}
-                >
-                  <div className="space-y-1 min-w-0">
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      {sq.isCurrent && (
-                        <span className="px-2 py-0.5 rounded bg-primary text-primary-foreground text-[10px] font-black">
-                          選択中
-                        </span>
-                      )}
-                      <span className="px-2 py-0.5 rounded bg-muted text-foreground border border-border text-[10px] font-black tabular-nums">
-                        {sq.year}年度 / {sq.tier || "A"}
-                      </span>
-                      <h3 className="text-xs sm:text-sm font-black text-foreground truncate">
-                        {sq.name}
-                      </h3>
-                    </div>
-                    <div className="flex items-center gap-3 text-[11px] font-bold text-muted-foreground flex-wrap">
-                      <span className="inline-flex items-center gap-1">
-                        <Users className="w-3 h-3" />
-                        選手 {sq.playerCount}名 ・ メンバー {sq.memberCount}名
-                      </span>
-                      <span>試合記録 {sq.matchCount}件</span>
-                      {sq.managerName && <span>監督: {sq.managerName}</span>}
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    {!sq.isCurrent && (
-                      <button
-                        type="button"
-                        onClick={() => handleSwitchSquad(sq)}
-                        className="h-8 px-3 rounded-lg bg-[#0f172a] hover:bg-slate-800 text-white text-xs font-black flex items-center gap-1 cursor-pointer"
-                      >
-                        <ArrowRightLeft className="w-3.5 h-3.5 text-teal-400" />
-                        <span>この編成へ切替</span>
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      disabled={!canDelete}
-                      onClick={() => setDeletingSquad(sq)}
-                      title={
-                        !canDelete
-                          ? sq.matchCount > 0
-                            ? "試合記録がある編成は削除できません"
-                            : "クラブ最後の1編成は削除できません"
-                          : "未使用の編成を削除"
-                      }
-                      className="h-8 w-8 rounded-lg border border-border bg-card hover:bg-rose-600 text-muted-foreground hover:text-white flex items-center justify-center cursor-pointer disabled:opacity-35 disabled:pointer-events-none transition-colors"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
+        <div className="p-4 space-y-3">
+          {isReorderingSquads ? (
+            <>
+              <div className="p-3 rounded-xl bg-[#eef2f6] dark:bg-muted/50 border border-border space-y-2">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span className="text-[11px] font-black text-foreground flex items-center gap-1.5">
+                    <ArrowUpDown className="w-3.5 h-3.5 text-teal-600" />
+                    <span>クイック一括並び替え</span>
+                  </span>
+                  <span className="text-[10px] font-bold text-muted-foreground">
+                    1タップで整列後に手動微調整も可能
+                  </span>
                 </div>
-              );
-            })}
-          </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {SQUAD_SORT_PRESETS.map((preset) => {
+                    const isActive = activeSortPreset === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => handleApplySortPreset(preset.id)}
+                        title={preset.description}
+                        className={`px-2.5 py-1.5 rounded-lg text-[11px] font-black border cursor-pointer transition-colors ${
+                          isActive
+                            ? "border-primary bg-primary text-primary-foreground"
+                            : "border-border bg-card text-foreground hover:bg-muted"
+                        }`}
+                      >
+                        {preset.shortLabel}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <p className="text-[11px] font-bold text-muted-foreground leading-relaxed">
+                左のハンドル（⋮⋮）をドラッグ、または右の <span className="font-black text-foreground">↑ / ↓</span> ボタンで順番を調整し、「この並び順を保存する」を押してください。
+              </p>
+
+              <Reorder.Group
+                as="div"
+                axis="y"
+                values={draftOrderedSquads}
+                onReorder={(nextOrder) => {
+                  setDraftOrderedSquads(nextOrder);
+                  setActiveSortPreset(null);
+                }}
+                className="space-y-2"
+              >
+                {draftOrderedSquads.map((sq, idx) => (
+                  <SortableSquadRow
+                    key={sq.id}
+                    squad={sq}
+                    index={idx}
+                    total={draftOrderedSquads.length}
+                    onMoveUp={() => handleMoveDraftSquad(idx, -1)}
+                    onMoveDown={() => handleMoveDraftSquad(idx, 1)}
+                  />
+                ))}
+              </Reorder.Group>
+
+              <div className="p-2.5 rounded-xl bg-muted/60 border border-border text-[11px] font-bold text-muted-foreground leading-relaxed">
+                保存した順番は、ヘッダーのチーム切替・この編成一覧・チーム情報ページ・公式LINEチャットの編成切替メニューすべてに反映されます。
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={isSavingSquadOrder}
+                  onClick={handleCancelSquadReorder}
+                  className="h-10 px-4 rounded-xl border border-border bg-muted hover:bg-muted/80 text-foreground text-xs font-black cursor-pointer disabled:opacity-50 transition-colors"
+                >
+                  キャンセル
+                </button>
+                <button
+                  type="button"
+                  disabled={isSavingSquadOrder}
+                  onClick={() => void handleSaveSquadOrder()}
+                  className="h-10 px-5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-black flex items-center justify-center gap-1.5 shadow-xs cursor-pointer disabled:opacity-50 transition-colors"
+                >
+                  {isSavingSquadOrder ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Check className="w-4 h-4" />
+                  )}
+                  <span>
+                    {hasSquadOrderChanged
+                      ? "この並び順を保存する"
+                      : "現在の並び順で確定保存"}
+                  </span>
+                </button>
+              </div>
+            </>
+          ) : (
+            <>
+              <p className="text-[11px] font-bold text-muted-foreground leading-relaxed">
+                Aチーム（上級生）・Bチーム（育成・低学年）や次年度の新体制を別編成として追加し、同じクラブ内で切り替えながら運用できます。
+                {(data?.siblingSquads.length || 0) > 1 && canManage && (
+                  <span>
+                    {" "}
+                    右上の「並び順変更」から、ヘッダーや一覧での表示順を自由に設定できます。
+                  </span>
+                )}
+              </p>
+
+              <div className="space-y-2">
+                {(data?.siblingSquads || []).map((sq, idx) => {
+                  const canDelete =
+                    (data?.siblingSquads.length || 0) > 1 && sq.matchCount === 0;
+                  return (
+                    <div
+                      key={sq.id}
+                      className={`p-3 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 ${
+                        sq.isCurrent
+                          ? "border-primary bg-primary/5"
+                          : "border-border bg-background"
+                      }`}
+                    >
+                      <div className="flex items-start gap-2.5 min-w-0">
+                        {(data?.siblingSquads.length || 0) > 1 && (
+                          <span
+                            className={`mt-0.5 w-6 h-6 rounded-lg text-[11px] font-black flex items-center justify-center shrink-0 tabular-nums ${
+                              sq.isCurrent
+                                ? "bg-primary text-primary-foreground"
+                                : "bg-muted text-muted-foreground border border-border"
+                            }`}
+                            title={`表示順 ${idx + 1}番目`}
+                          >
+                            {idx + 1}
+                          </span>
+                        )}
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            {sq.isCurrent && (
+                              <span className="px-2 py-0.5 rounded bg-primary text-primary-foreground text-[10px] font-black">
+                                選択中
+                              </span>
+                            )}
+                            <span className="px-2 py-0.5 rounded bg-muted text-foreground border border-border text-[10px] font-black tabular-nums">
+                              {sq.year}年度 / {sq.tier || "A"}
+                            </span>
+                            <h3 className="text-xs sm:text-sm font-black text-foreground truncate">
+                              {sq.name}
+                            </h3>
+                          </div>
+                          <div className="flex items-center gap-3 text-[11px] font-bold text-muted-foreground flex-wrap">
+                            <span className="inline-flex items-center gap-1">
+                              <Users className="w-3 h-3" />
+                              選手 {sq.playerCount}名 ・ メンバー {sq.memberCount}名
+                            </span>
+                            <span>試合記録 {sq.matchCount}件</span>
+                            {sq.managerName && <span>監督: {sq.managerName}</span>}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {!sq.isCurrent && (
+                          <button
+                            type="button"
+                            onClick={() => handleSwitchSquad(sq)}
+                            className="h-8 px-3 rounded-lg bg-[#0f172a] hover:bg-slate-800 text-white text-xs font-black flex items-center gap-1 cursor-pointer"
+                          >
+                            <ArrowRightLeft className="w-3.5 h-3.5 text-teal-400" />
+                            <span>この編成へ切替</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={!canDelete}
+                          onClick={() => setDeletingSquad(sq)}
+                          title={
+                            !canDelete
+                              ? sq.matchCount > 0
+                                ? "試合記録がある編成は削除できません"
+                                : "クラブ最後の1編成は削除できません"
+                              : "未使用の編成を削除"
+                          }
+                          className="h-8 w-8 rounded-lg border border-border bg-card hover:bg-rose-600 text-muted-foreground hover:text-white flex items-center justify-center cursor-pointer disabled:opacity-35 disabled:pointer-events-none transition-colors"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </>
+          )}
         </div>
       </section>
 

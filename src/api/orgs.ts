@@ -39,7 +39,9 @@ import {
   umpireDispatchRecords,
   venues,
 } from '@/db/schema'
+import { ensureAllSchemasOnce } from '@/lib/db-helper'
 import { parsePlayerProfileDetails } from '@/lib/liff/player-profile-schema'
+import { sortSquadsByCustomOrder } from '@/lib/liff/squad-sort'
 import { deleteR2UrlsSafely } from '@/lib/r2-cleanup'
 import { purgeR2EdgeCacheKeys } from '@/lib/r2-edge-cache'
 import {
@@ -197,10 +199,13 @@ app.get('/:orgId/teams', async (c) => {
       return c.json({ error: '権限がありません' }, 403)
     }
 
-    const orgTeams = await db.select()
-      .from(teams)
-      .where(eq(teams.organizationId, orgId))
-      .orderBy(desc(teams.createdAt))
+    await ensureAllSchemasOnce(c.env.DB)
+    const orgTeams = sortSquadsByCustomOrder(
+      await db.select()
+        .from(teams)
+        .where(eq(teams.organizationId, orgId))
+        .orderBy(desc(teams.createdAt))
+    )
 
     const roleUpper = (orgMembership?.role || '').toUpperCase()
     const canSeeAllOrgTeams =
@@ -218,10 +223,13 @@ app.get('/:orgId/teams', async (c) => {
     return c.json(orgTeams.filter((t) => access.canAccessTeam(t.id)))
   }
 
-  const orgTeams = await db.select()
-    .from(teams)
-    .where(eq(teams.organizationId, orgId))
-    .orderBy(desc(teams.createdAt))
+  await ensureAllSchemasOnce(c.env.DB)
+  const orgTeams = sortSquadsByCustomOrder(
+    await db.select()
+      .from(teams)
+      .where(eq(teams.organizationId, orgId))
+      .orderBy(desc(teams.createdAt))
+  )
 
   return c.json(orgTeams)
 })

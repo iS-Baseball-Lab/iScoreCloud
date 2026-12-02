@@ -68,6 +68,7 @@ import {
   unlinkOrgWideMemberFromSiblingSquads,
 } from "@/lib/liff/org-member-sync";
 import { parsePlayerProfileDetails } from "@/lib/liff/player-profile-schema";
+import { sortSquadsByCustomOrder } from "@/lib/liff/squad-sort";
 import { buildLiffAppUrl } from "@/lib/line/chat-bot-shared";
 import {
   clearDefaultLineRichMenu,
@@ -130,6 +131,8 @@ export interface AdminSquadItem {
   homeGround: string;
   tier: string;
   teamType: "regular" | "practice";
+  sortOrder: number | null;
+  createdAt?: string | null;
   playerCount: number;
   memberCount: number;
   matchCount: number;
@@ -497,8 +500,10 @@ liffAdminMgmtRouter.get("/teams", async (c) => {
       managerName: "田中 監督",
       captainId: "demo-p-1",
       homeGround: "多摩川緑地グラウンド",
-      tier: "Aチーム",
+      tier: "A",
       teamType: "regular",
+      sortOrder: 0,
+      createdAt: "2026-01-10T00:00:00.000Z",
       playerCount: 14,
       memberCount: 18,
       matchCount: 12,
@@ -512,8 +517,10 @@ liffAdminMgmtRouter.get("/teams", async (c) => {
       managerName: "高橋 コーチ",
       captainId: null,
       homeGround: "市立第一小グラウンド",
-      tier: "Bチーム",
+      tier: "B",
       teamType: "regular",
+      sortOrder: 1,
+      createdAt: "2026-02-01T00:00:00.000Z",
       playerCount: 11,
       memberCount: 14,
       matchCount: 6,
@@ -557,6 +564,8 @@ liffAdminMgmtRouter.get("/teams", async (c) => {
       homeGround: teams.homeGround,
       tier: teams.tier,
       teamType: teams.teamType,
+      sortOrder: teams.sortOrder,
+      createdAt: teams.createdAt,
       orgName: organizations.name,
       orgShortName: organizations.shortName,
       orgCategory: organizations.category,
@@ -594,8 +603,10 @@ liffAdminMgmtRouter.get("/teams", async (c) => {
       .all(),
   ]);
 
-  const authorizedSiblingTeams = rawSiblingTeams.filter(
-    (st) => st.id === ctx.teamId || Boolean(ctx.access?.canAccessTeam(st.id))
+  const authorizedSiblingTeams = sortSquadsByCustomOrder(
+    rawSiblingTeams.filter(
+      (st) => st.id === ctx.teamId || Boolean(ctx.access?.canAccessTeam(st.id))
+    )
   );
   const siblingIds = authorizedSiblingTeams.map((t) => t.id);
 
@@ -651,6 +662,13 @@ liffAdminMgmtRouter.get("/teams", async (c) => {
     homeGround: st.homeGround || "",
     tier: st.tier || "",
     teamType: st.teamType === "practice" ? "practice" : "regular",
+    sortOrder: typeof st.sortOrder === "number" ? st.sortOrder : null,
+    createdAt:
+      st.createdAt instanceof Date
+        ? st.createdAt.toISOString()
+        : st.createdAt
+        ? String(st.createdAt)
+        : null,
     playerCount: pCountMap.get(st.id) || 0,
     memberCount: mCountMap.get(st.id) || 0,
     matchCount: gCountMap.get(st.id) || 0,
@@ -668,6 +686,13 @@ liffAdminMgmtRouter.get("/teams", async (c) => {
       homeGround: currentRow.homeGround || "",
       tier: currentRow.tier || "",
       teamType: currentRow.teamType === "practice" ? "practice" : "regular",
+      sortOrder: typeof currentRow.sortOrder === "number" ? currentRow.sortOrder : null,
+      createdAt:
+        currentRow.createdAt instanceof Date
+          ? currentRow.createdAt.toISOString()
+          : currentRow.createdAt
+          ? String(currentRow.createdAt)
+          : null,
       playerCount: teamPlayers.length,
       memberCount: 0,
       matchCount: 0,
@@ -902,6 +927,17 @@ liffAdminMgmtRouter.post("/teams/squad", async (c) => {
       ? body.year
       : baseTeam.year || new Date().getFullYear();
 
+  const existingSiblingOrders = await db
+    .select({ sortOrder: teams.sortOrder })
+    .from(teams)
+    .where(eq(teams.organizationId, orgId))
+    .all();
+  const definedOrders = existingSiblingOrders
+    .map((row) => row.sortOrder)
+    .filter((v): v is number => typeof v === "number" && Number.isFinite(v));
+  const nextSortOrder =
+    definedOrders.length > 0 ? Math.max(...definedOrders) + 1 : null;
+
   await db.insert(teams).values({
     id: newTeamId,
     organizationId: orgId,
@@ -913,6 +949,7 @@ liffAdminMgmtRouter.post("/teams/squad", async (c) => {
     homeGround: body.homeGround ? body.homeGround.trim() : baseTeam.homeGround,
     scorebookSymbolRules: baseTeam.scorebookSymbolRules,
     scheduleDefaultTimes: baseTeam.scheduleDefaultTimes,
+    sortOrder: nextSortOrder,
     createdBy: creatorUserId,
     createdAt: new Date(),
   });
@@ -998,6 +1035,138 @@ liffAdminMgmtRouter.post("/teams/squad", async (c) => {
     success: true,
     squadId: newTeamId,
     message: `新しい編成「${squadName}」を作成しました`,
+  });
+});
+
+/**
+ * 同一クラブ内チーム編成一覧のソート順を保存
+ */
+liffAdminMgmtRouter.put("/teams/sort-order", async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as {
+    teamId?: string;
+    userId?: string;
+    orderedTeamIds?: unknown;
+  };
+
+  const resolved = await resolveAdminMgmtContext(c, body.teamId || "", body.userId);
+  if (!resolved.ok) {
+    return c.json({ success: false, error: resolved.error }, resolved.status);
+  }
+  const { ctx } = resolved;
+
+  const rawOrderedIds = Array.isArray(body.orderedTeamIds)
+    ? body.orderedTeamIds
+        .map((id) => (typeof id === "string" ? id.trim() : ""))
+        .filter((id) => id.length > 0)
+    : [];
+
+  if (rawOrderedIds.length === 0) {
+    return c.json(
+      { success: false, error: "並び替える編成IDリストが指定されていません" },
+      400
+    );
+  }
+
+  if (ctx.isDemo) {
+    return c.json({
+      success: true,
+      isDemo: true,
+      orderedTeamIds: Array.from(new Set(rawOrderedIds)),
+      message: "チーム編成の並び順を保存しました（デモ）",
+    });
+  }
+
+  if (!ctx.canManage) {
+    return c.json(
+      { success: false, error: "チーム編成の並び順を変更する権限がありません" },
+      403
+    );
+  }
+
+  const db = drizzle(c.env.DB);
+  const currentTeamRow = await db
+    .select({
+      id: teams.id,
+      organizationId: teams.organizationId,
+    })
+    .from(teams)
+    .where(eq(teams.id, ctx.teamId))
+    .get();
+
+  if (!currentTeamRow) {
+    return c.json({ success: false, error: "チームが見つかりません" }, 404);
+  }
+
+  const siblingRows = currentTeamRow.organizationId
+    ? await db
+        .select({
+          id: teams.id,
+          name: teams.name,
+          year: teams.year,
+          tier: teams.tier,
+          sortOrder: teams.sortOrder,
+          createdAt: teams.createdAt,
+        })
+        .from(teams)
+        .where(eq(teams.organizationId, currentTeamRow.organizationId))
+        .all()
+    : await db
+        .select({
+          id: teams.id,
+          name: teams.name,
+          year: teams.year,
+          tier: teams.tier,
+          sortOrder: teams.sortOrder,
+          createdAt: teams.createdAt,
+        })
+        .from(teams)
+        .where(eq(teams.id, ctx.teamId))
+        .all();
+
+  const sortedExisting = sortSquadsByCustomOrder(siblingRows);
+  const allowedIdSet = new Set(
+    sortedExisting
+      .filter((row) => row.id === ctx.teamId || Boolean(ctx.access?.canAccessTeam(row.id)))
+      .map((row) => row.id)
+  );
+
+  const requestedValidIds: string[] = [];
+  const seen = new Set<string>();
+  for (const id of rawOrderedIds) {
+    if (!allowedIdSet.has(id) || seen.has(id)) continue;
+    seen.add(id);
+    requestedValidIds.push(id);
+  }
+
+  if (requestedValidIds.length === 0) {
+    return c.json(
+      { success: false, error: "並び替え可能な同一クラブの編成が見つかりません" },
+      400
+    );
+  }
+
+  // リクエストに含まれなかった同一クラブ編成は既存順のまま後ろへ配置して連番を安定化
+  const finalOrderedIds = [
+    ...requestedValidIds,
+    ...sortedExisting
+      .map((row) => row.id)
+      .filter((id) => !seen.has(id)),
+  ];
+
+  await Promise.all(
+    finalOrderedIds.map((squadId, index) =>
+      db
+        .update(teams)
+        .set({ sortOrder: index })
+        .where(eq(teams.id, squadId))
+    )
+  );
+
+  invalidateCallerTeamAccessBurstCache();
+  return c.json({
+    success: true,
+    orderedTeamIds: finalOrderedIds,
+    message: "チーム編成の並び順を保存しました",
   });
 });
 

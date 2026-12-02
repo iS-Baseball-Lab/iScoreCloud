@@ -26,6 +26,7 @@ import {
 } from "@/lib/line/weekend-reminder";
 import { loadTeamPlayerConditionPeriodsMap } from "@/lib/player-roster-cleanup";
 import { expandLinkedUserIds } from "@/lib/team-access";
+import { sortMultiOrgTeamsForSwitcher } from "@/lib/liff/squad-sort";
 import {
   loadPreferredActiveTeam,
   savePreferredActiveTeam,
@@ -1719,6 +1720,9 @@ async function resolveLineUserActiveTeams(
       id: teams.id,
       name: teams.name,
       year: teams.year,
+      tier: teams.tier,
+      sortOrder: teams.sortOrder,
+      createdAt: teams.createdAt,
       organizationId: teams.organizationId,
       orgName: organizations.name,
     })
@@ -1727,15 +1731,15 @@ async function resolveLineUserActiveTeams(
     .where(inArray(teams.id, finalIds))
     .all();
 
-  const activeTeams: ActiveTeamSummary[] = teamRows
-    .sort((a, b) => (b.year || 0) - (a.year || 0) || a.name.localeCompare(b.name, "ja"))
-    .map((t) => ({
+  const activeTeams: ActiveTeamSummary[] = sortMultiOrgTeamsForSwitcher(teamRows).map(
+    (t) => ({
       id: t.id,
       teamName: t.name,
       orgName: t.orgName || null,
       organizationId: t.organizationId || null,
       displayName: t.orgName ? `${t.orgName}（${t.name}）` : t.name,
-    }));
+    })
+  );
 
   return { candidateUserIds, validDbUserId, activeTeams };
 }

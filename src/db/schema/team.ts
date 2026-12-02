@@ -54,6 +54,7 @@ export const teams = sqliteTable('teams', {
   hubTickerJson: text('hub_ticker_json'), // トップページ最上部ティッカー設定＆手動ピン留め連絡JSON
   rolePermissionsJson: text('role_permissions_json'), // 規定9役職カスタム・チーム独自役職＆7軸権限設定JSON
   umpireSettingsJson: text('umpire_settings_json'), // 審判スキル設定一覧の対象メンバーカテゴリー設定JSON
+  sortOrder: integer('sort_order'), // クラブ内チーム編成一覧の表示順（小さい順に表示、未設定時は年度降順→区分順→名称順）
   createdAt: integer('created_at', { mode: 'timestamp' }).notNull().default(sql`(strftime('%s', 'now'))`),
 }, (table) => ({
   orgIdx: index("idx_teams_org_id").on(table.organizationId),

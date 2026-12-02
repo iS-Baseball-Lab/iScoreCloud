@@ -110,6 +110,10 @@ import {
   type LinkedSquadMemberState,
   type SiblingSquadSummary,
 } from "@/lib/liff/org-member-sync";
+import {
+  sortMultiOrgTeamsForSwitcher,
+  sortSquadsByCustomOrder,
+} from "@/lib/liff/squad-sort";
 import { deleteR2UrlsSafely } from "@/lib/r2-cleanup";
 import {
   parseSubLinksJson,
@@ -1777,11 +1781,15 @@ app.get("/hub", async (c) => {
     const allTeamsPromise = db
       .select({
         id: teams.id,
+        organizationId: teams.organizationId,
         name: teams.name,
         shortName: teams.name,
         managerName: teams.managerName,
         homeGround: teams.homeGround,
         year: teams.year,
+        tier: teams.tier,
+        sortOrder: teams.sortOrder,
+        createdAt: teams.createdAt,
         orgName: organizations.name,
         orgDescription: organizations.description,
         orgProfileJson: organizations.profileJson,
@@ -1818,8 +1826,8 @@ app.get("/hub", async (c) => {
 
     // チームリストの生成: 承認済みの所属チームのみを抽出し、未招待・承認待ちユーザーには実在チームを一切露出させない
     // ⚠️ 内部DBスキーマでは organizations.name (`orgName`) = チーム名、teams.name (`teamName`) = 構成名
-    const authorizedRealTeams = allTeams.filter(
-      (t) => access.isSystemAdmin || userTeamIds.has(t.id)
+    const authorizedRealTeams = sortMultiOrgTeamsForSwitcher(
+      allTeams.filter((t) => access.isSystemAdmin || userTeamIds.has(t.id))
     );
 
     const teamList = [
@@ -11567,6 +11575,8 @@ app.get("/admin/dashboard", async (c) => {
               name: teams.name,
               year: teams.year,
               tier: teams.tier,
+              sortOrder: teams.sortOrder,
+              createdAt: teams.createdAt,
             })
             .from(teams)
             .where(eq(teams.organizationId, targetTeam.organizationId))
@@ -11579,6 +11589,8 @@ app.get("/admin/dashboard", async (c) => {
                   name: string;
                   year: number;
                   tier: string | null;
+                  sortOrder: number | null;
+                  createdAt: Date | null;
                 }>
             )
         : Promise.resolve(
@@ -11587,6 +11599,8 @@ app.get("/admin/dashboard", async (c) => {
               name: string;
               year: number;
               tier: string | null;
+              sortOrder: number | null;
+              createdAt: Date | null;
             }>
           ),
     ]);
@@ -11663,19 +11677,19 @@ app.get("/admin/dashboard", async (c) => {
       : "none";
 
     // 🌐 同一クラブ内の編成一覧 ＆ チーム全体連携メンバーの他編成出欠対象状態を一括取得（N+1ゼロ）
-    const siblingSquads: SiblingSquadSummary[] = rawOrgSquads
-      .filter((sq) => sq.id === teamId || access.canAccessTeam(sq.id))
-      .map((sq) => ({
-        id: sq.id,
-        name: sq.name,
-        year: sq.year || new Date().getFullYear(),
-        tier: sq.tier || null,
-        isCurrent: sq.id === teamId,
-        canManage:
-          sq.id === teamId
-            ? canManage
-            : access.isSystemAdmin || access.canManageTeamId(sq.id),
-      }));
+    const siblingSquads: SiblingSquadSummary[] = sortSquadsByCustomOrder(
+      rawOrgSquads.filter((sq) => sq.id === teamId || access.canAccessTeam(sq.id))
+    ).map((sq) => ({
+      id: sq.id,
+      name: sq.name,
+      year: sq.year || new Date().getFullYear(),
+      tier: sq.tier || null,
+      isCurrent: sq.id === teamId,
+      canManage:
+        sq.id === teamId
+          ? canManage
+          : access.isSystemAdmin || access.canManageTeamId(sq.id),
+    }));
     const squadSummaryById = new Map(siblingSquads.map((sq) => [sq.id, sq]));
     const otherSquadIds = siblingSquads
       .filter((sq) => !sq.isCurrent)

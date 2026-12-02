@@ -81,6 +81,7 @@ const REQUIRED_COLUMNS: Record<string, Array<{ name: string; ddl: string }>> = {
     { name: "hub_ticker_json", ddl: "ALTER TABLE teams ADD COLUMN hub_ticker_json text" },
     { name: "role_permissions_json", ddl: "ALTER TABLE teams ADD COLUMN role_permissions_json text" },
     { name: "umpire_settings_json", ddl: "ALTER TABLE teams ADD COLUMN umpire_settings_json text" },
+    { name: "sort_order", ddl: "ALTER TABLE teams ADD COLUMN sort_order integer" },
   ],
   matches: [
     { name: "my_lineup", ddl: "ALTER TABLE matches ADD COLUMN my_lineup text DEFAULT '[]'" },

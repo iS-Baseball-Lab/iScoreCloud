@@ -52,8 +52,10 @@ import {
   venues,
 } from '@/db/schema'
 import { desc, eq, and, inArray, sql } from 'drizzle-orm'
+import { ensureAllSchemasOnce } from '@/lib/db-helper'
 import { parsePlayerProfileDetails } from '@/lib/liff/player-profile-schema'
 import { propagateOrgWideMembersToNewSquad } from '@/lib/liff/org-member-sync'
+import { sortMultiOrgTeamsForSwitcher } from '@/lib/liff/squad-sort'
 import { deleteR2UrlsSafely } from '@/lib/r2-cleanup'
 import { purgeR2EdgeCacheKeys } from '@/lib/r2-edge-cache'
 import {
@@ -339,12 +341,14 @@ app.route('/', groupsApp) // 👥 新規マウント：親子グループ管理�
 
 /** 所属チーム一覧取得（承認済みメンバー・創設者・組織OWNER・SYSTEM_ADMINのみ） */
 app.get('/', async (c) => {
+  await ensureAllSchemasOnce(c.env.DB)
   const access = await resolveCallerTeamAccess(c)
   if (!access.sessionUser) return c.json({ error: 'Unauthorized' }, 401)
 
   const db = drizzle(c.env.DB)
   const allTeamRows = await db.select({
     id: teams.id,
+    organizationId: teams.organizationId,
     name: teams.name,
     orgName: organizations.name,
     description: organizations.description,
@@ -354,6 +358,8 @@ app.get('/', async (c) => {
     year: teams.year,
     tier: teams.tier,
     teamType: teams.teamType,
+    sortOrder: teams.sortOrder,
+    createdAt: teams.createdAt,
     createdBy: teams.createdBy,
     logoImageUrl: organizations.logoImageUrl,
     scorebookLegendUrl: teams.scorebookLegendUrl,
@@ -364,8 +370,9 @@ app.get('/', async (c) => {
     .all()
 
   const candidateSet = new Set(access.candidateUserIds)
-  const authorized = allTeamRows
-    .filter((t) => access.isSystemAdmin || access.activeTeamIds.has(t.id))
+  const authorized = sortMultiOrgTeamsForSwitcher(
+    allTeamRows.filter((t) => access.isSystemAdmin || access.activeTeamIds.has(t.id))
+  )
     .map((t) => {
       const grant = access.teamRoles.get(t.id)
       const isFounder = Boolean(t.createdBy && candidateSet.has(t.createdBy))

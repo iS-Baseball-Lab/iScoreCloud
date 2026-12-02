@@ -41,6 +41,7 @@ import {
   type TeamStaffSummaryItem,
 } from "@/lib/liff/team-profile-schema";
 import { parseSubLinksJson } from "@/lib/liff/team-links-schema";
+import { sortSquadsByCustomOrder } from "@/lib/liff/squad-sort";
 import {
   canManageSystem,
   parseTeamRoleDefinitions,
@@ -423,11 +424,14 @@ liffTeamInfoRouter.get("/", async (c) => {
               teamType: teams.teamType,
               managerName: teams.managerName,
               homeGround: teams.homeGround,
+              sortOrder: teams.sortOrder,
+              createdAt: teams.createdAt,
             })
             .from(teams)
             .where(eq(teams.organizationId, orgId))
             .orderBy(desc(teams.year), asc(teams.name))
             .all()
+            .then((rows) => sortSquadsByCustomOrder(rows))
         : Promise.resolve([
             {
               id: currentRow.teamId,
@@ -437,6 +441,8 @@ liffTeamInfoRouter.get("/", async (c) => {
               teamType: currentRow.teamType,
               managerName: currentRow.managerName,
               homeGround: currentRow.homeGround,
+              sortOrder: null,
+              createdAt: null,
             },
           ]),
       db

@@ -7,6 +7,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useTheme } from "next-themes";
 import {
+  ArrowUpDown,
   ChevronDown,
   ChevronRight,
   Share2,
@@ -362,6 +363,21 @@ export function LiffHeader({ shareData, compact = false }: LiffHeaderProps) {
               })}
 
               <DropdownMenuSeparator />
+              {canManageCurrentTeam(currentTeam, isDemo) &&
+                (isDemo ||
+                  visibleTeams.filter(
+                    (t) => t.id !== "demo-team" && !t.isDemo
+                  ).length > 1) && (
+                  <DropdownMenuItem
+                    onSelect={() => {
+                      router.push("/liff/admin/teams?sort=1");
+                    }}
+                    className="flex items-center gap-2 p-2 cursor-pointer font-black text-xs text-foreground hover:bg-muted rounded-xl"
+                  >
+                    <ArrowUpDown className="w-4 h-4 text-teal-600" />
+                    <span>編成の並び順を設定</span>
+                  </DropdownMenuItem>
+                )}
               <DropdownMenuItem
                 onSelect={() => setIsJoinModalOpen(true)}
                 className="flex items-center gap-2 p-2 cursor-pointer font-black text-xs text-primary hover:bg-primary/10 rounded-xl"
