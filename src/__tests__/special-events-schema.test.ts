@@ -24,13 +24,17 @@ import {
   normalizeSpecialEventResultsVisibility,
   normalizeSurveyQuestions,
   redactSpecialEventForNonViewer,
+  resolveSpecialEventPublishState,
   resolveSpecialEventShareMapUrl,
   resolveVenueSiteLabel,
   toHubSpecialEventSummary,
   type RawSpecialEventResponseRow,
   type SpecialEventDetailItem,
 } from "@/lib/liff/special-events-schema";
-import { buildSpecialEventDetailItemsFromRaw } from "@/api/liff/special-events";
+import {
+  buildHubSpecialEventSummariesFromRaw,
+  buildSpecialEventDetailItemsFromRaw,
+} from "@/api/liff/special-events";
 import { resolveSpecialEventMapInfo } from "@/components/liff/SpecialEventMapEmbed";
 
 describe("special-events-schema", () => {
@@ -1313,5 +1317,129 @@ describe("special-events-schema", () => {
     ).toBe("12/11(金)");
 
     expect(formatSpecialEventNextDeadlineLabel({})).toBeNull();
+  });
+
+  it("evaluates draft & scheduled publishDate visibility and hides unpublished items from members and hub", () => {
+    // 1. 状態判定単体チェック
+    expect(
+      resolveSpecialEventPublishState({ status: "draft", publishDate: null }, "2026-12-02")
+    ).toEqual({
+      publishState: "draft",
+      isPubliclyVisible: false,
+      isAcceptingResponses: false,
+    });
+    expect(
+      resolveSpecialEventPublishState({ status: "open", publishDate: null }, "2026-12-02")
+    ).toEqual({
+      publishState: "published",
+      isPubliclyVisible: true,
+      isAcceptingResponses: true,
+    });
+    expect(
+      resolveSpecialEventPublishState(
+        { status: "open", publishDate: "2026-12-10" },
+        "2026-12-09"
+      )
+    ).toEqual({
+      publishState: "scheduled",
+      isPubliclyVisible: false,
+      isAcceptingResponses: false,
+    });
+    expect(
+      resolveSpecialEventPublishState(
+        { status: "open", publishDate: "2026-12-10" },
+        "2026-12-10"
+      )
+    ).toEqual({
+      publishState: "published",
+      isPubliclyVisible: true,
+      isAcceptingResponses: true,
+    });
+
+    // 2. ロール別フィルタリング＆Hubサマリー除外の検証
+    const baseRow = {
+      teamId: "team_1",
+      category: "party",
+      mode: "rsvp",
+      responseUnit: "household",
+      eventDate: "2026-12-27",
+      startTime: "18:00",
+      endTime: "20:00",
+      location: "駅前会場",
+      locationUrl: null,
+      venueSiteUrl: null,
+      interimDeadlineDate: null,
+      deadlineDate: "2026-12-20",
+      description: "",
+      importantNotice: "",
+      includeStaff: true,
+      allowCompanions: true,
+      useFeeCalculation: false,
+      feeTiersJson: "[]",
+      candidateDatesJson: "[]",
+      questionsJson: "[]",
+      resultsVisibility: "all",
+      resultViewerMemberIdsJson: "[]",
+      createdByUserId: "uid_admin",
+      createdByName: "佐藤 幹事",
+    };
+
+    const rawParams = {
+      eventRows: [
+        { ...baseRow, id: "ev_draft", title: "下書き忘年会", status: "draft", publishDate: null },
+        { ...baseRow, id: "ev_future", title: "公開予約忘年会", status: "open", publishDate: "2026-12-10" },
+        { ...baseRow, id: "ev_arrived", title: "公開日到来忘年会", status: "open", publishDate: "2026-12-02" },
+        { ...baseRow, id: "ev_now", title: "即時公開忘年会", status: "open", publishDate: null },
+      ],
+      responseRows: [],
+      players: [{ id: "p1", name: "山田 太郎", isActive: true, conditionStatus: "active" }],
+      teamMembers: [
+        { id: "m_parent", userId: "uid_parent", name: "山田 母", memberType: "parent", role: "parent", status: "active" },
+        { id: "m_admin", userId: "uid_admin", name: "佐藤 幹事", memberType: "staff", role: "admin", status: "active" },
+      ],
+      relations: [{ parentId: "m_parent", childId: "p1" }],
+      todayKey: "2026-12-02",
+    };
+
+    // 一般メンバーには公開済み2件のみ返却（下書き・未来日の公開予約は完全非表示）
+    const memberView = buildSpecialEventDetailItemsFromRaw({
+      ...rawParams,
+      candidateUserIds: ["uid_parent"],
+      callerMemberIds: ["m_parent"],
+      callerUserName: "山田 母",
+      canManagePlayers: false,
+    });
+    expect(memberView.events.map((e) => e.id).sort()).toEqual([
+      "ev_arrived",
+      "ev_now",
+    ]);
+
+    // 管理者には全4件返却され、それぞれ publishState が正しく判定される
+    const adminView = buildSpecialEventDetailItemsFromRaw({
+      ...rawParams,
+      candidateUserIds: ["uid_admin"],
+      callerMemberIds: ["m_admin"],
+      callerUserName: "佐藤 幹事",
+      canManagePlayers: true,
+    });
+    expect(adminView.events).toHaveLength(4);
+    expect(adminView.events.find((e) => e.id === "ev_draft")?.publishState).toBe("draft");
+    expect(adminView.events.find((e) => e.id === "ev_future")?.publishState).toBe("scheduled");
+    expect(adminView.events.find((e) => e.id === "ev_future")?.publishDateLabel).toBe("12/10(木)");
+    expect(adminView.events.find((e) => e.id === "ev_arrived")?.publishState).toBe("published");
+    expect(adminView.events.find((e) => e.id === "ev_now")?.publishState).toBe("published");
+
+    // トップページ・カレンダー用 Hub サマリーは管理者であっても公開済み2件のみ
+    const adminHubSummaries = buildHubSpecialEventSummariesFromRaw({
+      ...rawParams,
+      candidateUserIds: ["uid_admin"],
+      callerMemberIds: ["m_admin"],
+      callerUserName: "佐藤 幹事",
+      canManagePlayers: true,
+    });
+    expect(adminHubSummaries.map((e) => e.id).sort()).toEqual([
+      "ev_arrived",
+      "ev_now",
+    ]);
   });
 });

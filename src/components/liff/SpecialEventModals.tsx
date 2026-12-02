@@ -163,6 +163,7 @@ export interface UpsertSpecialEventPayload {
   mode: SpecialEventMode;
   responseUnit: SpecialEventResponseUnit;
   status: SpecialEventStatus;
+  publishDate: string | null;
   eventDate: string | null;
   startTime: string | null;
   endTime: string | null;
@@ -218,10 +219,17 @@ const CATEGORY_SELECT_OPTIONS: LiffSelectOption[] =
 
 const STATUS_SELECT_OPTIONS: LiffSelectOption[] = [
   {
+    value: "draft",
+    label: "📝 下書き（非公開）",
+    sublabel: "管理者・作成者のみ確認でき、メンバーには表示されません",
+    badge: "下書き",
+    badgeTone: "slate",
+  },
+  {
     value: "open",
-    label: "🟢 回答受付中",
-    sublabel: "メンバーが出欠・アンケートを回答・変更できます",
-    badge: "受付中",
+    label: "🟢 回答受付中（公開／予約）",
+    sublabel: "公開予約日が未設定なら即時公開、日付指定時は当日0:00から自動公開",
+    badge: "公開",
     badgeTone: "emerald",
   },
   {
@@ -551,6 +559,10 @@ export function CreateOrEditSpecialEventModal({
   const [responseUnit, setResponseUnit] =
     useState<SpecialEventResponseUnit>("household");
   const [status, setStatus] = useState<SpecialEventStatus>("open");
+  const [publishDate, setPublishDate] = useState("");
+  const [publishTiming, setPublishTiming] = useState<
+    "immediate" | "scheduled" | "draft"
+  >("immediate");
   const [eventDate, setEventDate] = useState("");
   const [startTime, setStartTime] = useState("18:00");
   const [endTime, setEndTime] = useState("20:30");
@@ -608,6 +620,17 @@ export function CreateOrEditSpecialEventModal({
       setMode(editingEvent.mode);
       setResponseUnit(editingEvent.responseUnit || "household");
       setStatus(editingEvent.status);
+      const existingPubDate = editingEvent.publishDate || "";
+      setPublishDate(existingPubDate);
+      setPublishTiming(
+        editingEvent.status === "draft"
+          ? "draft"
+          : editingEvent.status === "open" &&
+            editingEvent.publishState === "scheduled" &&
+            existingPubDate
+          ? "scheduled"
+          : "immediate"
+      );
       setEventDate(editingEvent.eventDate || "");
       setStartTime(editingEvent.startTime || "18:00");
       setEndTime(editingEvent.endTime || "20:30");
@@ -658,6 +681,8 @@ export function CreateOrEditSpecialEventModal({
       setMode(startMode);
       setResponseUnit(tpl.responseUnit || "household");
       setStatus("open");
+      setPublishDate("");
+      setPublishTiming("immediate");
       setEventDate(startMode === "survey" ? "" : sat1);
       setStartTime(tpl.startTime);
       setEndTime(tpl.endTime);
@@ -892,7 +917,30 @@ export function CreateOrEditSpecialEventModal({
       );
       return;
     }
-    if (mode === "date_poll") {
+    const effectiveStatus: SpecialEventStatus =
+      publishTiming === "draft"
+        ? "draft"
+        : status === "draft"
+        ? "open"
+        : status;
+    const isDraftSave = effectiveStatus === "draft";
+    const effectivePublishDate =
+      publishTiming === "immediate"
+        ? null
+        : publishDate.trim() || null;
+
+    if (
+      !isDraftSave &&
+      effectivePublishDate &&
+      deadlineDate &&
+      effectivePublishDate > deadlineDate
+    ) {
+      toast.error(
+        "公開予約日は、最終回答期限（最終日）と同じか前の日付を設定してください"
+      );
+      return;
+    }
+    if (!isDraftSave && mode === "date_poll") {
       const validCands = candidateDates.filter((c) =>
         /^\d{4}-\d{2}-\d{2}$/.test(c.dateStr)
       );
@@ -901,18 +949,20 @@ export function CreateOrEditSpecialEventModal({
         return;
       }
     }
-    if (isSurveyMode && questions.length === 0) {
+    if (!isDraftSave && isSurveyMode && questions.length === 0) {
       toast.error("単純アンケートでは設問を1つ以上追加してください");
       return;
     }
-    for (const q of questions) {
-      if (!q.title.trim()) {
-        toast.error("未入力のアンケート質問文があります（不要な枠は削除してください）");
-        return;
-      }
-      if ((q.type === "single" || q.type === "multiple") && q.options.length === 0) {
-        toast.error(`「${q.title}」の選択肢を1つ以上追加してください`);
-        return;
+    if (!isDraftSave) {
+      for (const q of questions) {
+        if (!q.title.trim()) {
+          toast.error("未入力のアンケート質問文があります（不要な枠は削除してください）");
+          return;
+        }
+        if ((q.type === "single" || q.type === "multiple") && q.options.length === 0) {
+          toast.error(`「${q.title}」の選択肢を1つ以上追加してください`);
+          return;
+        }
       }
     }
 
@@ -929,7 +979,8 @@ export function CreateOrEditSpecialEventModal({
         category,
         mode,
         responseUnit: effectiveUnit,
-        status,
+        status: effectiveStatus,
+        publishDate: effectivePublishDate,
         eventDate: mode === "rsvp" && eventDate ? eventDate : null,
         startTime: isSurveyMode ? null : startTime || null,
         endTime: isSurveyMode ? null : endTime || null,
@@ -1497,8 +1548,18 @@ export function CreateOrEditSpecialEventModal({
                     受付ステータス
                   </label>
                   <LiffSelect
-                    value={status}
-                    onChange={(v) => setStatus(v as SpecialEventStatus)}
+                    value={publishTiming === "draft" ? "draft" : status}
+                    onChange={(v) => {
+                      const next = v as SpecialEventStatus;
+                      setStatus(next);
+                      if (next === "draft") {
+                        setPublishTiming("draft");
+                      } else if (next === "open") {
+                        setPublishTiming(publishDate ? "scheduled" : "immediate");
+                      } else {
+                        setPublishTiming("immediate");
+                      }
+                    }}
                     options={STATUS_SELECT_OPTIONS}
                     title="受付ステータスを選択"
                     accent="teal"
@@ -1507,6 +1568,130 @@ export function CreateOrEditSpecialEventModal({
                 </div>
               )}
             </div>
+
+            {/* 公開タイミング設定（即時公開 / 公開予約 / 下書きモード） */}
+            {(status === "open" || status === "draft") && (
+              <div className="rounded-xl border border-border bg-card p-3 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-[11px] font-black text-foreground">
+                    公開設定（下書き・公開予約）
+                  </label>
+                  <span
+                    className={cn(
+                      "px-2 py-0.5 rounded-full text-[9.5px] font-black border",
+                      publishTiming === "draft"
+                        ? "bg-muted text-muted-foreground border-border"
+                        : publishTiming === "scheduled" && publishDate
+                        ? "bg-sky-500/12 text-sky-700 dark:text-sky-300 border-sky-500/35"
+                        : "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/35"
+                    )}
+                  >
+                    {publishTiming === "draft"
+                      ? "非公開（下書き）"
+                      : publishTiming === "scheduled" && publishDate
+                      ? `${formatDateKeyToJaLabel(publishDate) || publishDate}〜 公開予約`
+                      : "即時公開"}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-muted border border-border">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPublishTiming("immediate");
+                      setStatus("open");
+                      setPublishDate("");
+                    }}
+                    className={cn(
+                      "py-1.5 px-1 rounded-lg text-[10.5px] transition-all cursor-pointer flex flex-col items-center gap-0.5 text-center",
+                      publishTiming === "immediate"
+                        ? "bg-card text-foreground font-black border-2 border-emerald-500 shadow-2xs"
+                        : "text-muted-foreground font-bold border border-transparent"
+                    )}
+                  >
+                    <span>🚀 今すぐ公開</span>
+                    <span className="text-[8.5px] opacity-80 leading-tight">
+                      保存と同時に公開
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPublishTiming("scheduled");
+                      setStatus("open");
+                    }}
+                    className={cn(
+                      "py-1.5 px-1 rounded-lg text-[10.5px] transition-all cursor-pointer flex flex-col items-center gap-0.5 text-center",
+                      publishTiming === "scheduled"
+                        ? "bg-card text-foreground font-black border-2 border-sky-500 shadow-2xs"
+                        : "text-muted-foreground font-bold border border-transparent"
+                    )}
+                  >
+                    <span>🗓️ 公開予約</span>
+                    <span className="text-[8.5px] opacity-80 leading-tight">
+                      日付指定で自動公開
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPublishTiming("draft");
+                      setStatus("draft");
+                    }}
+                    className={cn(
+                      "py-1.5 px-1 rounded-lg text-[10.5px] transition-all cursor-pointer flex flex-col items-center gap-0.5 text-center",
+                      publishTiming === "draft"
+                        ? "bg-card text-foreground font-black border-2 border-slate-500 shadow-2xs"
+                        : "text-muted-foreground font-bold border border-transparent"
+                    )}
+                  >
+                    <span>📝 下書き</span>
+                    <span className="text-[8.5px] opacity-80 leading-tight">
+                      メンバー非公開
+                    </span>
+                  </button>
+                </div>
+
+                {publishTiming === "scheduled" && (
+                  <div className="space-y-1.5 pt-0.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-[10.5px] font-black text-foreground">
+                        公開開始日（未設定の場合は即時公開）
+                      </label>
+                      {publishDate && (
+                        <button
+                          type="button"
+                          onClick={() => setPublishDate("")}
+                          className="text-[10px] font-black text-muted-foreground hover:text-foreground cursor-pointer"
+                        >
+                          日付をクリア
+                        </button>
+                      )}
+                    </div>
+                    <input
+                      type="date"
+                      value={publishDate}
+                      onChange={(e) => setPublishDate(e.target.value)}
+                      className="w-full h-9.5 px-2.5 rounded-xl border border-sky-500/40 bg-card text-xs font-bold text-foreground focus:outline-none focus:border-sky-500"
+                    />
+                    <p className="text-[10px] font-bold text-muted-foreground leading-relaxed">
+                      {publishDate
+                        ? `指定日（${formatDateKeyToJaLabel(publishDate) || publishDate}）の 0:00（日本時間）に自動で全員へ公開されます。公開までは管理者・作成者のみ確認できます。`
+                        : "※日付を指定しないまま保存すると即時公開になります。"}
+                    </p>
+                  </div>
+                )}
+
+                {publishTiming === "draft" && (
+                  <p className="text-[10px] font-bold text-muted-foreground leading-relaxed">
+                    下書き状態は管理者・作成者のみ「行事・アンケート」一覧で確認できます。作成途中でも保存でき、準備ができたら一覧からワンタップで公開できます。
+                    {editingEvent && editingEvent.summary.respondedHouseholdCount > 0
+                      ? "（※既存の回答データはそのまま保持されます）"
+                      : ""}
+                  </p>
+                )}
+              </div>
+            )}
 
             <div className="space-y-1">
               <label className="text-[11px] font-black text-foreground block">
@@ -2540,7 +2725,11 @@ export function CreateOrEditSpecialEventModal({
                 <Plus className="w-3.5 h-3.5" />
               )}
               <span>
-                公開して同じ「{groupTitle.trim()}」にもう1つ追加する
+                {publishTiming === "draft"
+                  ? `下書き保存して同じ「${groupTitle.trim()}」にもう1つ追加`
+                  : publishTiming === "scheduled" && publishDate
+                  ? `公開予約して同じ「${groupTitle.trim()}」にもう1つ追加`
+                  : `公開して同じ「${groupTitle.trim()}」にもう1つ追加する`}
               </span>
             </button>
           )}
@@ -2556,7 +2745,14 @@ export function CreateOrEditSpecialEventModal({
               type="button"
               disabled={isSaving}
               onClick={() => void handleSubmit(false)}
-              className="flex-1 h-11 rounded-xl bg-primary hover:bg-primary/90 disabled:opacity-60 text-primary-foreground text-xs font-black flex items-center justify-center gap-1.5 shadow-xs cursor-pointer"
+              className={cn(
+                "flex-1 h-11 rounded-xl disabled:opacity-60 text-xs font-black flex items-center justify-center gap-1.5 shadow-xs cursor-pointer transition-colors",
+                publishTiming === "draft"
+                  ? "bg-slate-700 hover:bg-slate-800 text-white"
+                  : publishTiming === "scheduled" && publishDate
+                  ? "bg-sky-600 hover:bg-sky-700 text-white"
+                  : "bg-primary hover:bg-primary/90 text-primary-foreground"
+              )}
             >
               {isSaving ? (
                 <Loader2 className="w-4 h-4 animate-spin" />
@@ -2564,7 +2760,11 @@ export function CreateOrEditSpecialEventModal({
                 <Save className="w-4 h-4" />
               )}
               <span>
-                {editingEvent
+                {publishTiming === "draft"
+                  ? "下書きとして保存する"
+                  : publishTiming === "scheduled" && publishDate
+                  ? `${formatDateKeyToJaLabel(publishDate) || publishDate} に公開予約する`
+                  : editingEvent
                   ? "変更を保存する"
                   : isSurveyMode
                   ? "アンケートを公開する"

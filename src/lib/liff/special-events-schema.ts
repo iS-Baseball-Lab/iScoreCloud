@@ -27,7 +27,9 @@ export type SpecialEventMode = "rsvp" | "date_poll" | "survey";
 
 export type SpecialEventResponseUnit = "household" | "individual" | "player";
 
-export type SpecialEventStatus = "open" | "closed" | "archived";
+export type SpecialEventStatus = "draft" | "open" | "closed" | "archived";
+
+export type SpecialEventPublishState = "draft" | "scheduled" | "published";
 
 export type SpecialEventAttendanceStatus = "present" | "absent" | "pending";
 
@@ -177,8 +179,62 @@ export function normalizeSpecialEventGroupTitle(raw: unknown): string | null {
 }
 
 export function normalizeSpecialEventStatus(raw: unknown): SpecialEventStatus {
-  if (raw === "closed" || raw === "archived") return raw;
+  if (raw === "draft" || raw === "closed" || raw === "archived") return raw;
   return "open";
+}
+
+export function normalizeSpecialEventPublishDate(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  return /^\d{4}-\d{2}-\d{2}$/.test(trimmed) ? trimmed : null;
+}
+
+export interface SpecialEventPublishEvaluation {
+  publishState: SpecialEventPublishState;
+  /** 一般メンバー・トップページ・カレンダー・LINEボットで閲覧可能か */
+  isPubliclyVisible: boolean;
+  /** 現在メンバーからの回答を受付中か */
+  isAcceptingResponses: boolean;
+}
+
+/**
+ * 行事・アンケートの公開状態を統一判定する単一情報源。
+ * - status === "draft": 下書き（管理者・作成者のみ閲覧可、回答不可）
+ * - status === "open" かつ publishDate > todayKey: 公開予約中（管理者・作成者のみ閲覧可、回答不可）
+ * - 上記以外: 公開済み（publishDate 未設定は即時公開）
+ */
+export function resolveSpecialEventPublishState(
+  fields: {
+    status: SpecialEventStatus;
+    publishDate?: string | null;
+  },
+  todayKey: string
+): SpecialEventPublishEvaluation {
+  if (fields.status === "draft") {
+    return {
+      publishState: "draft",
+      isPubliclyVisible: false,
+      isAcceptingResponses: false,
+    };
+  }
+  const cleanPublishDate = normalizeSpecialEventPublishDate(fields.publishDate);
+  if (
+    fields.status === "open" &&
+    cleanPublishDate &&
+    todayKey &&
+    todayKey < cleanPublishDate
+  ) {
+    return {
+      publishState: "scheduled",
+      isPubliclyVisible: false,
+      isAcceptingResponses: false,
+    };
+  }
+  return {
+    publishState: "published",
+    isPubliclyVisible: true,
+    isAcceptingResponses: fields.status === "open",
+  };
 }
 
 export type SpecialEventResultsVisibility =
@@ -938,6 +994,9 @@ export interface SpecialEventDetailItem {
   mode: SpecialEventMode;
   responseUnit: SpecialEventResponseUnit;
   status: SpecialEventStatus;
+  publishDate: string | null;
+  publishDateLabel: string | null;
+  publishState: SpecialEventPublishState;
   eventDate: string | null;
   eventDateLabel: string | null;
   startTime: string | null;
@@ -1054,6 +1113,9 @@ export interface HubSpecialEventSummary {
   resultsVisibility?: SpecialEventResultsVisibility;
   canViewResults?: boolean;
   status: SpecialEventStatus;
+  publishDate?: string | null;
+  publishDateLabel?: string | null;
+  publishState?: SpecialEventPublishState;
   eventDate: string | null;
   eventDateLabel: string | null;
   timeRangeLabel: string;
@@ -1126,8 +1188,10 @@ export function groupSpecialEventsForDisplay(
     }
 
     const existingIdx = groupIndexByTitle.get(cleanGroup);
+    const isActivelyOpen =
+      ev.status === "open" && ev.publishState === "published";
     const isUnansweredByMe =
-      ev.status === "open" &&
+      isActivelyOpen &&
       ev.isMyHouseholdTarget &&
       (ev.myEditableCount > 0
         ? ev.myRespondedCount < ev.myEditableCount
@@ -1137,7 +1201,7 @@ export function groupSpecialEventsForDisplay(
       const grp = blocks[existingIdx];
       if (grp && grp.kind === "group") {
         grp.events.push(ev);
-        if (ev.status === "open") grp.openCount += 1;
+        if (isActivelyOpen) grp.openCount += 1;
         if (isUnansweredByMe) grp.unansweredByMeCount += 1;
       }
     } else {
@@ -1146,7 +1210,7 @@ export function groupSpecialEventsForDisplay(
         kind: "group",
         groupTitle: cleanGroup,
         events: [ev],
-        openCount: ev.status === "open" ? 1 : 0,
+        openCount: isActivelyOpen ? 1 : 0,
         unansweredByMeCount: isUnansweredByMe ? 1 : 0,
       });
     }
@@ -4040,6 +4104,9 @@ export function buildDemoSpecialEventsBundle(): {
     mode: "rsvp",
     responseUnit: "household",
     status: "open",
+    publishDate: null,
+    publishDateLabel: null,
+    publishState: "published",
     eventDate: "2026-12-19",
     eventDateLabel: formatDateKeyToJaLabel("2026-12-19"),
     startTime: "18:00",
@@ -4179,6 +4246,9 @@ export function buildDemoSpecialEventsBundle(): {
     mode: "date_poll",
     responseUnit: "household",
     status: "open",
+    publishDate: null,
+    publishDateLabel: null,
+    publishState: "published",
     eventDate: null,
     eventDateLabel: null,
     startTime: "12:00",
@@ -4279,6 +4349,9 @@ export function buildDemoSpecialEventsBundle(): {
     mode: "survey",
     responseUnit: "household",
     status: "open",
+    publishDate: null,
+    publishDateLabel: null,
+    publishState: "published",
     eventDate: null,
     eventDateLabel: null,
     startTime: null,
@@ -4408,6 +4481,9 @@ export function buildDemoSpecialEventsBundle(): {
     mode: "survey",
     responseUnit: "player",
     status: "open",
+    publishDate: null,
+    publishDateLabel: null,
+    publishState: "published",
     eventDate: null,
     eventDateLabel: null,
     startTime: null,
@@ -4535,6 +4611,9 @@ export function toHubSpecialEventSummary(
     resultsVisibility: ev.resultsVisibility ?? "all",
     canViewResults,
     status: ev.status,
+    publishDate: ev.publishDate ?? null,
+    publishDateLabel: ev.publishDateLabel ?? null,
+    publishState: ev.publishState ?? "published",
     eventDate: ev.eventDate,
     eventDateLabel: ev.eventDateLabel,
     timeRangeLabel: ev.timeRangeLabel,

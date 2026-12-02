@@ -569,7 +569,9 @@ export default function LiffHubPage() {
         : [];
 
     const active = source.filter((sp) => {
-      if (sp.status === "archived") return false;
+      if (sp.status === "archived" || sp.status === "draft") return false;
+      if (sp.publishState && sp.publishState !== "published") return false;
+      if (sp.publishDate && todayStr < sp.publishDate) return false;
       if (
         sp.mode === "rsvp" &&
         sp.eventDate &&

@@ -154,6 +154,7 @@ const REQUIRED_COLUMNS: Record<string, Array<{ name: string; ddl: string }>> = {
     { name: "response_unit", ddl: "ALTER TABLE team_special_events ADD COLUMN response_unit text NOT NULL DEFAULT 'household'" },
     { name: "results_visibility", ddl: "ALTER TABLE team_special_events ADD COLUMN results_visibility text NOT NULL DEFAULT 'all'" },
     { name: "result_viewer_member_ids_json", ddl: "ALTER TABLE team_special_events ADD COLUMN result_viewer_member_ids_json text NOT NULL DEFAULT '[]'" },
+    { name: "publish_date", ddl: "ALTER TABLE team_special_events ADD COLUMN publish_date text" },
   ],
   team_umpire_profiles: [
     { name: "member_category", ddl: "ALTER TABLE team_umpire_profiles ADD COLUMN member_category text" },
@@ -368,6 +369,7 @@ const REQUIRED_TABLES: Array<{ name: string; ddl: string }> = [
       mode text NOT NULL DEFAULT 'rsvp',
       response_unit text NOT NULL DEFAULT 'household',
       status text NOT NULL DEFAULT 'open',
+      publish_date text,
       event_date text,
       start_time text,
       end_time text,

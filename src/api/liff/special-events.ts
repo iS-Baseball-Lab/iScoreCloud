@@ -26,6 +26,7 @@ import {
   normalizeSpecialEventFeeTiers,
   normalizeSpecialEventGroupTitle,
   normalizeSpecialEventMode,
+  normalizeSpecialEventPublishDate,
   normalizeSpecialEventResponseUnit,
   normalizeSpecialEventResultsVisibility,
   normalizeSpecialEventStatus,
@@ -33,6 +34,7 @@ import {
   normalizeSurveyQuestions,
   redactSpecialEventForNonViewer,
   resolveHouseholdSortKana,
+  resolveSpecialEventPublishState,
   resolveSpecialEventSortDateKey,
   toHubSpecialEventSummary,
   type HubSpecialEventSummary,
@@ -211,17 +213,26 @@ async function resolveEmbedMapUrlAsync(rawUrl: string | null | undefined): Promi
   return buildGoogleMapsEmbedFromUrl(expanded);
 }
 
+function resolveSpecialEventDisplayRank(item: SpecialEventDetailItem): number {
+  if (item.status === "open" && item.publishState === "published") return 0;
+  if (item.publishState === "scheduled") return 1;
+  if (item.status === "draft" || item.publishState === "draft") return 2;
+  if (item.status === "closed") return 3;
+  return 4;
+}
+
 function sortSpecialEventItems(
   items: SpecialEventDetailItem[]
 ): SpecialEventDetailItem[] {
-  const statusRank: Record<SpecialEventDetailItem["status"], number> = {
-    open: 0,
-    closed: 1,
-    archived: 2,
-  };
   return [...items].sort((a, b) => {
-    const rDiff = statusRank[a.status] - statusRank[b.status];
+    const rDiff =
+      resolveSpecialEventDisplayRank(a) - resolveSpecialEventDisplayRank(b);
     if (rDiff !== 0) return rDiff;
+    if (a.publishState === "scheduled" && b.publishState === "scheduled") {
+      const aPub = a.publishDate || "9999-12-31";
+      const bPub = b.publishDate || "9999-12-31";
+      if (aPub !== bPub) return aPub.localeCompare(bPub);
+    }
     const aDate = resolveSpecialEventSortDateKey(a);
     const bDate = resolveSpecialEventSortDateKey(b);
     if (a.status === "open" && aDate !== bDate) {
@@ -243,6 +254,7 @@ export interface RawSpecialEventDbRow {
   mode: string;
   responseUnit?: string | null;
   status: string;
+  publishDate?: string | null;
   eventDate: string | null;
   startTime: string | null;
   endTime: string | null;
@@ -358,151 +370,166 @@ export function buildSpecialEventDetailItemsFromRaw(params: {
     responsesByEventId.set(r.specialEventId, list);
   }
 
-  const items: SpecialEventDetailItem[] = params.eventRows.map((row) => {
-    const category = normalizeSpecialEventCategory(row.category);
-    const mode = normalizeSpecialEventMode(row.mode);
-    const responseUnit = normalizeSpecialEventResponseUnit(row.responseUnit, mode);
-    const groupTitle = normalizeSpecialEventGroupTitle(row.groupTitle);
-    const status = normalizeSpecialEventStatus(row.status);
-    const resultsVisibility = normalizeSpecialEventResultsVisibility(
-      row.resultsVisibility
-    );
-    const resultViewerMemberIds =
-      resultsVisibility === "selected_members"
-        ? normalizeResultViewerMemberIds(row.resultViewerMemberIdsJson)
-        : [];
-    const resultViewerNames = resultViewerMemberIds
-      .map((mid) => memberNameById.get(mid))
-      .filter((n): n is string => Boolean(n));
+  const items: SpecialEventDetailItem[] = params.eventRows
+    .map((row): SpecialEventDetailItem | null => {
+      const category = normalizeSpecialEventCategory(row.category);
+      const mode = normalizeSpecialEventMode(row.mode);
+      const responseUnit = normalizeSpecialEventResponseUnit(row.responseUnit, mode);
+      const groupTitle = normalizeSpecialEventGroupTitle(row.groupTitle);
+      const status = normalizeSpecialEventStatus(row.status);
+      const publishDate = normalizeSpecialEventPublishDate(row.publishDate);
+      const publishEval = resolveSpecialEventPublishState(
+        { status, publishDate },
+        todayKey
+      );
+      const resultsVisibility = normalizeSpecialEventResultsVisibility(
+        row.resultsVisibility
+      );
+      const resultViewerMemberIds =
+        resultsVisibility === "selected_members"
+          ? normalizeResultViewerMemberIds(row.resultViewerMemberIdsJson)
+          : [];
+      const resultViewerNames = resultViewerMemberIds
+        .map((mid) => memberNameById.get(mid))
+        .filter((n): n is string => Boolean(n));
 
-    const accessEval = evaluateSpecialEventResultAccess({
-      resultsVisibility,
-      resultViewerMemberIds,
-      createdByUserId: row.createdByUserId,
-      candidateUserIds: params.candidateUserIds,
-      callerMemberIds: resolvedCallerMemberIds,
-      isTeamEventManager: params.canManagePlayers,
-    });
+      const accessEval = evaluateSpecialEventResultAccess({
+        resultsVisibility,
+        resultViewerMemberIds,
+        createdByUserId: row.createdByUserId,
+        candidateUserIds: params.candidateUserIds,
+        callerMemberIds: resolvedCallerMemberIds,
+        isTeamEventManager: params.canManagePlayers,
+      });
 
-    const includeStaff =
-      mode === "survey" && responseUnit === "player"
-        ? false
-        : row.includeStaff === undefined || row.includeStaff === null
-        ? true
-        : row.includeStaff === true || row.includeStaff === 1;
-    const allowCompanions =
-      mode === "survey"
-        ? false
-        : row.allowCompanions === true || row.allowCompanions === 1;
-    const useFeeCalculation =
-      mode === "survey"
-        ? false
-        : row.useFeeCalculation === true || row.useFeeCalculation === 1;
-    const feeTiers =
-      mode === "survey" ? [] : normalizeSpecialEventFeeTiers(row.feeTiersJson);
-    const candidateDates =
-      mode === "survey" ? [] : normalizeCandidateDates(row.candidateDatesJson);
-    const questions = normalizeSurveyQuestions(row.questionsJson);
+      // 下書き・公開予約中（公開日前）は管理者・作成者以外には一切露出しない
+      if (!publishEval.isPubliclyVisible && !accessEval.canManageThisEvent) {
+        return null;
+      }
 
-    const unitsBundle = getUnitsForDate(row.eventDate, includeStaff, responseUnit);
-    const evResponses = responsesByEventId.get(row.id) || [];
+      const includeStaff =
+        mode === "survey" && responseUnit === "player"
+          ? false
+          : row.includeStaff === undefined || row.includeStaff === null
+          ? true
+          : row.includeStaff === true || row.includeStaff === 1;
+      const allowCompanions =
+        mode === "survey"
+          ? false
+          : row.allowCompanions === true || row.allowCompanions === 1;
+      const useFeeCalculation =
+        mode === "survey"
+          ? false
+          : row.useFeeCalculation === true || row.useFeeCalculation === 1;
+      const feeTiers =
+        mode === "survey" ? [] : normalizeSpecialEventFeeTiers(row.feeTiersJson);
+      const candidateDates =
+        mode === "survey" ? [] : normalizeCandidateDates(row.candidateDatesJson);
+      const questions = normalizeSurveyQuestions(row.questionsJson);
 
-    const built = buildSpecialEventHouseholdsAndSummary({
-      units: unitsBundle.units,
-      responseRows: evResponses,
-      mode,
-      includeStaff,
-      excludedStaffHouseholdKeys: unitsBundle.excludedStaffHouseholdKeys,
-      allowCompanions,
-      useFeeCalculation,
-      feeTiers,
-      candidateDates,
-      questions,
-    });
+      const unitsBundle = getUnitsForDate(row.eventDate, includeStaff, responseUnit);
+      const evResponses = responsesByEventId.get(row.id) || [];
 
-    const householdByKey = new Map(
-      built.households.map((h) => [h.householdKey, h])
-    );
-    const myEditableHouseholdKeys = unitsBundle.myEditableHouseholdKeys.filter(
-      (k) => householdByKey.has(k)
-    );
-    const myEditableResponses = myEditableHouseholdKeys
-      .map((k) => householdByKey.get(k))
-      .filter((h): h is NonNullable<typeof h> => Boolean(h));
-    const myRespondedCount = myEditableResponses.filter(
-      (h) => h.hasResponded
-    ).length;
-    const myEditableCount = myEditableResponses.length;
+      const built = buildSpecialEventHouseholdsAndSummary({
+        units: unitsBundle.units,
+        responseRows: evResponses,
+        mode,
+        includeStaff,
+        excludedStaffHouseholdKeys: unitsBundle.excludedStaffHouseholdKeys,
+        allowCompanions,
+        useFeeCalculation,
+        feeTiers,
+        candidateDates,
+        questions,
+      });
 
-    const myHouseholdResponse =
-      myEditableResponses.find((h) => !h.hasResponded) ||
-      (unitsBundle.myHouseholdKey
-        ? householdByKey.get(unitsBundle.myHouseholdKey) || null
-        : null) ||
-      myEditableResponses[0] ||
-      null;
+      const householdByKey = new Map(
+        built.households.map((h) => [h.householdKey, h])
+      );
+      const myEditableHouseholdKeys = unitsBundle.myEditableHouseholdKeys.filter(
+        (k) => householdByKey.has(k)
+      );
+      const myEditableResponses = myEditableHouseholdKeys
+        .map((k) => householdByKey.get(k))
+        .filter((h): h is NonNullable<typeof h> => Boolean(h));
+      const myRespondedCount = myEditableResponses.filter(
+        (h) => h.hasResponded
+      ).length;
+      const myEditableCount = myEditableResponses.length;
 
-    const resolvedEmbed =
-      mode === "survey"
-        ? ""
-        : params.resolvedEmbedMapByEventId?.get(row.id) ||
-          buildGoogleMapsEmbedFromUrl(row.locationUrl);
+      const myHouseholdResponse =
+        myEditableResponses.find((h) => !h.hasResponded) ||
+        (unitsBundle.myHouseholdKey
+          ? householdByKey.get(unitsBundle.myHouseholdKey) || null
+          : null) ||
+        myEditableResponses[0] ||
+        null;
 
-    const detailItem: SpecialEventDetailItem = {
-      id: row.id,
-      teamId: row.teamId,
-      title: row.title,
-      groupTitle,
-      category,
-      mode,
-      responseUnit,
-      status,
-      eventDate: mode === "rsvp" ? row.eventDate || null : null,
-      eventDateLabel: mode === "rsvp" ? formatDateKeyToJaLabel(row.eventDate) : null,
-      startTime: mode === "survey" ? null : row.startTime || null,
-      endTime: mode === "survey" ? null : row.endTime || null,
-      timeRangeLabel:
+      const resolvedEmbed =
         mode === "survey"
           ? ""
-          : buildSpecialEventTimeRangeLabel(row.startTime, row.endTime),
-      location: mode === "survey" ? "" : row.location || "",
-      locationUrl: mode === "survey" ? "" : row.locationUrl || "",
-      venueSiteUrl: mode === "survey" ? "" : row.venueSiteUrl || "",
-      embedMapUrl: resolvedEmbed || undefined,
-      interimDeadlineDate: row.interimDeadlineDate || null,
-      interimDeadlineDateLabel: formatDateKeyToJaLabel(row.interimDeadlineDate),
-      deadlineDate: row.deadlineDate || null,
-      deadlineDateLabel: formatDateKeyToJaLabel(row.deadlineDate),
-      description: row.description || "",
-      importantNotice: row.importantNotice || "",
-      includeStaff,
-      allowCompanions,
-      useFeeCalculation,
-      feeTiers,
-      candidateDates,
-      questions,
-      resultsVisibility,
-      resultViewerMemberIds,
-      resultViewerNames,
-      resultViewerCount: resultViewerMemberIds.length,
-      canViewResults: accessEval.canViewResults,
-      canManageThisEvent: accessEval.canManageThisEvent,
-      createdByUserId: row.createdByUserId || null,
-      createdByName: row.createdByName || null,
-      canDelete: accessEval.canManageThisEvent,
-      isMyHouseholdTarget: myEditableCount > 0,
-      myHouseholdResponse,
-      myEditableHouseholdKeys,
-      myRespondedCount,
-      myEditableCount,
-      households: built.households,
-      summary: built.summary,
-    };
+          : params.resolvedEmbedMapByEventId?.get(row.id) ||
+            buildGoogleMapsEmbedFromUrl(row.locationUrl);
 
-    return accessEval.canViewResults
-      ? detailItem
-      : redactSpecialEventForNonViewer(detailItem);
-  });
+      const detailItem: SpecialEventDetailItem = {
+        id: row.id,
+        teamId: row.teamId,
+        title: row.title,
+        groupTitle,
+        category,
+        mode,
+        responseUnit,
+        status,
+        publishDate,
+        publishDateLabel: formatDateKeyToJaLabel(publishDate),
+        publishState: publishEval.publishState,
+        eventDate: mode === "rsvp" ? row.eventDate || null : null,
+        eventDateLabel: mode === "rsvp" ? formatDateKeyToJaLabel(row.eventDate) : null,
+        startTime: mode === "survey" ? null : row.startTime || null,
+        endTime: mode === "survey" ? null : row.endTime || null,
+        timeRangeLabel:
+          mode === "survey"
+            ? ""
+            : buildSpecialEventTimeRangeLabel(row.startTime, row.endTime),
+        location: mode === "survey" ? "" : row.location || "",
+        locationUrl: mode === "survey" ? "" : row.locationUrl || "",
+        venueSiteUrl: mode === "survey" ? "" : row.venueSiteUrl || "",
+        embedMapUrl: resolvedEmbed || undefined,
+        interimDeadlineDate: row.interimDeadlineDate || null,
+        interimDeadlineDateLabel: formatDateKeyToJaLabel(row.interimDeadlineDate),
+        deadlineDate: row.deadlineDate || null,
+        deadlineDateLabel: formatDateKeyToJaLabel(row.deadlineDate),
+        description: row.description || "",
+        importantNotice: row.importantNotice || "",
+        includeStaff,
+        allowCompanions,
+        useFeeCalculation,
+        feeTiers,
+        candidateDates,
+        questions,
+        resultsVisibility,
+        resultViewerMemberIds,
+        resultViewerNames,
+        resultViewerCount: resultViewerMemberIds.length,
+        canViewResults: accessEval.canViewResults,
+        canManageThisEvent: accessEval.canManageThisEvent,
+        createdByUserId: row.createdByUserId || null,
+        createdByName: row.createdByName || null,
+        canDelete: accessEval.canManageThisEvent,
+        isMyHouseholdTarget: myEditableCount > 0,
+        myHouseholdResponse,
+        myEditableHouseholdKeys,
+        myRespondedCount,
+        myEditableCount,
+        households: built.households,
+        summary: built.summary,
+      };
+
+      return accessEval.canViewResults
+        ? detailItem
+        : redactSpecialEventForNonViewer(detailItem);
+    })
+    .filter((item): item is SpecialEventDetailItem => item !== null);
 
   return {
     events: sortSpecialEventItems(items),
@@ -515,7 +542,9 @@ export function buildHubSpecialEventSummariesFromRaw(
 ): HubSpecialEventSummary[] {
   const { events } = buildSpecialEventDetailItemsFromRaw(params);
   return events
-    .filter((ev) => ev.status !== "archived")
+    .filter(
+      (ev) => ev.status !== "archived" && ev.publishState === "published"
+    )
     .map((ev) => toHubSpecialEventSummary(ev));
 }
 
@@ -759,6 +788,7 @@ interface UpsertSpecialEventBody {
   mode?: string;
   responseUnit?: string | null;
   status?: string;
+  publishDate?: string | null;
   eventDate?: string | null;
   startTime?: string | null;
   endTime?: string | null;
@@ -921,6 +951,22 @@ liffSpecialEventsRouter.post("/", async (c) => {
       body.category ?? (mode === "survey" ? "survey" : undefined)
     );
     const status = normalizeSpecialEventStatus(body.status);
+    const publishDate = sanitizeOptionalDateStr(body.publishDate);
+    if (
+      status !== "draft" &&
+      publishDate &&
+      deadlineDate &&
+      publishDate > deadlineDate
+    ) {
+      return c.json(
+        {
+          success: false,
+          error:
+            "公開予約日は、最終回答期限（最終日）と同じか前の日付を指定してください",
+        },
+        400
+      );
+    }
     const isSurveyOnly = mode === "survey";
     const eventDate = mode === "rsvp" ? sanitizeOptionalDateStr(body.eventDate) : null;
     const startTime = isSurveyOnly ? null : sanitizeOptionalTimeStr(body.startTime);
@@ -949,7 +995,7 @@ liffSpecialEventsRouter.post("/", async (c) => {
         ? normalizeResultViewerMemberIds(body.resultViewerMemberIds)
         : [];
 
-    if (mode === "date_poll" && candidateDates.length === 0) {
+    if (status !== "draft" && mode === "date_poll" && candidateDates.length === 0) {
       return c.json(
         {
           success: false,
@@ -958,7 +1004,7 @@ liffSpecialEventsRouter.post("/", async (c) => {
         400
       );
     }
-    if (isSurveyOnly && questions.length === 0) {
+    if (status !== "draft" && isSurveyOnly && questions.length === 0) {
       return c.json(
         {
           success: false,
@@ -999,6 +1045,7 @@ liffSpecialEventsRouter.post("/", async (c) => {
       mode,
       responseUnit,
       status,
+      publishDate,
       eventDate,
       startTime,
       endTime,
@@ -1171,6 +1218,10 @@ liffSpecialEventsRouter.put("/:specialEventId", async (c) => {
       body.status !== undefined
         ? normalizeSpecialEventStatus(body.status)
         : normalizeSpecialEventStatus(existing.status);
+    const publishDate =
+      body.publishDate !== undefined
+        ? sanitizeOptionalDateStr(body.publishDate)
+        : existing.publishDate || null;
     const isSurveyOnly = mode === "survey";
 
     const eventDate =
@@ -1207,6 +1258,21 @@ liffSpecialEventsRouter.put("/:specialEventId", async (c) => {
           success: false,
           error:
             "中間回答期限は、最終回答期限（最終日）と同じか前の日付を指定してください",
+        },
+        400
+      );
+    }
+    if (
+      status !== "draft" &&
+      publishDate &&
+      deadlineDate &&
+      publishDate > deadlineDate
+    ) {
+      return c.json(
+        {
+          success: false,
+          error:
+            "公開予約日は、最終回答期限（最終日）と同じか前の日付を指定してください",
         },
         400
       );
@@ -1284,7 +1350,7 @@ liffSpecialEventsRouter.put("/:specialEventId", async (c) => {
       validActiveMemberIdSet.has(id)
     );
 
-    if (mode === "date_poll" && candidateDates.length === 0) {
+    if (status !== "draft" && mode === "date_poll" && candidateDates.length === 0) {
       return c.json(
         {
           success: false,
@@ -1293,7 +1359,7 @@ liffSpecialEventsRouter.put("/:specialEventId", async (c) => {
         400
       );
     }
-    if (isSurveyOnly && questions.length === 0) {
+    if (status !== "draft" && isSurveyOnly && questions.length === 0) {
       return c.json(
         {
           success: false,
@@ -1312,6 +1378,7 @@ liffSpecialEventsRouter.put("/:specialEventId", async (c) => {
         mode,
         responseUnit,
         status,
+        publishDate,
         eventDate,
         startTime,
         endTime,
@@ -1540,6 +1607,30 @@ liffSpecialEventsRouter.post("/:specialEventId/respond", async (c) => {
     });
 
     const isEventManager = respAccess.canManageThisEvent;
+    const responseTodayKey = getTodayJstDateKey();
+    const existingPublishEval = resolveSpecialEventPublishState(
+      {
+        status: normalizeSpecialEventStatus(existingEvent.status),
+        publishDate: existingEvent.publishDate,
+      },
+      responseTodayKey
+    );
+
+    if (!existingPublishEval.isPubliclyVisible) {
+      return c.json(
+        {
+          success: false,
+          error:
+            existingPublishEval.publishState === "scheduled"
+              ? `このイベントは ${
+                  formatDateKeyToJaLabel(existingEvent.publishDate) ||
+                  existingEvent.publishDate
+                } に公開予定です（公開後に回答できます）`
+              : "このイベントは下書き状態のため、まだ回答できません",
+        },
+        400
+      );
+    }
 
     if (existingEvent.status !== "open" && !isEventManager) {
       return c.json(

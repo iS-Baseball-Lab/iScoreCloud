@@ -3096,7 +3096,7 @@ export async function loadAndBuildSpecialEventsMessage(
   const db = drizzle(ctx.env.DB, { schema });
   const eventsUrl = buildLiffAppUrl(ctx.env, "/events", ctx.team.id);
 
-  const openEvents = await db
+  const rawOpenEvents = await db
     .select()
     .from(teamSpecialEvents)
     .where(
@@ -3106,8 +3106,21 @@ export async function loadAndBuildSpecialEventsMessage(
       )
     )
     .orderBy(asc(teamSpecialEvents.eventDate), desc(teamSpecialEvents.createdAt))
-    .limit(MAX_CAROUSEL_EVENTS)
     .all();
+
+  const todayJstParts = new Intl.DateTimeFormat("ja-JP", {
+    timeZone: "Asia/Tokyo",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(new Date());
+  const todayJstKey = `${todayJstParts.find((p) => p.type === "year")?.value || "2026"}-${
+    todayJstParts.find((p) => p.type === "month")?.value || "01"
+  }-${todayJstParts.find((p) => p.type === "day")?.value || "01"}`;
+
+  const openEvents = rawOpenEvents
+    .filter((ev) => !ev.publishDate || ev.publishDate <= todayJstKey)
+    .slice(0, MAX_CAROUSEL_EVENTS);
 
   if (openEvents.length === 0) {
     return buildSpecialEventsFlexMessage({
