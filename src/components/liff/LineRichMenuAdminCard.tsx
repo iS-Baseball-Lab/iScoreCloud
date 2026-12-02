@@ -172,7 +172,7 @@ export function LineRichMenuAdminCard() {
         {/* プレビュー画像 */}
         <div className="rounded-xl border border-border overflow-hidden bg-muted">
           <img
-            src="/line-richmenu-6panel.jpg"
+            src="/line-richmenu-6panel.jpg?v=2"
             alt="iScoreCloud 公式LINE 6分割リッチメニュー"
             className="w-full h-auto block"
           />
