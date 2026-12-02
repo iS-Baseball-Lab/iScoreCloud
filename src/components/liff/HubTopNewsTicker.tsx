@@ -478,9 +478,9 @@ export function HubTopNewsTicker({
           </button>
         )}
 
-        {/* 右端アクション: 一覧ピル（複数件ある時）＆ 管理者専用「✏️ 編集」ボタン */}
-        <div className="flex items-center gap-1 shrink-0">
-          {items.length > 1 && (
+        {/* 右端アクション: 一覧ピル（編集は一覧/詳細モーダルから開けるためバー内の編集ボタンは配置せずメッセージ領域を最大化） */}
+        {(items.length > 1 || canManage) && (
+          <div className="flex items-center shrink-0">
             <button
               type="button"
               onClick={() => setIsListOpen(true)}
@@ -493,20 +493,8 @@ export function HubTopNewsTicker({
                 {safeIndex + 1}/{items.length}
               </span>
             </button>
-          )}
-
-          {canManage && (
-            <button
-              type="button"
-              onClick={() => setIsEditorOpen(true)}
-              aria-label="トップ案内メッセージを編集"
-              className="h-6 px-2 rounded-md bg-white hover:bg-slate-100 text-slate-900 border border-black/15 dark:bg-[#0f172a] dark:hover:bg-slate-900 dark:text-amber-300 dark:border-slate-800 shadow-2xs text-[10px] font-black inline-flex items-center gap-1 cursor-pointer active:scale-95 transition-transform"
-            >
-              <Pencil className="w-2.5 h-2.5 text-primary dark:text-amber-300" />
-              <span>編集</span>
-            </button>
-          )}
-        </div>
+          </div>
+        )}
       </section>
 
       {/* 📋 全メッセージ一覧ボトムシート（見逃した案内を1タップで確認） */}
