@@ -1237,6 +1237,100 @@ export function formatSpecialEventTickerDeadlineSuffix(
   return "";
 }
 
+/**
+ * トップページの2段ミニカレンダーブロック用ラベル（上段：月/種別、下段：日(曜)/問数等）を生成。
+ * 横幅が狭いバッジでも文字切れを起こさないよう2段に分離する。
+ */
+export function formatSpecialEventMiniCalendarLabels(sp: {
+  mode: SpecialEventMode;
+  status: SpecialEventStatus;
+  eventDate?: string | null;
+  eventDateLabel?: string | null;
+  questionCount?: number;
+  responseUnit?: SpecialEventResponseUnit;
+}): { top: string; bottom: string } {
+  if (sp.mode === "survey") {
+    const unitMeta = getSpecialEventResponseUnitMeta(sp.responseUnit);
+    return {
+      top: "調査",
+      bottom: sp.questionCount ? `全${sp.questionCount}問` : unitMeta.shortLabel,
+    };
+  }
+  if (sp.mode === "date_poll") {
+    return {
+      top: "日程",
+      bottom: sp.status !== "open" ? "締切済" : "調整中",
+    };
+  }
+
+  const rawDate = (sp.eventDate || "").trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(rawDate)) {
+    const [yStr, mStr, dStr] = rawDate.split("-");
+    const y = Number(yStr);
+    const m = Number(mStr);
+    const d = Number(dStr);
+    const dt = new Date(Date.UTC(y, m - 1, d));
+    if (!Number.isNaN(dt.getTime())) {
+      const w = WEEKDAY_JA[dt.getUTCDay()] || "";
+      return {
+        top: `${m}月`,
+        bottom: w ? `${d}(${w})` : `${d}日`,
+      };
+    }
+  }
+
+  const label = (sp.eventDateLabel || "").trim();
+  const matched = label.match(/^(\d{1,2})\/(\d{1,2})(.*)$/);
+  if (matched) {
+    const m = Number(matched[1]);
+    const d = Number(matched[2]);
+    const rest = (matched[3] || "").trim();
+    return {
+      top: `${m}月`,
+      bottom: rest ? `${d}${rest}` : `${d}日`,
+    };
+  }
+
+  return {
+    top: "日程",
+    bottom: "未定",
+  };
+}
+
+/**
+ * 未回答行のコンパクト表示向けに、次に到来する回答期限を1件だけ返す。
+ */
+export function formatSpecialEventNextDeadlineLabel(
+  fields: SpecialEventDeadlineFields,
+  todayKey?: string
+): string | null {
+  const interim =
+    fields.interimDeadlineDateLabel ||
+    formatDateKeyToJaLabel(fields.interimDeadlineDate) ||
+    fields.interimDeadlineDate ||
+    null;
+  const final =
+    fields.deadlineDateLabel ||
+    formatDateKeyToJaLabel(fields.deadlineDate) ||
+    fields.deadlineDate ||
+    null;
+
+  if (interim && final) {
+    if (interim === final) return final;
+    if (
+      todayKey &&
+      fields.interimDeadlineDate &&
+      todayKey > fields.interimDeadlineDate
+    ) {
+      return final;
+    }
+    return `${interim}（中間〆）`;
+  }
+  if (interim) return `${interim}（中間〆）`;
+  if (final) return final;
+  return null;
+}
+
 export function resolveSpecialEventSortDateKey(fields: {
   eventDate?: string | null;
   interimDeadlineDate?: string | null;

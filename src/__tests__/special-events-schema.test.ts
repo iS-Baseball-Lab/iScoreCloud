@@ -12,6 +12,8 @@ import {
   buildTeamResponseUnits,
   evaluateSpecialEventResultAccess,
   formatSpecialEventCompactDeadline,
+  formatSpecialEventMiniCalendarLabels,
+  formatSpecialEventNextDeadlineLabel,
   formatSpecialEventTickerDeadlineSuffix,
   groupSpecialEventsForDisplay,
   normalizeCandidateDates,
@@ -1233,5 +1235,83 @@ describe("special-events-schema", () => {
     const directRedacted = redactSpecialEventForNonViewer(allowedParentView);
     expect(directRedacted.canViewResults).toBe(false);
     expect(directRedacted.summary.questionSummaries[1]?.textAnswers).toEqual([]);
+  });
+
+  it("formats mini 2-row calendar labels and next deadline labels for home Pattern CD-2", () => {
+    expect(
+      formatSpecialEventMiniCalendarLabels({
+        mode: "rsvp",
+        status: "open",
+        eventDate: "2026-12-27",
+        eventDateLabel: "12/27(日)",
+      })
+    ).toEqual({ top: "12月", bottom: "27(日)" });
+
+    expect(
+      formatSpecialEventMiniCalendarLabels({
+        mode: "rsvp",
+        status: "open",
+        eventDate: null,
+        eventDateLabel: "3/15(日)",
+      })
+    ).toEqual({ top: "3月", bottom: "15(日)" });
+
+    expect(
+      formatSpecialEventMiniCalendarLabels({
+        mode: "rsvp",
+        status: "open",
+        eventDate: null,
+        eventDateLabel: null,
+      })
+    ).toEqual({ top: "日程", bottom: "未定" });
+
+    expect(
+      formatSpecialEventMiniCalendarLabels({
+        mode: "date_poll",
+        status: "open",
+      })
+    ).toEqual({ top: "日程", bottom: "調整中" });
+
+    expect(
+      formatSpecialEventMiniCalendarLabels({
+        mode: "survey",
+        status: "open",
+        questionCount: 4,
+        responseUnit: "player",
+      })
+    ).toEqual({ top: "調査", bottom: "全4問" });
+
+    expect(
+      formatSpecialEventNextDeadlineLabel(
+        {
+          interimDeadlineDate: "2026-11-30",
+          interimDeadlineDateLabel: "11/30(月)",
+          deadlineDate: "2026-12-11",
+          deadlineDateLabel: "12/11(金)",
+        },
+        "2026-11-25"
+      )
+    ).toBe("11/30(月)（中間〆）");
+
+    expect(
+      formatSpecialEventNextDeadlineLabel(
+        {
+          interimDeadlineDate: "2026-11-30",
+          interimDeadlineDateLabel: "11/30(月)",
+          deadlineDate: "2026-12-11",
+          deadlineDateLabel: "12/11(金)",
+        },
+        "2026-12-02"
+      )
+    ).toBe("12/11(金)");
+
+    expect(
+      formatSpecialEventNextDeadlineLabel({
+        deadlineDate: "2026-12-11",
+        deadlineDateLabel: "12/11(金)",
+      })
+    ).toBe("12/11(金)");
+
+    expect(formatSpecialEventNextDeadlineLabel({})).toBeNull();
   });
 });

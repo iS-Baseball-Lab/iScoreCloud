@@ -50,9 +50,8 @@ import {
 } from "@/lib/liff/hub-ticker";
 import {
   buildDemoSpecialEventsBundle,
-  formatSpecialEventCompactDeadline,
-  getSpecialEventCategoryMeta,
-  getSpecialEventResponseUnitMeta,
+  formatSpecialEventMiniCalendarLabels,
+  formatSpecialEventNextDeadlineLabel,
   resolveSpecialEventSortDateKey,
   type HubSpecialEventSummary,
 } from "@/lib/liff/special-events-schema";
@@ -979,250 +978,161 @@ export default function LiffHubPage() {
             </section>
           )}
 
-          {/* 🎉 行事・アンケート（登録がある場合のみ「こんにちは、〇〇さん」の直下にコンパクト表示） */}
-          {topSpecialEvents.length > 0 && (
-            <section className="rounded-2xl border border-border bg-card shadow-xs overflow-hidden">
-              {/* スリム A-3 ダークキャップ */}
-              <div className="px-3 py-1.5 bg-[#0f172a] text-slate-50 border-b-2 border-amber-500 flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <PartyPopper className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                  <h3 className="text-[11px] font-black text-white truncate">
-                    行事・アンケート
-                  </h3>
-                  {unansweredSpecialCount > 0 && (
-                    <span className="px-1.5 py-0.2 rounded-full bg-amber-500 text-slate-950 text-[9.5px] font-black shrink-0">
-                      未回答 {unansweredSpecialCount}
-                    </span>
-                  )}
+          {/* 🎉 行事・アンケート（案CD-2：上端3pxスリム枠 × ミニ2段日付 × 回答済は1行・未回答のみ期限表示） */}
+          {topSpecialEvents.length > 0 && (() => {
+            const now = new Date();
+            const todayKey = `${now.getFullYear()}-${String(
+              now.getMonth() + 1
+            ).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+
+            return (
+              <section className="rounded-2xl border border-border bg-card shadow-xs overflow-hidden">
+                {/* 上端3pxソリッドアクセントバー */}
+                <div className="h-[3px] bg-amber-500" />
+
+                {/* スリム見出しヘッダー */}
+                <div className="px-3 py-1.5 bg-muted/45 border-b border-border flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <PartyPopper className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                    <h3 className="text-[11px] font-black text-foreground truncate">
+                      行事・アンケート
+                    </h3>
+                    {unansweredSpecialCount > 0 && (
+                      <span className="px-1.5 py-0.5 rounded-full bg-amber-500 text-slate-950 text-[10px] font-black leading-none shrink-0">
+                        未回答 {unansweredSpecialCount}
+                      </span>
+                    )}
+                  </div>
+
+                  <Link
+                    href="/liff/events"
+                    onPointerDown={() => warmupLiffEndpointForHref("/liff/events")}
+                    className="text-[11px] font-black text-primary hover:underline inline-flex items-center gap-0.5 shrink-0"
+                  >
+                    <span>一覧・作成</span>
+                    <ChevronRight className="w-3 h-3" />
+                  </Link>
                 </div>
 
-                <Link
-                  href="/liff/events"
-                  onPointerDown={() => warmupLiffEndpointForHref("/liff/events")}
-                  className="text-[10px] font-black text-amber-300 hover:text-white inline-flex items-center gap-0.5 shrink-0"
-                >
-                  <span>一覧・作成</span>
-                  <ChevronRight className="w-3 h-3" />
-                </Link>
-              </div>
+                {/* コンパクト divide-y リスト（最大3件） */}
+                <div className="divide-y divide-border bg-card">
+                  {topSpecialEvents.slice(0, 3).map((sp) => {
+                    const isPoll = sp.mode === "date_poll";
+                    const isSurvey = sp.mode === "survey";
+                    const myEditableCount =
+                      sp.myEditableCount ??
+                      (sp.isMyHouseholdTarget === false ? 0 : 1);
+                    const myRespondedCount =
+                      sp.myRespondedCount ?? (sp.myResponded ? 1 : 0);
+                    const isPartialMyFamily =
+                      isSurvey &&
+                      myEditableCount > 1 &&
+                      myRespondedCount > 0 &&
+                      myRespondedCount < myEditableCount;
+                    const isNeedsMyAction =
+                      sp.status === "open" &&
+                      sp.isMyHouseholdTarget !== false &&
+                      (!sp.myResponded || isPartialMyFamily);
+                    const isPositiveStatus =
+                      !isNeedsMyAction &&
+                      sp.status === "open" &&
+                      sp.isMyHouseholdTarget !== false &&
+                      (isSurvey || isPoll || sp.myOverallState === "attending");
+                    const cal = formatSpecialEventMiniCalendarLabels(sp);
+                    const nextDeadline = isNeedsMyAction
+                      ? formatSpecialEventNextDeadlineLabel(sp, todayKey)
+                      : null;
 
-              {/* コンパクト divide-y リスト */}
-              <div className="divide-y divide-border bg-card">
-                {topSpecialEvents.slice(0, 3).map((sp) => {
-                  const cat = getSpecialEventCategoryMeta(sp.category);
-                  const unitMeta = getSpecialEventResponseUnitMeta(
-                    sp.responseUnit
-                  );
-                  const isPoll = sp.mode === "date_poll";
-                  const isSurvey = sp.mode === "survey";
-                  const canViewResults = sp.canViewResults !== false;
-                  const myEditableCount =
-                    sp.myEditableCount ??
-                    (sp.isMyHouseholdTarget === false ? 0 : 1);
-                  const myRespondedCount =
-                    sp.myRespondedCount ?? (sp.myResponded ? 1 : 0);
-                  const isPartialMyFamily =
-                    isSurvey &&
-                    myEditableCount > 1 &&
-                    myRespondedCount > 0 &&
-                    myRespondedCount < myEditableCount;
-                  const compactDeadline = formatSpecialEventCompactDeadline(sp);
-                  const nonZeroTiers = canViewResults
-                    ? (sp.tierTotals || []).filter((t) => t.totalCount > 0)
-                    : [];
-                  const compactTierText = nonZeroTiers
-                    .map((t) => {
-                      const shortName =
-                        t.tierId === "adult"
-                          ? "大人"
-                          : t.tierId === "player"
-                          ? "選手"
-                          : t.tierId === "junior_high"
-                          ? "中高生"
-                          : t.tierId === "elementary"
-                          ? "小学生"
-                          : t.tierId === "preschool_meal"
-                          ? "未就学"
-                          : t.tierId === "infant_free"
-                          ? "乳幼児"
-                          : t.label
-                              .replace(/（.*?）|\(.*?\)/g, "")
-                              .replace(/^兄弟・家族/, "")
-                              .trim() || t.label.slice(0, 4);
-                      return `${shortName}${t.totalCount}`;
-                    })
-                    .join("・");
+                    const calBoxClass = isSurvey
+                      ? "bg-indigo-500/10 border-indigo-500/30 text-indigo-800 dark:text-indigo-200"
+                      : isPoll
+                      ? "bg-amber-500/10 border-amber-500/30 text-amber-800 dark:text-amber-200"
+                      : "bg-muted/40 border-border text-foreground";
+                    const calTopClass = isSurvey
+                      ? "bg-indigo-600 text-white"
+                      : isPoll
+                      ? "bg-amber-500 text-slate-950"
+                      : "bg-slate-800 dark:bg-slate-700 text-white";
 
-                  return (
-                    <Link
-                      key={sp.id}
-                      href={`/liff/events?id=${encodeURIComponent(sp.id)}`}
-                      onPointerDown={() =>
-                        warmupLiffEndpointForHref("/liff/events")
-                      }
-                      className="flex items-center gap-2.5 px-3 py-2 hover:bg-muted/45 active:bg-muted/70 transition-colors group"
-                    >
-                      {/* 左: 50px コンパクト日付・種別ピル */}
-                      <div
-                        className={`w-[50px] min-w-[50px] max-w-[50px] shrink-0 py-1 px-1 rounded-lg flex flex-col items-center justify-center border ${
-                          isSurvey
-                            ? "bg-indigo-500/12 text-indigo-800 dark:text-indigo-300 border-indigo-500/30"
-                            : "bg-amber-500/12 text-amber-800 dark:text-amber-300 border-amber-500/30"
+                    const statusLabel =
+                      sp.status !== "open"
+                        ? "締切済"
+                        : sp.isMyHouseholdTarget === false
+                        ? "対象外"
+                        : isPartialMyFamily
+                        ? `回答 ${myRespondedCount}/${myEditableCount}`
+                        : !sp.myResponded
+                        ? "未回答"
+                        : isSurvey || isPoll
+                        ? "回答済"
+                        : sp.myOverallState === "attending"
+                        ? `出席${sp.myHeadcount}名`
+                        : "欠席";
+
+                    return (
+                      <Link
+                        key={sp.id}
+                        href={`/liff/events?id=${encodeURIComponent(sp.id)}`}
+                        onPointerDown={() =>
+                          warmupLiffEndpointForHref("/liff/events")
+                        }
+                        className={`flex items-center gap-2.5 px-3 py-2 transition-colors group ${
+                          isNeedsMyAction
+                            ? "bg-amber-500/8 hover:bg-amber-500/14 active:bg-amber-500/20"
+                            : "bg-card hover:bg-muted/45 active:bg-muted/70"
                         }`}
                       >
-                        <span className="text-[10px] font-black leading-tight tracking-tight truncate max-w-full tabular-nums">
-                          {isSurvey
-                            ? "アンケート"
-                            : isPoll
-                            ? "日程調整"
-                            : sp.eventDateLabel || "日程未定"}
-                        </span>
-                        <span className="text-[8.5px] font-bold leading-tight mt-0.5 opacity-90 truncate max-w-full">
-                          {isSurvey
-                            ? `${unitMeta.shortLabel}`
-                            : `${cat.icon} ${isPoll ? "投票" : cat.shortLabel}`}
-                        </span>
-                      </div>
-
-                      {/* 中央: タイトル＋回答状態（1行目）＆ 内訳・期限（2行目） */}
-                      <div className="min-w-0 flex-1 space-y-0.5">
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          <h4 className="text-xs font-black text-foreground group-hover:text-primary transition-colors truncate">
-                            {sp.title}
-                          </h4>
-                          <span
-                            className={`px-1.5 py-0.2 rounded-full text-[9px] font-black shrink-0 border ${
-                              sp.status !== "open" ||
-                              sp.isMyHouseholdTarget === false
-                                ? "bg-muted text-muted-foreground border-border"
-                                : !sp.myResponded || isPartialMyFamily
-                                ? "bg-amber-500 text-slate-950 border-amber-400"
-                                : isSurvey || sp.myOverallState === "attending"
-                                ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/35"
-                                : "bg-muted text-muted-foreground border-border"
-                            }`}
+                        {/* 左: 46px ミニ2段カレンダーブロック */}
+                        <div
+                          className={`w-[46px] min-w-[46px] max-w-[46px] shrink-0 rounded-lg border overflow-hidden text-center ${calBoxClass}`}
+                        >
+                          <div
+                            className={`py-[2px] text-[8.5px] font-black leading-none truncate px-0.5 ${calTopClass}`}
                           >
-                            {sp.status !== "open"
-                              ? "締切済"
-                              : sp.isMyHouseholdTarget === false
-                              ? "対象外"
-                              : isPartialMyFamily
-                              ? `回答 ${myRespondedCount}/${myEditableCount}`
-                              : !sp.myResponded
-                              ? "未回答"
-                              : isSurvey || isPoll
-                              ? "回答済"
-                              : sp.myOverallState === "attending"
-                              ? `出席${sp.myHeadcount}名`
-                              : "欠席"}
-                          </span>
+                            {cal.top}
+                          </div>
+                          <div className="py-[3px] text-[10.5px] font-black leading-none tabular-nums truncate px-0.5">
+                            {cal.bottom}
+                          </div>
                         </div>
 
-                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] font-bold text-muted-foreground leading-tight">
-                          {!canViewResults ? (
-                            <span className="truncate max-w-full">
-                              {sp.groupTitle ? `📁 ${sp.groupTitle} ・ ` : ""}
-                              {isSurvey && sp.questionCount
-                                ? `全${sp.questionCount}問 ・ `
-                                : ""}
-                              🔒 集計非公開
-                              {!isSurvey && sp.location
-                                ? ` ・ ${sp.location}`
-                                : ""}
+                        {/* 中央: 回答済は1行、未回答のみ下に期限を表示 */}
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center justify-between gap-2 min-w-0">
+                            <h4 className="text-[12.5px] font-black text-foreground group-hover:text-primary transition-colors truncate">
+                              {sp.title}
+                            </h4>
+                            <span
+                              className={`inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[10.5px] font-black leading-tight shrink-0 border ${
+                                isNeedsMyAction
+                                  ? "bg-amber-500 text-slate-950 border-amber-400"
+                                  : isPositiveStatus
+                                  ? "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/35"
+                                  : "bg-muted text-muted-foreground border-border"
+                              }`}
+                            >
+                              {isPositiveStatus && (
+                                <Check className="w-2.5 h-2.5 shrink-0 stroke-[3]" />
+                              )}
+                              <span>{statusLabel}</span>
                             </span>
-                          ) : isSurvey ? (
-                            <span className="truncate max-w-full tabular-nums">
-                              {sp.groupTitle ? `📁 ${sp.groupTitle} ・ ` : ""}
-                              {sp.questionCount
-                                ? `全${sp.questionCount}問 ・ `
-                                : ""}
-                              回答 {sp.respondedHouseholdCount}/
-                              {sp.activeTargetHouseholdCount}
-                              {unitMeta.countSuffix}
-                            </span>
-                          ) : isPoll ? (
-                            <span className="truncate max-w-full tabular-nums">
-                              {sp.topCandidateSummary
-                                ? `👑最多 ${sp.topCandidateSummary.dateLabel}（◯${sp.topCandidateSummary.okCount}・約${sp.topCandidateSummary.estimatedHeadcount}名）`
-                                : "候補日アンケート受付中"}
-                            </span>
-                          ) : (
-                            <span className="truncate max-w-full tabular-nums">
-                              {compactTierText
-                                ? `${compactTierText}（${sp.respondedHouseholdCount}/${sp.activeTargetHouseholdCount}世帯）`
-                                : `回答 ${sp.respondedHouseholdCount}/${sp.activeTargetHouseholdCount}世帯${
-                                    sp.location ? ` ・ ${sp.location}` : ""
-                                  }`}
-                            </span>
-                          )}
-                          {compactDeadline && (
-                            <span className="shrink-0 text-amber-700 dark:text-amber-300 font-black tabular-nums">
-                              {compactDeadline}
-                            </span>
+                          </div>
+
+                          {nextDeadline && (
+                            <p className="mt-0.5 text-[10.5px] font-black text-amber-700 dark:text-amber-300 tabular-nums truncate">
+                              ⏰ 回答期限：{nextDeadline} まで
+                            </p>
                           )}
                         </div>
 
-                        {sp.importantNotice?.trim() && (
-                          <p className="text-[9.5px] font-black text-rose-600 dark:text-rose-400 truncate">
-                            ⚠️ {sp.importantNotice.trim().replace(/\s+/g, " ")}
-                          </p>
-                        )}
-                      </div>
-
-                      {/* 右: 一目で人数・回答数が飛び込むコンパクトバッジ */}
-                      <div className="flex items-center gap-1 shrink-0">
-                        {!canViewResults ? (
-                          <div className="min-w-[54px] px-2 py-1.5 rounded-xl bg-rose-500/10 border border-rose-500/30 flex flex-col items-center justify-center">
-                            <span className="text-[9px] font-black text-rose-700 dark:text-rose-300 leading-none">
-                              🔒 非公開
-                            </span>
-                            <span className="text-[8.5px] font-bold text-rose-700/80 dark:text-rose-300/80 leading-tight mt-0.5">
-                              限定閲覧
-                            </span>
-                          </div>
-                        ) : isSurvey ? (
-                          <div className="min-w-[54px] px-2 py-1 rounded-xl bg-indigo-500/12 border border-indigo-500/35 flex flex-col items-center justify-center">
-                            <span className="text-[8.5px] font-black text-indigo-800 dark:text-indigo-300 leading-none">
-                              回答{unitMeta.countSuffix}
-                            </span>
-                            <span className="text-sm font-black text-indigo-800 dark:text-indigo-300 tabular-nums leading-tight mt-0.5">
-                              {sp.respondedHouseholdCount}
-                              <span className="text-[9.5px] font-bold opacity-80">
-                                /{sp.activeTargetHouseholdCount}
-                              </span>
-                            </span>
-                          </div>
-                        ) : isPoll ? (
-                          <div className="min-w-[54px] px-2 py-1 rounded-xl bg-amber-500/12 border border-amber-500/35 flex flex-col items-center justify-center">
-                            <span className="text-[8.5px] font-black text-amber-800 dark:text-amber-300 leading-none">
-                              回答世帯
-                            </span>
-                            <span className="text-sm font-black text-amber-800 dark:text-amber-300 tabular-nums leading-tight mt-0.5">
-                              {sp.respondedHouseholdCount}
-                              <span className="text-[9.5px] font-bold opacity-80">
-                                /{sp.activeTargetHouseholdCount}
-                              </span>
-                            </span>
-                          </div>
-                        ) : (
-                          <div className="min-w-[54px] px-2 py-1 rounded-xl bg-teal-500/12 border border-teal-500/35 flex flex-col items-center justify-center">
-                            <span className="text-[8.5px] font-black text-teal-700 dark:text-teal-300 leading-none">
-                              参加予定
-                            </span>
-                            <span className="text-base font-black text-teal-700 dark:text-teal-300 tabular-nums leading-tight">
-                              {sp.totalHeadcount}
-                              <span className="text-[9.5px] ml-0.5">名</span>
-                            </span>
-                          </div>
-                        )}
                         <ChevronRight className="w-3.5 h-3.5 text-muted-foreground group-hover:text-primary group-hover:translate-x-0.5 transition-all shrink-0" />
-                      </div>
-                    </Link>
-                  );
-                })}
-              </div>
-            </section>
-          )}
+                      </Link>
+                    );
+                  })}
+                </div>
+              </section>
+            );
+          })()}
 
           {/* 🚀 新規立ち上げチーム向け：初期セットアップ4ステップ（A-3 ソリッド規格） */}
           {shouldShowOnboardingCard && (
