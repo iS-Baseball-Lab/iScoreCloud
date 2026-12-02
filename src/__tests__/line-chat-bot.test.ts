@@ -25,6 +25,7 @@ import {
   parseDirectChatIntent,
   resolveDefaultAttendStatusForGroup,
   resolveStatusBadgeInfo,
+  resolveThisWeekBriefDateWindowJst,
   type ActiveTeamSummary,
   type DirectChatEventSummary,
   type DirectChatTeamSnapshot,
@@ -823,5 +824,88 @@ describe("LINE 1対1トークチャットボット（全部入り）", () => {
       adoptedFromServer: false,
       shouldSeedServer: true,
     });
+  });
+
+  it("今週末まとめの対象期間が今週（当日〜今週日曜JST）のみに制限され、翌週分を含まない", () => {
+    // 水曜 (2026-12-02 12:00 JST) → 2026-12-02 〜 2026-12-06(日)
+    const wed = resolveThisWeekBriefDateWindowJst(
+      new Date("2026-12-02T03:00:00Z"),
+      "今週末まとめ"
+    );
+    expect(wed).toEqual({
+      startIso: "2026-12-02",
+      endIso: "2026-12-06",
+      windowLabel: "今週（〜12/6(日)）",
+    });
+
+    // 今週分のみフィルタすると翌週月曜(2026-12-07)・翌週末(2026-12-12)は除外される
+    const sampleDates = ["2026-12-05", "2026-12-06", "2026-12-07", "2026-12-12"];
+    expect(
+      sampleDates.filter((d) => d >= wed.startIso && d <= wed.endIso)
+    ).toEqual(["2026-12-05", "2026-12-06"]);
+
+    // 土曜 (2026-12-05 09:00 JST) → 2026-12-05 〜 2026-12-06(日)
+    expect(
+      resolveThisWeekBriefDateWindowJst(new Date("2026-12-05T00:00:00Z"))
+    ).toEqual({
+      startIso: "2026-12-05",
+      endIso: "2026-12-06",
+      windowLabel: "今週（〜12/6(日)）",
+    });
+
+    // 日曜 (2026-12-06 09:00 JST) → 当日のみ（翌週を含まない）
+    expect(
+      resolveThisWeekBriefDateWindowJst(new Date("2026-12-06T00:00:00Z"))
+    ).toEqual({
+      startIso: "2026-12-06",
+      endIso: "2026-12-06",
+      windowLabel: "今週（12/6(日)）",
+    });
+
+    // 月曜 (2026-12-07 09:00 JST) → 2026-12-07 〜 2026-12-13(日)
+    expect(
+      resolveThisWeekBriefDateWindowJst(new Date("2026-12-07T00:00:00Z"))
+    ).toEqual({
+      startIso: "2026-12-07",
+      endIso: "2026-12-13",
+      windowLabel: "今週（〜12/13(日)）",
+    });
+
+    // 「今日」「明日」明示時は該当1日のみ
+    expect(
+      resolveThisWeekBriefDateWindowJst(
+        new Date("2026-12-02T03:00:00Z"),
+        "今日"
+      )
+    ).toEqual({
+      startIso: "2026-12-02",
+      endIso: "2026-12-02",
+      windowLabel: "本日 12/2(水)",
+    });
+    expect(
+      resolveThisWeekBriefDateWindowJst(
+        new Date("2026-12-02T03:00:00Z"),
+        "明日"
+      )
+    ).toEqual({
+      startIso: "2026-12-03",
+      endIso: "2026-12-03",
+      windowLabel: "明日 12/3(木)",
+    });
+
+    // 今週0件時は対象期間と「来週以降の予定・出欠を見る」ボタンが表示される
+    const emptyMsg = buildWeekendSummaryFlexMessage({
+      team: SAMPLE_TEAM,
+      cards: [],
+      hasMultipleTeams: false,
+      scheduleUrl: "https://iscorecloud.com/liff/schedule?teamId=team-a-id",
+      windowLabel: wed.windowLabel,
+    });
+    assertValidFlexMessage(emptyMsg);
+    expect(emptyMsg.altText).toContain("今週（〜12/6(日)）");
+    const serialized = JSON.stringify(emptyMsg.contents);
+    expect(serialized).toContain("今週（〜12/6(日)）");
+    expect(serialized).toContain("来週以降の予定・出欠を見る");
+    expect(serialized).toContain(`a=ev&t=${SAMPLE_TEAM.id}`);
   });
 });

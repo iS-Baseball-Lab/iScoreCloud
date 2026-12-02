@@ -1206,24 +1206,146 @@ export interface ChatWeekendBriefCard {
   mapUrl: string | null;
 }
 
+function addDaysToIsoDate(isoDate: string, deltaDays: number): string {
+  const m = isoDate.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return isoDate;
+  const dt = new Date(
+    Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + deltaDays)
+  );
+  const y = dt.getUTCFullYear();
+  const mo = String(dt.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(dt.getUTCDate()).padStart(2, "0");
+  return `${y}-${mo}-${d}`;
+}
+
+/**
+ * 「今週末まとめ」の対象日付範囲（JST基準）を算出する。
+ * - 通常（今週末・週末・まとめ・リッチメニュー等）：今日 〜 今週日曜日（翌週月曜以降は完全に除外）
+ * - 「今日」「本日」明示時：本日のみ
+ * - 「明日」明示時：明日のみ
+ */
+export function resolveThisWeekBriefDateWindowJst(
+  now: Date,
+  rawText?: string
+): {
+  startIso: string;
+  endIso: string;
+  windowLabel: string;
+} {
+  const clock = resolveJstClockParts(now);
+  const normalized = (rawText || "").normalize("NFKC").trim();
+
+  if (/(今日|本日)/.test(normalized) && !/週末/.test(normalized)) {
+    return {
+      startIso: clock.isoDate,
+      endIso: clock.isoDate,
+      windowLabel: `本日 ${formatShortDateJa(clock.isoDate)}`,
+    };
+  }
+
+  if (/明日/.test(normalized) && !/週末/.test(normalized)) {
+    const tomorrowIso = addDaysToIsoDate(clock.isoDate, 1);
+    return {
+      startIso: tomorrowIso,
+      endIso: tomorrowIso,
+      windowLabel: `明日 ${formatShortDateJa(tomorrowIso)}`,
+    };
+  }
+
+  const daysUntilSunday = clock.dayOfWeek === 0 ? 0 : 7 - clock.dayOfWeek;
+  const endIso = addDaysToIsoDate(clock.isoDate, daysUntilSunday);
+  const windowLabel =
+    daysUntilSunday === 0
+      ? `今週（${formatShortDateJa(endIso)}）`
+      : `今週（〜${formatShortDateJa(endIso)}）`;
+
+  return {
+    startIso: clock.isoDate,
+    endIso,
+    windowLabel,
+  };
+}
+
 export function buildWeekendSummaryFlexMessage(params: {
   team: ActiveTeamSummary;
   cards: ChatWeekendBriefCard[];
   hasMultipleTeams: boolean;
   scheduleUrl: string;
+  windowLabel?: string;
 }): LineFlexMessage {
-  const { team, cards, hasMultipleTeams, scheduleUrl } = params;
+  const { team, cards, hasMultipleTeams, scheduleUrl, windowLabel } = params;
+  const resolvedWindowLabel = windowLabel || "今週";
+
   if (cards.length === 0) {
-    return buildEmptyFeatureFlexMessage({
-      eyebrow: "🎒 今週末まとめ",
-      title: team.displayName,
-      message: "現在、今日以降の予定は登録されていません。\n予定が追加されると、出欠・配車・当番・球場情報をまとめて確認できます。",
-      accentColor: COLOR_LINE_GREEN,
-      ctaLabel: "📅 スケジュールを開く",
-      ctaUrl: scheduleUrl,
-      teamId: team.id,
-      hasMultipleTeams,
-    });
+    return {
+      type: "flex",
+      altText: `【${team.displayName}】${resolvedWindowLabel}の登録予定はありません`,
+      contents: {
+        type: "bubble",
+        header: buildDarkHeader({
+          eyebrow: "🎒 今週末まとめ",
+          title: team.displayName,
+          subtitle: `対象：${resolvedWindowLabel}`,
+          accentColor: COLOR_LINE_GREEN,
+        }),
+        body: {
+          type: "box",
+          layout: "vertical",
+          paddingAll: "0px",
+          contents: [
+            buildAccentBar(COLOR_LINE_GREEN),
+            {
+              type: "box",
+              layout: "vertical",
+              paddingAll: "14px",
+              contents: [
+                {
+                  type: "text",
+                  text: `${resolvedWindowLabel}に登録されている予定はありません。\n来週以降の予定や出欠確認は下のボタンから見られます。`,
+                  size: "sm",
+                  color: COLOR_TEXT,
+                  wrap: true,
+                },
+              ],
+            },
+          ],
+        },
+        footer: {
+          type: "box",
+          layout: "vertical",
+          spacing: "xs",
+          paddingAll: "10px",
+          contents: [
+            {
+              type: "button",
+              style: "primary",
+              color: COLOR_PRIMARY,
+              height: "sm",
+              action: {
+                type: "postback",
+                label: "📅 来週以降の予定・出欠を見る",
+                data: encodeChatPostback({ action: "events", teamId: team.id }),
+                displayText: "来週以降の予定・出欠を見る",
+              },
+            },
+            {
+              type: "button",
+              style: "secondary",
+              height: "sm",
+              action: {
+                type: "uri",
+                label: "📱 スケジュールを開く",
+                uri: scheduleUrl,
+              },
+            },
+          ],
+        },
+      },
+      quickReply: buildStandardQuickReply({
+        teamId: team.id,
+        hasMultipleTeams,
+      }),
+    };
   }
 
   const bubbles = cards.map((c) => {
@@ -1411,7 +1533,7 @@ export function buildWeekendSummaryFlexMessage(params: {
 
   return {
     type: "flex",
-    altText: `【${team.displayName}】直近予定・当日まとめ（${cards.length}件）`,
+    altText: `【${team.displayName}】${resolvedWindowLabel}まとめ（${cards.length}件）`,
     contents:
       bubbles.length === 1 ? bubbles[0] : { type: "carousel", contents: bubbles },
     quickReply: buildStandardQuickReply({ teamId: team.id, hasMultipleTeams }),
@@ -1422,13 +1544,20 @@ export async function loadAndBuildWeekendSummaryMessage(
   ctx: FeatureHandlerContext
 ): Promise<LineFlexMessage> {
   const scheduleUrl = buildLiffAppUrl(ctx.env, "/schedule", ctx.team.id);
-  const upcomingEvents = (ctx.snapshot?.events || []).slice(0, 3);
+  const weekWindow = resolveThisWeekBriefDateWindowJst(ctx.now, ctx.rawText);
+  const upcomingEvents = (ctx.snapshot?.events || [])
+    .filter(
+      (ev) =>
+        ev.isoDate >= weekWindow.startIso && ev.isoDate <= weekWindow.endIso
+    )
+    .slice(0, MAX_CAROUSEL_EVENTS);
   if (upcomingEvents.length === 0) {
     return buildWeekendSummaryFlexMessage({
       team: ctx.team,
       cards: [],
       hasMultipleTeams: ctx.hasMultipleTeams,
       scheduleUrl,
+      windowLabel: weekWindow.windowLabel,
     });
   }
 
@@ -1542,6 +1671,7 @@ export async function loadAndBuildWeekendSummaryMessage(
     cards,
     hasMultipleTeams: ctx.hasMultipleTeams,
     scheduleUrl,
+    windowLabel: weekWindow.windowLabel,
   });
 }
 
