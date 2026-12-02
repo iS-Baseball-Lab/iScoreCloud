@@ -482,8 +482,58 @@ export interface SpecialEventQuestion {
   title: string;
   type: SpecialEventQuestionType;
   options: string[];
+  /** 単一選択で選んだときに自由記載（テキスト入力）欄を表示する選択肢一覧 */
+  freeTextOptions?: string[];
+  /** 自由記載欄のプレースホルダー（任意） */
+  freeTextPlaceholder?: string;
+  /** 自由記載対象の選択肢を選んだときにテキスト入力を必須にするか */
+  freeTextRequired?: boolean;
   required: boolean;
   placeholder?: string;
+}
+
+export const SURVEY_FREE_TEXT_KEY_SUFFIX = "__text";
+
+export function getSurveyFreeTextAnswerKey(questionId: string): string {
+  return `${questionId}${SURVEY_FREE_TEXT_KEY_SUFFIX}`;
+}
+
+export function isSurveyFreeTextAnswerKey(key: string): boolean {
+  return key.endsWith(SURVEY_FREE_TEXT_KEY_SUFFIX);
+}
+
+/**
+ * 単一選択の特定選択肢に紐づく自由記載テキストを取得（対象外の選択肢なら空文字を返す）
+ */
+export function getSurveyFreeTextValueForQuestion(
+  q: Pick<SpecialEventQuestion, "id" | "type" | "freeTextOptions">,
+  surveyAnswers: SpecialEventSurveyAnswers
+): string {
+  if (q.type !== "single") return "";
+  const freeOpts = q.freeTextOptions;
+  if (!Array.isArray(freeOpts) || freeOpts.length === 0) return "";
+  const selected = surveyAnswers[q.id];
+  if (typeof selected !== "string" || !freeOpts.includes(selected)) return "";
+  const rawText = surveyAnswers[getSurveyFreeTextAnswerKey(q.id)];
+  return typeof rawText === "string" ? rawText.trim() : "";
+}
+
+/**
+ * 設問1件に対する回答を表示・LINE共有・CSV出力用に整形する（単一選択＋自由記載は「選択肢（自由記載）」）
+ */
+export function formatSurveyQuestionAnswerDisplay(
+  q: Pick<SpecialEventQuestion, "id" | "type" | "freeTextOptions">,
+  surveyAnswers: SpecialEventSurveyAnswers
+): string {
+  const ans = surveyAnswers[q.id];
+  if (!ans) return "";
+  if (Array.isArray(ans)) {
+    return ans.filter(Boolean).join(" / ");
+  }
+  const base = ans.trim();
+  if (!base) return "";
+  const freeText = getSurveyFreeTextValueForQuestion(q, surveyAnswers);
+  return freeText ? `${base}（${freeText}）` : base;
 }
 
 export interface SpecialEventSurveyPreset {
@@ -946,6 +996,7 @@ export interface SurveyQuestionAnswerSummary {
   textAnswers: Array<{
     householdLabel: string;
     text: string;
+    option?: string;
   }>;
 }
 
@@ -1578,11 +1629,37 @@ export function normalizeSurveyQuestions(
         ? rec.placeholder.trim().slice(0, 100)
         : undefined;
 
+    const freeTextOptions: string[] = [];
+    if (type === "single" && Array.isArray(rec.freeTextOptions)) {
+      for (const opt of rec.freeTextOptions) {
+        if (typeof opt !== "string") continue;
+        const cleanOpt = opt.trim().slice(0, 80);
+        if (
+          cleanOpt &&
+          options.includes(cleanOpt) &&
+          !freeTextOptions.includes(cleanOpt)
+        ) {
+          freeTextOptions.push(cleanOpt);
+        }
+      }
+    }
+    const freeTextPlaceholder =
+      freeTextOptions.length > 0 &&
+      typeof rec.freeTextPlaceholder === "string" &&
+      rec.freeTextPlaceholder.trim()
+        ? rec.freeTextPlaceholder.trim().slice(0, 100)
+        : undefined;
+    const freeTextRequired =
+      freeTextOptions.length > 0 ? Boolean(rec.freeTextRequired) : undefined;
+
     out.push({
       id,
       title,
       type,
       options: type === "text" ? [] : options,
+      ...(freeTextOptions.length > 0 ? { freeTextOptions } : {}),
+      ...(freeTextPlaceholder ? { freeTextPlaceholder } : {}),
+      ...(freeTextRequired ? { freeTextRequired } : {}),
       required: Boolean(rec.required),
       placeholder,
     });
@@ -1733,7 +1810,7 @@ export function normalizeSurveyAnswersMap(
   }
   const out: SpecialEventSurveyAnswers = {};
   for (const [qId, val] of Object.entries(parsed)) {
-    const cleanKey = qId.trim().slice(0, 40);
+    const cleanKey = qId.trim().slice(0, 64);
     if (!cleanKey) continue;
     if (typeof val === "string") {
       const trimmed = val.trim().slice(0, 400);
@@ -3168,7 +3245,11 @@ export function buildSpecialEventHouseholdsAndSummary(params: {
       for (const opt of q.options) {
         optionMap.set(opt, []);
       }
-      const textAnswers: Array<{ householdLabel: string; text: string }> = [];
+      const textAnswers: Array<{
+        householdLabel: string;
+        text: string;
+        option?: string;
+      }> = [];
 
       for (const hh of households) {
         if (!hh.hasResponded) continue;
@@ -3191,6 +3272,16 @@ export function buildSpecialEventHouseholdsAndSummary(params: {
             const list = optionMap.get(opt) || [];
             list.push(hh.householdLabel);
             optionMap.set(opt, list);
+          }
+          if (q.type === "single" && typeof ans === "string") {
+            const freeText = getSurveyFreeTextValueForQuestion(q, hh.surveyAnswers);
+            if (freeText) {
+              textAnswers.push({
+                householdLabel: hh.householdLabel,
+                text: freeText,
+                option: ans,
+              });
+            }
           }
         }
       }
@@ -3617,6 +3708,12 @@ export function buildSpecialEventSummaryLineText(params: {
         for (const oc of qs.optionCounts) {
           if (oc.count === 0) continue;
           lines.push(`　・${oc.option}: ${oc.count}件`);
+          const optNotes = qs.textAnswers.filter(
+            (ta) => ta.option === oc.option && ta.text.trim()
+          );
+          for (const note of optNotes) {
+            lines.push(`　　└ ${note.householdLabel}: ${note.text}`);
+          }
         }
       }
     }
@@ -3638,9 +3735,7 @@ export function buildSpecialEventSummaryLineText(params: {
       for (const hh of respondedList) {
         const ansParts = event.questions
           .map((q) => {
-            const a = hh.surveyAnswers[q.id];
-            if (!a) return "";
-            const str = Array.isArray(a) ? a.join("/") : a;
+            const str = formatSurveyQuestionAnswerDisplay(q, hh.surveyAnswers);
             return str ? `${q.title}:${str}` : "";
           })
           .filter(Boolean);
@@ -3724,11 +3819,9 @@ export function buildSpecialEventCsvContent(
           : roleGroup === "mother" || roleGroup === "father"
           ? "保護者"
           : "スタッフ";
-      const qCells = event.questions.map((q) => {
-        const ans = hh.surveyAnswers[q.id];
-        if (!ans) return "";
-        return Array.isArray(ans) ? ans.join(" / ") : ans;
-      });
+      const qCells = event.questions.map((q) =>
+        formatSurveyQuestionAnswerDisplay(q, hh.surveyAnswers)
+      );
       const row: Array<string | number> = [
         hh.householdLabel,
         ...(isIndividual ? [roleLabel] : []),
@@ -3792,11 +3885,9 @@ export function buildSpecialEventCsvContent(
       return String(found?.count ?? 0);
     });
 
-    const qCells = event.questions.map((q) => {
-      const ans = hh.surveyAnswers[q.id];
-      if (!ans) return "";
-      return Array.isArray(ans) ? ans.join(" / ") : ans;
-    });
+    const qCells = event.questions.map((q) =>
+      formatSurveyQuestionAnswerDisplay(q, hh.surveyAnswers)
+    );
 
     const row: Array<string | number> = [
       hh.householdLabel,

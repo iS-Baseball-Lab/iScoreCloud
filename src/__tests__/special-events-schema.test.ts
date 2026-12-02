@@ -1442,4 +1442,178 @@ describe("special-events-schema", () => {
       "ev_now",
     ]);
   });
+
+  it("supports conditional free-text input for specific single-choice options across normalization, summary, LINE text, and CSV", () => {
+    const normalized = normalizeSurveyQuestions([
+      {
+        id: "q_allergy",
+        title: "食物アレルギー",
+        type: "single",
+        options: ["なし", "あり", "その他"],
+        freeTextOptions: ["あり", "その他", "存在しない選択肢"],
+        freeTextPlaceholder: "対象者名とアレルゲンをご記入ください",
+        freeTextRequired: true,
+        required: true,
+      },
+      {
+        id: "q_multi",
+        title: "手伝い可能",
+        type: "multiple",
+        options: ["受付", "会計"],
+        freeTextOptions: ["受付"], // multiple では無視される
+        required: false,
+      },
+    ]);
+
+    expect(normalized[0]?.freeTextOptions).toEqual(["あり", "その他"]);
+    expect(normalized[0]?.freeTextPlaceholder).toBe(
+      "対象者名とアレルゲンをご記入ください"
+    );
+    expect(normalized[0]?.freeTextRequired).toBe(true);
+    expect(normalized[1]?.freeTextOptions).toBeUndefined();
+
+    const { units } = buildTeamHouseholdUnits({
+      players: [
+        { id: "p1", name: "山田 太郎", isActive: true, conditionStatus: "active" },
+        { id: "p2", name: "鈴木 健", isActive: true, conditionStatus: "active" },
+      ],
+      teamMembers: [
+        { id: "m1", name: "山田 母", memberType: "parent", role: "parent", status: "active" },
+        { id: "m2", name: "鈴木 母", memberType: "parent", role: "parent", status: "active" },
+      ],
+      relations: [
+        { parentId: "m1", childId: "p1" },
+        { parentId: "m2", childId: "p2" },
+      ],
+      candidateUserIds: [],
+      callerUserName: "",
+    });
+
+    const yamadaKey = units.find((u) => u.householdLabel === "山田 家")!.householdKey;
+    const suzukiKey = units.find((u) => u.householdLabel === "鈴木 家")!.householdKey;
+
+    const { households, summary } = buildSpecialEventHouseholdsAndSummary({
+      units,
+      responseRows: [
+        {
+          id: "r1",
+          specialEventId: "ev_ft",
+          householdKey: yamadaKey,
+          householdLabel: "山田 家",
+          memberEntriesJson: "[]",
+          companionsJson: "[]",
+          dateVotesJson: "[]",
+          surveyAnswersJson: JSON.stringify({
+            q_allergy: "あり",
+            q_allergy__text: "エビ・カニ抜き希望",
+          }),
+          comment: null,
+          feePaid: false,
+          updatedByUserId: null,
+          updatedByName: "山田 母",
+          updatedAt: "2026-12-02T00:00:00.000Z",
+        },
+        {
+          id: "r2",
+          specialEventId: "ev_ft",
+          householdKey: suzukiKey,
+          householdLabel: "鈴木 家",
+          memberEntriesJson: "[]",
+          companionsJson: "[]",
+          dateVotesJson: "[]",
+          surveyAnswersJson: JSON.stringify({
+            q_allergy: "なし",
+            // 対象外選択肢に切り替わった残留テキストは無視されることを検証
+            q_allergy__text: "古いメモ",
+          }),
+          comment: null,
+          feePaid: false,
+          updatedByUserId: null,
+          updatedByName: "鈴木 母",
+          updatedAt: "2026-12-02T00:00:00.000Z",
+        },
+      ],
+      mode: "survey",
+      allowCompanions: false,
+      useFeeCalculation: false,
+      feeTiers: [],
+      candidateDates: [],
+      questions: normalized,
+    });
+
+    const qSummary = summary.questionSummaries[0]!;
+    expect(qSummary.optionCounts.find((o) => o.option === "あり")?.count).toBe(1);
+    expect(qSummary.optionCounts.find((o) => o.option === "なし")?.count).toBe(1);
+    expect(qSummary.textAnswers).toEqual([
+      {
+        householdLabel: "山田 家",
+        text: "エビ・カニ抜き希望",
+        option: "あり",
+      },
+    ]);
+
+    const detailMock: SpecialEventDetailItem = {
+      id: "ev_ft",
+      teamId: "t1",
+      title: "アレルギー調査",
+      groupTitle: null,
+      category: "survey",
+      mode: "survey",
+      responseUnit: "household",
+      status: "open",
+      publishDate: null,
+      publishDateLabel: null,
+      publishState: "published",
+      eventDate: null,
+      eventDateLabel: null,
+      startTime: null,
+      endTime: null,
+      timeRangeLabel: "",
+      location: "",
+      locationUrl: "",
+      venueSiteUrl: "",
+      interimDeadlineDate: null,
+      interimDeadlineDateLabel: null,
+      deadlineDate: null,
+      deadlineDateLabel: null,
+      description: "",
+      importantNotice: "",
+      includeStaff: true,
+      allowCompanions: false,
+      useFeeCalculation: false,
+      feeTiers: [],
+      candidateDates: [],
+      questions: normalized,
+      resultsVisibility: "all",
+      resultViewerMemberIds: [],
+      resultViewerNames: [],
+      resultViewerCount: 0,
+      canViewResults: true,
+      canManageThisEvent: true,
+      createdByUserId: null,
+      createdByName: null,
+      canDelete: true,
+      isMyHouseholdTarget: true,
+      myHouseholdResponse: null,
+      myEditableHouseholdKeys: [],
+      myRespondedCount: 0,
+      myEditableCount: 0,
+      households,
+      summary,
+    };
+
+    const lineText = buildSpecialEventSummaryLineText({
+      event: detailMock,
+      teamName: "〇〇チーム",
+      includeHouseholdDetails: true,
+    });
+    expect(lineText).toContain("・あり: 1件");
+    expect(lineText).toContain("└ 山田 家: エビ・カニ抜き希望");
+    expect(lineText).toContain("食物アレルギー:あり（エビ・カニ抜き希望）");
+    expect(lineText).not.toContain("古いメモ");
+
+    const csv = buildSpecialEventCsvContent(detailMock);
+    expect(csv).toContain("あり（エビ・カニ抜き希望）");
+    expect(csv).not.toContain("古いメモ");
+  });
 });

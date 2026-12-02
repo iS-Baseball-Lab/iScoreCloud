@@ -2039,18 +2039,38 @@ function LiffSpecialEventsContent() {
                           記述回答: {qs.textAnswers.length}件
                         </p>
                       ) : (
-                        <div className="flex flex-wrap gap-1.5 pl-3">
-                          {qs.optionCounts.map((oc) => (
-                            <span
-                              key={oc.option}
-                              className="px-2 py-0.5 rounded-md bg-muted border border-border text-[10.5px] font-bold text-foreground"
-                            >
-                              {oc.option}:{" "}
-                              <strong className="font-black text-primary">
-                                {oc.count}
-                              </strong>
-                            </span>
-                          ))}
+                        <div className="space-y-1.5 pl-3">
+                          <div className="flex flex-wrap gap-1.5">
+                            {qs.optionCounts.map((oc) => (
+                              <span
+                                key={oc.option}
+                                className="px-2 py-0.5 rounded-md bg-muted border border-border text-[10.5px] font-bold text-foreground"
+                              >
+                                {oc.option}:{" "}
+                                <strong className="font-black text-primary">
+                                  {oc.count}
+                                </strong>
+                              </span>
+                            ))}
+                          </div>
+                          {qs.textAnswers.length > 0 && (
+                            <div className="pl-2 border-l-2 border-amber-500/60 space-y-0.5">
+                              {qs.textAnswers.map((ta, tIdx) => (
+                                <p
+                                  key={tIdx}
+                                  className="text-[10px] font-bold text-muted-foreground leading-snug"
+                                >
+                                  <span className="font-black text-amber-800 dark:text-amber-300">
+                                    ✏️ {ta.householdLabel}
+                                    {ta.option ? `（${ta.option}）` : ""}:{" "}
+                                  </span>
+                                  <span className="text-foreground">
+                                    {ta.text}
+                                  </span>
+                                </p>
+                              ))}
+                            </div>
+                          )}
                         </div>
                       )}
                     </div>

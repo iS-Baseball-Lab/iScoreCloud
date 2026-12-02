@@ -67,9 +67,12 @@ import {
   buildSpecialEventTimeRangeLabel,
   compareHouseholdsByAiueo,
   formatDateKeyToJaLabel,
+  formatSurveyQuestionAnswerDisplay,
   getSpecialEventCategoryMeta,
   getSpecialEventResponseUnitMeta,
   getSpecialEventResultsVisibilityMeta,
+  getSurveyFreeTextAnswerKey,
+  isSurveyFreeTextAnswerKey,
   resolveVenueSiteLabel,
   type HouseholdResponseView,
   type SpecialEventAttendanceStatus,
@@ -656,6 +659,9 @@ export function CreateOrEditSpecialEventModal({
         editingEvent.questions.map((q) => ({
           ...q,
           options: [...q.options],
+          ...(q.freeTextOptions
+            ? { freeTextOptions: [...q.freeTextOptions] }
+            : {}),
         }))
       );
       setResultsVisibility(editingEvent.resultsVisibility || "all");
@@ -2526,6 +2532,13 @@ export function CreateOrEditSpecialEventModal({
                                         : item.options.length > 0
                                         ? item.options
                                         : ["選択肢1", "選択肢2"],
+                                    ...(nextType !== "single"
+                                      ? {
+                                          freeTextOptions: undefined,
+                                          freeTextPlaceholder: undefined,
+                                          freeTextRequired: undefined,
+                                        }
+                                      : {}),
                                   }
                                 : item
                             )
@@ -2554,38 +2567,170 @@ export function CreateOrEditSpecialEventModal({
                           className="w-full h-8 px-2.5 rounded-lg border border-border bg-card text-[11px] font-bold"
                         />
                       ) : (
-                        <div className="space-y-1.5">
+                        <div className="space-y-2">
                           <div className="flex flex-wrap gap-1.5">
-                            {q.options.map((opt, optIdx) => (
-                              <span
-                                key={`${q.id}_opt_${optIdx}`}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-border bg-card text-[11px] font-bold text-foreground"
-                              >
-                                <span>{opt}</span>
-                                <button
-                                  type="button"
-                                  onClick={() =>
+                            {q.options.map((opt, optIdx) => {
+                              const isFreeTextOn =
+                                q.type === "single" &&
+                                Boolean(q.freeTextOptions?.includes(opt));
+                              return (
+                                <span
+                                  key={`${q.id}_opt_${optIdx}`}
+                                  className={cn(
+                                    "inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-bold",
+                                    isFreeTextOn
+                                      ? "border-amber-500 bg-amber-500/12 text-foreground"
+                                      : "border-border bg-card text-foreground"
+                                  )}
+                                >
+                                  <span>{opt}</span>
+                                  {q.type === "single" && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setQuestions((prev) =>
+                                          prev.map((item) => {
+                                            if (item.id !== q.id) return item;
+                                            const current =
+                                              item.freeTextOptions || [];
+                                            const nextFree = current.includes(
+                                              opt
+                                            )
+                                              ? current.filter((x) => x !== opt)
+                                              : [...current, opt];
+                                            return {
+                                              ...item,
+                                              freeTextOptions:
+                                                nextFree.length > 0
+                                                  ? nextFree
+                                                  : undefined,
+                                              ...(nextFree.length === 0
+                                                ? {
+                                                    freeTextPlaceholder:
+                                                      undefined,
+                                                    freeTextRequired: undefined,
+                                                  }
+                                                : {}),
+                                            };
+                                          })
+                                        )
+                                      }
+                                      title="この選択肢を選んだときに自由記載欄を表示する"
+                                      className={cn(
+                                        "px-1.5 py-0.5 rounded-md text-[9.5px] font-black transition-colors cursor-pointer",
+                                        isFreeTextOn
+                                          ? "bg-amber-500 text-slate-950"
+                                          : "bg-muted text-muted-foreground hover:text-foreground"
+                                      )}
+                                    >
+                                      {isFreeTextOn ? "✏️ 自由記載ON" : "✏️"}
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setQuestions((prev) =>
+                                        prev.map((item) => {
+                                          if (item.id !== q.id) return item;
+                                          const nextOptions =
+                                            item.options.filter(
+                                              (_, i) => i !== optIdx
+                                            );
+                                          const nextFree = (
+                                            item.freeTextOptions || []
+                                          ).filter(
+                                            (x) =>
+                                              x !== opt &&
+                                              nextOptions.includes(x)
+                                          );
+                                          return {
+                                            ...item,
+                                            options: nextOptions,
+                                            freeTextOptions:
+                                              nextFree.length > 0
+                                                ? nextFree
+                                                : undefined,
+                                            ...(nextFree.length === 0
+                                              ? {
+                                                  freeTextPlaceholder:
+                                                    undefined,
+                                                  freeTextRequired: undefined,
+                                                }
+                                              : {}),
+                                          };
+                                        })
+                                      )
+                                    }
+                                    className="text-muted-foreground hover:text-red-600 cursor-pointer"
+                                    aria-label="選択肢を削除"
+                                  >
+                                    <X className="w-3 h-3" />
+                                  </button>
+                                </span>
+                              );
+                            })}
+                          </div>
+
+                          {q.type === "single" && (
+                            <p className="text-[10px] font-bold text-muted-foreground">
+                              ※選択肢の「✏️」をONにすると、その選択時のみ自由記載（テキスト入力）欄が表示されます
+                            </p>
+                          )}
+
+                          {q.type === "single" &&
+                            q.freeTextOptions &&
+                            q.freeTextOptions.length > 0 && (
+                              <div className="rounded-xl border border-amber-500/35 bg-amber-500/8 p-2.5 space-y-2">
+                                <div className="flex items-center justify-between gap-2 flex-wrap">
+                                  <span className="text-[10.5px] font-black text-amber-800 dark:text-amber-300">
+                                    ✏️ 自由記載欄の設定（対象：
+                                    {q.freeTextOptions.join(" / ")}）
+                                  </span>
+                                  <label className="inline-flex items-center gap-1 text-[10px] font-black text-foreground cursor-pointer">
+                                    <input
+                                      type="checkbox"
+                                      checked={Boolean(q.freeTextRequired)}
+                                      onChange={(e) =>
+                                        setQuestions((prev) =>
+                                          prev.map((item) =>
+                                            item.id === q.id
+                                              ? {
+                                                  ...item,
+                                                  freeTextRequired:
+                                                    e.target.checked,
+                                                }
+                                              : item
+                                          )
+                                        )
+                                      }
+                                      className="w-3.5 h-3.5 accent-amber-600"
+                                    />
+                                    <span>選択時は記載を必須にする</span>
+                                  </label>
+                                </div>
+                                <input
+                                  type="text"
+                                  maxLength={100}
+                                  value={q.freeTextPlaceholder || ""}
+                                  onChange={(e) =>
                                     setQuestions((prev) =>
                                       prev.map((item) =>
                                         item.id === q.id
                                           ? {
                                               ...item,
-                                              options: item.options.filter(
-                                                (_, i) => i !== optIdx
-                                              ),
+                                              freeTextPlaceholder:
+                                                e.target.value,
                                             }
                                           : item
                                       )
                                     )
                                   }
-                                  className="text-muted-foreground hover:text-red-600 cursor-pointer"
-                                  aria-label="選択肢を削除"
-                                >
-                                  <X className="w-3 h-3" />
-                                </button>
-                              </span>
-                            ))}
-                          </div>
+                                  placeholder="自由記載欄のヒント文（例：具体的な内容をご記入ください）"
+                                  className="w-full h-8 px-2.5 rounded-lg border border-amber-500/30 bg-card text-[11px] font-bold text-foreground focus:outline-none focus:border-amber-500"
+                                />
+                              </div>
+                            )}
+
                           <div className="flex items-center gap-1.5">
                             <input
                               type="text"
@@ -3116,26 +3261,60 @@ export function RespondSpecialEventModal({
 
     if (shouldValidateRequiredQuestions) {
       for (const q of event.questions) {
-        if (!q.required) continue;
         const ans = surveyAnswers[q.id];
-        const isEmpty =
-          ans == null ||
-          (typeof ans === "string" && !ans.trim()) ||
-          (Array.isArray(ans) && ans.length === 0);
-        if (isEmpty) {
-          toast.error(`必須アンケート「${q.title}」をご回答ください`);
-          return;
+        if (q.required) {
+          const isEmpty =
+            ans == null ||
+            (typeof ans === "string" && !ans.trim()) ||
+            (Array.isArray(ans) && ans.length === 0);
+          if (isEmpty) {
+            toast.error(`必須アンケート「${q.title}」をご回答ください`);
+            return;
+          }
+        }
+        if (
+          q.type === "single" &&
+          q.freeTextRequired &&
+          typeof ans === "string" &&
+          q.freeTextOptions?.includes(ans)
+        ) {
+          const ftVal = surveyAnswers[getSurveyFreeTextAnswerKey(q.id)];
+          if (typeof ftVal !== "string" || !ftVal.trim()) {
+            toast.error(
+              `「${q.title}」で「${ans}」を選択した場合、自由記載をご入力ください`
+            );
+            return;
+          }
+        }
+      }
+    }
+
+    // 自由記載対象外の選択肢に切り替えた場合の残留 __text キーを掃除
+    const cleanedSurveyAnswers: SpecialEventSurveyAnswers = {};
+    for (const [k, v] of Object.entries(surveyAnswers)) {
+      if (isSurveyFreeTextAnswerKey(k)) continue;
+      cleanedSurveyAnswers[k] = v;
+    }
+    for (const q of event.questions) {
+      if (q.type !== "single" || !q.freeTextOptions?.length) continue;
+      const selected = cleanedSurveyAnswers[q.id];
+      if (typeof selected === "string" && q.freeTextOptions.includes(selected)) {
+        const ftKey = getSurveyFreeTextAnswerKey(q.id);
+        const ftVal = surveyAnswers[ftKey];
+        if (typeof ftVal === "string" && ftVal.trim()) {
+          cleanedSurveyAnswers[ftKey] = ftVal.trim();
         }
       }
     }
 
     if (event.mode === "survey") {
       const hasAnyAnswer =
-        Object.values(surveyAnswers).some((ans) =>
-          Array.isArray(ans)
+        Object.entries(cleanedSurveyAnswers).some(([k, ans]) => {
+          if (isSurveyFreeTextAnswerKey(k)) return false;
+          return Array.isArray(ans)
             ? ans.length > 0
-            : typeof ans === "string" && ans.trim().length > 0
-        ) || comment.trim().length > 0;
+            : typeof ans === "string" && ans.trim().length > 0;
+        }) || comment.trim().length > 0;
       if (!hasAnyAnswer) {
         toast.error("アンケートに1問以上ご回答ください");
         return;
@@ -3149,7 +3328,7 @@ export function RespondSpecialEventModal({
       companions:
         isSurveyMode || liveCalculation.allMembersAbsent ? [] : companions,
       dateVotes: isSurveyMode ? [] : dateVotes,
-      surveyAnswers,
+      surveyAnswers: cleanedSurveyAnswers,
       comment: comment.trim(),
     });
   };
@@ -3810,28 +3989,89 @@ export function RespondSpecialEventModal({
                         <div className="grid grid-cols-1 gap-1.5">
                           {q.options.map((opt) => {
                             const selected = ans === opt;
+                            const isFreeTextOption = Boolean(
+                              q.freeTextOptions?.includes(opt)
+                            );
+                            const freeTextKey = getSurveyFreeTextAnswerKey(q.id);
+                            const freeTextVal =
+                              typeof surveyAnswers[freeTextKey] === "string"
+                                ? (surveyAnswers[freeTextKey] as string)
+                                : "";
                             return (
-                              <button
-                                key={opt}
-                                type="button"
-                                onClick={() =>
-                                  setSurveyAnswers((prev) => ({
-                                    ...prev,
-                                    [q.id]: selected ? "" : opt,
-                                  }))
-                                }
-                                className={cn(
-                                  "p-2.5 rounded-xl border text-left text-xs font-bold flex items-center justify-between gap-2 transition-all cursor-pointer",
-                                  selected
-                                    ? "border-2 border-primary bg-primary/10 text-foreground font-black"
-                                    : "border-border bg-card hover:bg-muted/50 text-foreground"
+                              <div key={opt} className="space-y-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setSurveyAnswers((prev) => {
+                                      const nextVal = selected ? "" : opt;
+                                      const next: SpecialEventSurveyAnswers = {
+                                        ...prev,
+                                        [q.id]: nextVal,
+                                      };
+                                      if (
+                                        !nextVal ||
+                                        !q.freeTextOptions?.includes(nextVal)
+                                      ) {
+                                        delete next[freeTextKey];
+                                      }
+                                      return next;
+                                    })
+                                  }
+                                  className={cn(
+                                    "w-full p-2.5 rounded-xl border text-left text-xs font-bold flex items-center justify-between gap-2 transition-all cursor-pointer",
+                                    selected
+                                      ? "border-2 border-primary bg-primary/10 text-foreground font-black"
+                                      : "border-border bg-card hover:bg-muted/50 text-foreground"
+                                  )}
+                                >
+                                  <span className="flex items-center gap-1.5 min-w-0 flex-wrap">
+                                    <span>{opt}</span>
+                                    {isFreeTextOption && (
+                                      <span className="px-1.5 py-0.5 rounded-md bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/30 text-[9.5px] font-black">
+                                        ✏️ 自由記載あり
+                                      </span>
+                                    )}
+                                  </span>
+                                  {selected && (
+                                    <Check className="w-4 h-4 text-primary shrink-0" />
+                                  )}
+                                </button>
+
+                                {selected && isFreeTextOption && (
+                                  <div className="ml-2 pl-2.5 border-l-2 border-amber-500 space-y-1">
+                                    <div className="flex items-center gap-1.5">
+                                      <span className="text-[10.5px] font-black text-amber-800 dark:text-amber-300">
+                                        ✏️ 「{opt}」の詳細・自由記載
+                                      </span>
+                                      {q.freeTextRequired ? (
+                                        <span className="px-1.5 py-0.2 rounded bg-red-500/12 text-red-600 dark:text-red-400 text-[9px] font-black">
+                                          必須
+                                        </span>
+                                      ) : (
+                                        <span className="text-[9.5px] font-bold text-muted-foreground">
+                                          任意
+                                        </span>
+                                      )}
+                                    </div>
+                                    <textarea
+                                      rows={2}
+                                      maxLength={400}
+                                      value={freeTextVal}
+                                      onChange={(e) =>
+                                        setSurveyAnswers((prev) => ({
+                                          ...prev,
+                                          [freeTextKey]: e.target.value,
+                                        }))
+                                      }
+                                      placeholder={
+                                        q.freeTextPlaceholder ||
+                                        "具体的な内容をご記入ください"
+                                      }
+                                      className="w-full min-h-[64px] p-2.5 rounded-xl border border-amber-500/45 bg-card text-xs font-bold text-foreground leading-relaxed resize-y focus:outline-none focus:border-primary"
+                                    />
+                                  </div>
                                 )}
-                              >
-                                <span>{opt}</span>
-                                {selected && (
-                                  <Check className="w-4 h-4 text-primary shrink-0" />
-                                )}
-                              </button>
+                              </div>
                             );
                           })}
                         </div>
@@ -4515,7 +4755,15 @@ export function SpecialEventResponsesSummaryModal({
                             {answeredEntries.map(([qId, val]) => {
                               const qTitle = questionTitleById.get(qId);
                               if (!qTitle) return null;
-                              const valStr = Array.isArray(val)
+                              const qObj = event.questions.find(
+                                (item) => item.id === qId
+                              );
+                              const valStr = qObj
+                                ? formatSurveyQuestionAnswerDisplay(
+                                    qObj,
+                                    hh.surveyAnswers
+                                  )
+                                : Array.isArray(val)
                                 ? val.join(" / ")
                                 : val;
                               if (!valStr) return null;
@@ -4682,43 +4930,63 @@ export function SpecialEventResponsesSummaryModal({
                         ))
                       )
                     ) : (
-                      qs.optionCounts.map((oc) => (
-                        <div key={oc.option} className="space-y-1">
-                          <div className="flex items-center justify-between text-xs">
-                            <span className="font-bold text-foreground">
-                              {oc.option}
-                            </span>
-                            <span className="font-black text-primary tabular-nums">
-                              {oc.count}件
-                            </span>
-                          </div>
-                          <div className="h-2 w-full rounded-full bg-muted overflow-hidden border border-border/60">
-                            <div
-                              className="h-full bg-primary"
-                              style={{
-                                width: `${
-                                  event.summary.respondedHouseholdCount > 0
-                                    ? Math.min(
-                                        100,
-                                        Math.round(
-                                          (oc.count /
-                                            event.summary
-                                              .respondedHouseholdCount) *
-                                            100
+                      qs.optionCounts.map((oc) => {
+                        const optFreeTexts = qs.textAnswers.filter(
+                          (ta) => ta.option === oc.option && ta.text.trim()
+                        );
+                        return (
+                          <div key={oc.option} className="space-y-1">
+                            <div className="flex items-center justify-between text-xs">
+                              <span className="font-bold text-foreground">
+                                {oc.option}
+                              </span>
+                              <span className="font-black text-primary tabular-nums">
+                                {oc.count}件
+                              </span>
+                            </div>
+                            <div className="h-2 w-full rounded-full bg-muted overflow-hidden border border-border/60">
+                              <div
+                                className="h-full bg-primary"
+                                style={{
+                                  width: `${
+                                    event.summary.respondedHouseholdCount > 0
+                                      ? Math.min(
+                                          100,
+                                          Math.round(
+                                            (oc.count /
+                                              event.summary
+                                                .respondedHouseholdCount) *
+                                              100
+                                          )
                                         )
-                                      )
-                                    : 0
-                                }%`,
-                              }}
-                            />
+                                      : 0
+                                  }%`,
+                                }}
+                              />
+                            </div>
+                            {oc.householdLabels.length > 0 && (
+                              <p className="text-[10px] font-bold text-muted-foreground">
+                                {oc.householdLabels.join("、")}
+                              </p>
+                            )}
+                            {optFreeTexts.length > 0 && (
+                              <div className="mt-1 ml-1 pl-2.5 border-l-2 border-amber-500/60 space-y-1">
+                                {optFreeTexts.map((ta, tIdx) => (
+                                  <p
+                                    key={tIdx}
+                                    className="text-[10.5px] font-bold text-foreground/90 leading-snug"
+                                  >
+                                    <span className="font-black text-amber-800 dark:text-amber-300">
+                                      ✏️ {ta.householdLabel}:{" "}
+                                    </span>
+                                    <span>{ta.text}</span>
+                                  </p>
+                                ))}
+                              </div>
+                            )}
                           </div>
-                          {oc.householdLabels.length > 0 && (
-                            <p className="text-[10px] font-bold text-muted-foreground">
-                              {oc.householdLabels.join("、")}
-                            </p>
-                          )}
-                        </div>
-                      ))
+                        );
+                      })
                     )}
                   </div>
                 </div>
