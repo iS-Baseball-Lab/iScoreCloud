@@ -52,6 +52,7 @@ import {
   buildDemoSpecialEventsBundle,
   formatSpecialEventCompactDeadline,
   getSpecialEventCategoryMeta,
+  getSpecialEventResponseUnitMeta,
   resolveSpecialEventSortDateKey,
   type HubSpecialEventSummary,
 } from "@/lib/liff/special-events-schema";
@@ -1009,7 +1010,21 @@ export default function LiffHubPage() {
               <div className="divide-y divide-border bg-card">
                 {topSpecialEvents.slice(0, 3).map((sp) => {
                   const cat = getSpecialEventCategoryMeta(sp.category);
+                  const unitMeta = getSpecialEventResponseUnitMeta(
+                    sp.responseUnit
+                  );
                   const isPoll = sp.mode === "date_poll";
+                  const isSurvey = sp.mode === "survey";
+                  const myEditableCount =
+                    sp.myEditableCount ??
+                    (sp.isMyHouseholdTarget === false ? 0 : 1);
+                  const myRespondedCount =
+                    sp.myRespondedCount ?? (sp.myResponded ? 1 : 0);
+                  const isPartialMyFamily =
+                    isSurvey &&
+                    myEditableCount > 1 &&
+                    myRespondedCount > 0 &&
+                    myRespondedCount < myEditableCount;
                   const compactDeadline = formatSpecialEventCompactDeadline(sp);
                   const nonZeroTiers = (sp.tierTotals || []).filter(
                     (t) => t.totalCount > 0
@@ -1047,14 +1062,24 @@ export default function LiffHubPage() {
                       className="flex items-center gap-2.5 px-3 py-2 hover:bg-muted/45 active:bg-muted/70 transition-colors group"
                     >
                       {/* 左: 50px コンパクト日付・種別ピル */}
-                      <div className="w-[50px] min-w-[50px] max-w-[50px] shrink-0 py-1 px-1 rounded-lg flex flex-col items-center justify-center border bg-amber-500/12 text-amber-800 dark:text-amber-300 border-amber-500/30">
+                      <div
+                        className={`w-[50px] min-w-[50px] max-w-[50px] shrink-0 py-1 px-1 rounded-lg flex flex-col items-center justify-center border ${
+                          isSurvey
+                            ? "bg-indigo-500/12 text-indigo-800 dark:text-indigo-300 border-indigo-500/30"
+                            : "bg-amber-500/12 text-amber-800 dark:text-amber-300 border-amber-500/30"
+                        }`}
+                      >
                         <span className="text-[10px] font-black leading-tight tracking-tight truncate max-w-full tabular-nums">
-                          {isPoll
+                          {isSurvey
+                            ? "アンケート"
+                            : isPoll
                             ? "日程調整"
                             : sp.eventDateLabel || "日程未定"}
                         </span>
                         <span className="text-[8.5px] font-bold leading-tight mt-0.5 opacity-90 truncate max-w-full">
-                          {cat.icon} {isPoll ? "投票" : cat.shortLabel}
+                          {isSurvey
+                            ? `${unitMeta.shortLabel}`
+                            : `${cat.icon} ${isPoll ? "投票" : cat.shortLabel}`}
                         </span>
                       </div>
 
@@ -1069,9 +1094,9 @@ export default function LiffHubPage() {
                               sp.status !== "open" ||
                               sp.isMyHouseholdTarget === false
                                 ? "bg-muted text-muted-foreground border-border"
-                                : !sp.myResponded
+                                : !sp.myResponded || isPartialMyFamily
                                 ? "bg-amber-500 text-slate-950 border-amber-400"
-                                : sp.myOverallState === "attending"
+                                : isSurvey || sp.myOverallState === "attending"
                                 ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/35"
                                 : "bg-muted text-muted-foreground border-border"
                             }`}
@@ -1079,19 +1104,31 @@ export default function LiffHubPage() {
                             {sp.status !== "open"
                               ? "締切済"
                               : sp.isMyHouseholdTarget === false
-                              ? "ご家庭対象"
+                              ? "対象外"
+                              : isPartialMyFamily
+                              ? `回答 ${myRespondedCount}/${myEditableCount}`
                               : !sp.myResponded
                               ? "未回答"
+                              : isSurvey || isPoll
+                              ? "回答済"
                               : sp.myOverallState === "attending"
-                              ? isPoll
-                                ? "回答済"
-                                : `出席${sp.myHeadcount}名`
+                              ? `出席${sp.myHeadcount}名`
                               : "欠席"}
                           </span>
                         </div>
 
                         <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] font-bold text-muted-foreground leading-tight">
-                          {isPoll ? (
+                          {isSurvey ? (
+                            <span className="truncate max-w-full tabular-nums">
+                              {sp.groupTitle ? `📁 ${sp.groupTitle} ・ ` : ""}
+                              {sp.questionCount
+                                ? `全${sp.questionCount}問 ・ `
+                                : ""}
+                              回答 {sp.respondedHouseholdCount}/
+                              {sp.activeTargetHouseholdCount}
+                              {unitMeta.countSuffix}
+                            </span>
+                          ) : isPoll ? (
                             <span className="truncate max-w-full tabular-nums">
                               {sp.topCandidateSummary
                                 ? `👑最多 ${sp.topCandidateSummary.dateLabel}（◯${sp.topCandidateSummary.okCount}・約${sp.topCandidateSummary.estimatedHeadcount}名）`
@@ -1120,9 +1157,21 @@ export default function LiffHubPage() {
                         )}
                       </div>
 
-                      {/* 右: 一目で人数が飛び込むコンパクト人数バッジ */}
+                      {/* 右: 一目で人数・回答数が飛び込むコンパクトバッジ */}
                       <div className="flex items-center gap-1 shrink-0">
-                        {isPoll ? (
+                        {isSurvey ? (
+                          <div className="min-w-[54px] px-2 py-1 rounded-xl bg-indigo-500/12 border border-indigo-500/35 flex flex-col items-center justify-center">
+                            <span className="text-[8.5px] font-black text-indigo-800 dark:text-indigo-300 leading-none">
+                              回答{unitMeta.countSuffix}
+                            </span>
+                            <span className="text-sm font-black text-indigo-800 dark:text-indigo-300 tabular-nums leading-tight mt-0.5">
+                              {sp.respondedHouseholdCount}
+                              <span className="text-[9.5px] font-bold opacity-80">
+                                /{sp.activeTargetHouseholdCount}
+                              </span>
+                            </span>
+                          </div>
+                        ) : isPoll ? (
                           <div className="min-w-[54px] px-2 py-1 rounded-xl bg-amber-500/12 border border-amber-500/35 flex flex-col items-center justify-center">
                             <span className="text-[8.5px] font-black text-amber-800 dark:text-amber-300 leading-none">
                               回答世帯

@@ -995,6 +995,7 @@ export function buildHubTickerFeed(
     );
     if (unansweredSpecial) {
       const isPoll = unansweredSpecial.mode === "date_poll";
+      const isSurvey = unansweredSpecial.mode === "survey";
       const deadlinePart = formatSpecialEventTickerDeadlineSuffix(
         unansweredSpecial,
         todayKey
@@ -1002,9 +1003,11 @@ export function buildHubTickerFeed(
       items.push({
         id: `my-unanswered-sp:${unansweredSpecial.id}`,
         category: "my_reminder",
-        badgeText: "🎉 行事未回答",
+        badgeText: isSurvey ? "📋 アンケート未回答" : "🎉 行事未回答",
         badgeVariant: "warning",
-        text: `「${unansweredSpecial.title}」の${isPoll ? "日程アンケート" : "出欠回答"}を受付中です${deadlinePart}`,
+        text: isSurvey
+          ? `「${unansweredSpecial.title}」のアンケート回答を受付中です${deadlinePart}`
+          : `「${unansweredSpecial.title}」の${isPoll ? "日程アンケート" : "出欠回答"}を受付中です${deadlinePart}`,
         href: `/liff/events?id=${encodeURIComponent(unansweredSpecial.id)}`,
       });
     }

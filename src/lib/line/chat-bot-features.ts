@@ -3122,6 +3122,7 @@ export async function loadAndBuildSpecialEventsMessage(
   const responses = await db
     .select({
       specialEventId: teamSpecialEventResponses.specialEventId,
+      householdKey: teamSpecialEventResponses.householdKey,
       updatedByUserId: teamSpecialEventResponses.updatedByUserId,
       memberEntriesJson: teamSpecialEventResponses.memberEntriesJson,
     })
@@ -3141,13 +3142,20 @@ export async function loadAndBuildSpecialEventsMessage(
     const evResps = responses.filter((r) => r.specialEventId === ev.id);
     const myResponded = evResps.some((r) => {
       if (r.updatedByUserId && candidateSet.has(r.updatedByUserId)) return true;
-      return familyIds.some((fid) => r.memberEntriesJson.includes(fid));
+      return familyIds.some(
+        (fid) =>
+          r.memberEntriesJson.includes(fid) || r.householdKey.includes(fid)
+      );
     });
     const dateText = ev.eventDate
       ? `${formatShortDateJa(ev.eventDate)}${ev.startTime ? ` ${ev.startTime}〜` : ""}`
-      : ev.mode === "date_poll"
-        ? "日程調整中"
-        : "日程未定";
+      : ev.mode === "survey"
+        ? ev.groupTitle
+          ? `📋 アンケート（${ev.groupTitle}）`
+          : "📋 アンケート"
+        : ev.mode === "date_poll"
+          ? "日程調整中"
+          : "日程未定";
 
     return {
       title: ev.title,

@@ -25,12 +25,15 @@ import {
   Edit3,
   ExternalLink,
   FileText,
+  FolderOpen,
   Loader2,
   MapPin,
   PartyPopper,
   Plus,
+  Send,
   Users,
   Utensils,
+  X,
 } from "lucide-react";
 import { LiffHeader } from "@/components/liff/LiffHeader";
 import { LiffPageHeader } from "@/components/liff/LiffPageHeader";
@@ -40,6 +43,7 @@ import { SpecialEventLocationMapCard } from "@/components/liff/SpecialEventMapEm
 import { useTeamGrounds } from "@/components/liff/LiffLocationPicker";
 import { EmptyState } from "@/components/layout/EmptyState";
 import { buildGoogleMapsEmbedFromUrl } from "@/lib/google-maps";
+import { buildShareableLiffPageUrl } from "@/lib/liff/liff-client";
 import {
   useLiff,
   useLiffPermissions,
@@ -54,12 +58,19 @@ import {
 import { LIFF_WEBVIEW_RESUMED_EVENT } from "@/lib/liff/runtime-recovery";
 import {
   buildDemoSpecialEventsBundle,
+  buildSpecialEventGroupAnnouncementLineText,
   buildSpecialEventHouseholdsAndSummary,
   buildSpecialEventTimeRangeLabel,
+  compareHouseholdsByAiueo,
   formatDateKeyToJaLabel,
   getSpecialEventCategoryMeta,
+  getSpecialEventResponseUnitMeta,
+  groupSpecialEventsForDisplay,
+  resolveHouseholdSortKana,
   type RawSpecialEventResponseRow,
   type SpecialEventDetailItem,
+  type SpecialEventMode,
+  type SpecialEventResponseUnit,
   type TeamHouseholdUnit,
 } from "@/lib/liff/special-events-schema";
 import type {
@@ -96,6 +107,13 @@ const FinalizeCandidateDateModal = dynamic(
     ),
   { ssr: false }
 );
+const LineTextShareModal = dynamic(
+  () =>
+    import("@/components/liff/LineTextShareModal").then(
+      (m) => m.LineTextShareModal
+    ),
+  { ssr: false }
+);
 
 interface SpecialEventsApiResponse {
   success: boolean;
@@ -109,6 +127,76 @@ function buildSpecialEventsUrl(teamId: string, userName: string): string {
   const qs = new URLSearchParams({ teamId });
   if (userName) qs.set("userName", userName);
   return `/api/liff/special-events?${qs.toString()}`;
+}
+
+function buildDemoUnitsForMode(
+  responseUnit: SpecialEventResponseUnit,
+  includeStaff: boolean
+): {
+  units: TeamHouseholdUnit[];
+  excludedStaffKeys: string[];
+  myEditableKeys: string[];
+} {
+  const demoFullHouseholds = buildDemoSpecialEventsBundle().events[0].households;
+  const baseHouseholds: TeamHouseholdUnit[] = demoFullHouseholds.map((hh) => ({
+    householdKey: hh.householdKey,
+    householdLabel: hh.householdLabel,
+    sortKana: hh.sortKana,
+    sortCategory: hh.sortCategory,
+    isAllOnLeave: hh.isAllOnLeave,
+    members: hh.memberEntries.map((m) => ({
+      entityType: m.entityType,
+      entityId: m.entityId,
+      name: m.name,
+      roleGroup: m.roleGroup,
+      defaultFeeTierId: m.entityType === "player" ? "player" : "adult",
+    })),
+  }));
+
+  if (responseUnit === "household") {
+    return {
+      units: baseHouseholds,
+      excludedStaffKeys: baseHouseholds
+        .filter((u) => u.sortCategory === "staff")
+        .map((u) => u.householdKey),
+      myEditableKeys: ["hh_p_demo_1"],
+    };
+  }
+
+  const effIncludeStaff = responseUnit === "player" ? false : includeStaff;
+  const units: TeamHouseholdUnit[] = [];
+  const excludedStaffKeys: string[] = [];
+  const myEditableKeys: string[] = [];
+
+  for (const hh of baseHouseholds) {
+    const isYamada = hh.householdKey === "hh_p_demo_1";
+    if (hh.sortCategory === "staff" && !effIncludeStaff) {
+      for (const m of hh.members) {
+        excludedStaffKeys.push(
+          m.entityType === "player" ? `ind_p_${m.entityId}` : `ind_m_${m.entityId}`
+        );
+      }
+      continue;
+    }
+    for (const m of hh.members) {
+      if (responseUnit === "player" && m.entityType !== "player") continue;
+      const key =
+        m.entityType === "player" ? `ind_p_${m.entityId}` : `ind_m_${m.entityId}`;
+      units.push({
+        householdKey: key,
+        householdLabel: m.name,
+        sortKana: resolveHouseholdSortKana({ householdLabel: m.name }),
+        sortCategory: hh.sortCategory,
+        isAllOnLeave: false,
+        members: [m],
+      });
+      if (isYamada) {
+        myEditableKeys.push(key);
+      }
+    }
+  }
+  units.sort(compareHouseholdsByAiueo);
+  return { units, excludedStaffKeys, myEditableKeys };
 }
 
 function rebuildClientEventFromHouseholds(
@@ -163,16 +251,35 @@ function rebuildClientEventFromHouseholds(
     questions: ev.questions,
   });
 
-  const nextMyResp = myHouseholdKey
-    ? built.households.find((h) => h.householdKey === myHouseholdKey) || null
-    : ev.myHouseholdResponse;
+  const editableKeys =
+    ev.myEditableHouseholdKeys && ev.myEditableHouseholdKeys.length > 0
+      ? ev.myEditableHouseholdKeys
+      : myHouseholdKey
+      ? [myHouseholdKey]
+      : [];
+  const byKey = new Map(built.households.map((h) => [h.householdKey, h]));
+  const myEditableResponses = editableKeys
+    .map((k) => byKey.get(k))
+    .filter((h): h is NonNullable<typeof h> => Boolean(h));
+  const myRespondedCount = myEditableResponses.filter(
+    (h) => h.hasResponded
+  ).length;
+  const myEditableCount = myEditableResponses.length;
+  const nextMyResp =
+    myEditableResponses.find((h) => !h.hasResponded) ||
+    (myHouseholdKey ? byKey.get(myHouseholdKey) || null : null) ||
+    myEditableResponses[0] ||
+    ev.myHouseholdResponse;
 
   return {
     ...ev,
     households: built.households,
     summary: built.summary,
     myHouseholdResponse: nextMyResp,
-    isMyHouseholdTarget: Boolean(nextMyResp),
+    myEditableHouseholdKeys: editableKeys.filter((k) => byKey.has(k)),
+    myEditableCount,
+    myRespondedCount,
+    isMyHouseholdTarget: myEditableCount > 0 || Boolean(nextMyResp),
   };
 }
 
@@ -180,8 +287,9 @@ function LiffSpecialEventsContent() {
   const searchParams = useSearchParams();
   const focusEventId = searchParams.get("id") || "";
   const shouldOpenNew = searchParams.get("new") === "1";
+  const requestedNewMode = searchParams.get("mode");
 
-  const { currentTeam, profile, isDemo } = useLiff();
+  const { liff, currentTeam, profile, isDemo } = useLiff();
   const {
     canMutate,
     canEditSchedule,
@@ -235,7 +343,22 @@ function LiffSpecialEventsContent() {
   const [isEditorOpen, setIsEditorOpen] = useState(false);
   const [editingEvent, setEditingEvent] =
     useState<SpecialEventDetailItem | null>(null);
+  const [editorInitialMode, setEditorInitialMode] =
+    useState<SpecialEventMode>("rsvp");
+  const [editorInitialGroupTitle, setEditorInitialGroupTitle] = useState<
+    string | null
+  >(null);
   const [isSavingEvent, setIsSavingEvent] = useState(false);
+
+  // くくり（グループ）一括LINE案内 ＆ 名称変更ステート
+  const [sharingGroupTitle, setSharingGroupTitle] = useState<string | null>(
+    null
+  );
+  const [renamingGroupTitle, setRenamingGroupTitle] = useState<string | null>(
+    null
+  );
+  const [renameGroupDraft, setRenameGroupDraft] = useState("");
+  const [isRenamingGroup, setIsRenamingGroup] = useState(false);
 
   const [respondingEventId, setRespondingEventId] = useState<string | null>(
     null
@@ -359,9 +482,17 @@ function LiffSpecialEventsContent() {
   useEffect(() => {
     if (shouldOpenNew && effectiveCanEdit) {
       setEditingEvent(null);
+      const nextMode: SpecialEventMode =
+        requestedNewMode === "survey"
+          ? "survey"
+          : requestedNewMode === "date_poll"
+          ? "date_poll"
+          : "rsvp";
+      setEditorInitialMode(nextMode);
+      setEditorInitialGroupTitle(null);
       setIsEditorOpen(true);
     }
-  }, [effectiveCanEdit, shouldOpenNew]);
+  }, [effectiveCanEdit, requestedNewMode, shouldOpenNew]);
 
   useEffect(() => {
     if (
@@ -403,6 +534,41 @@ function LiffSpecialEventsContent() {
     return events;
   }, [closedEventsCount, events, tabFilter]);
 
+  const existingGroupTitles = useMemo(() => {
+    const seen = new Set<string>();
+    const list: string[] = [];
+    for (const ev of events) {
+      const g = (ev.groupTitle || "").trim();
+      if (g && !seen.has(g)) {
+        seen.add(g);
+        list.push(g);
+      }
+    }
+    return list;
+  }, [events]);
+
+  const displayBlocks = useMemo(
+    () => groupSpecialEventsForDisplay(displayedEvents),
+    [displayedEvents]
+  );
+
+  const sharingGroupEvents = useMemo(() => {
+    if (!sharingGroupTitle) return [];
+    return events.filter(
+      (ev) => (ev.groupTitle || "").trim() === sharingGroupTitle
+    );
+  }, [events, sharingGroupTitle]);
+
+  const openCreateModal = useCallback(
+    (mode: SpecialEventMode = "rsvp", groupTitle: string | null = null) => {
+      setEditingEvent(null);
+      setEditorInitialMode(mode);
+      setEditorInitialGroupTitle(groupTitle);
+      setIsEditorOpen(true);
+    },
+    []
+  );
+
   const respondingEvent = useMemo(
     () => events.find((e) => e.id === respondingEventId) || null,
     [events, respondingEventId]
@@ -416,8 +582,67 @@ function LiffSpecialEventsContent() {
     [events, finalizingEventId]
   );
 
+  // くくり（グループ名）の一括名称変更・解除
+  const handleRenameGroup = async (
+    oldGroupTitle: string,
+    newGroupTitleRaw: string
+  ) => {
+    const newGroupTitle = newGroupTitleRaw.trim().slice(0, 60) || null;
+    if (newGroupTitle === oldGroupTitle) {
+      setRenamingGroupTitle(null);
+      return;
+    }
+    setIsRenamingGroup(true);
+    try {
+      const res = await fetch("/api/liff/special-events/group-rename", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          teamId: activeTeamId,
+          oldGroupTitle,
+          newGroupTitle,
+        }),
+      });
+      const json = (await res.json()) as {
+        success?: boolean;
+        isDemo?: boolean;
+        error?: string;
+      };
+      if (!res.ok || !json.success) {
+        toast.error(json.error || "くくり名の変更に失敗しました");
+        return;
+      }
+
+      if (json.isDemo || activeTeamId === "demo-team") {
+        setEvents((prev) =>
+          prev.map((ev) =>
+            (ev.groupTitle || "").trim() === oldGroupTitle
+              ? { ...ev, groupTitle: newGroupTitle }
+              : ev
+          )
+        );
+      } else {
+        invalidateLiffApiCache();
+        await loadEvents(true);
+      }
+      setRenamingGroupTitle(null);
+      toast.success(
+        newGroupTitle
+          ? `くくり名を「${newGroupTitle}」に変更しました`
+          : "くくりを解除して単独表示に戻しました"
+      );
+    } catch {
+      toast.error("通信エラーが発生しました");
+    } finally {
+      setIsRenamingGroup(false);
+    }
+  };
+
   // 新規作成・編集の保存
-  const handleSaveEvent = async (payload: UpsertSpecialEventPayload) => {
+  const handleSaveEvent = async (
+    payload: UpsertSpecialEventPayload,
+    options?: { addAnotherInGroup?: boolean }
+  ): Promise<boolean> => {
     setIsSavingEvent(true);
     try {
       const isEditing = Boolean(editingEvent);
@@ -447,7 +672,7 @@ function LiffSpecialEventsContent() {
 
       if (!res.ok || !json.success) {
         toast.error(json.error || "保存に失敗しました");
-        return;
+        return false;
       }
 
       if (json.isDemo || activeTeamId === "demo-team") {
@@ -456,26 +681,10 @@ function LiffSpecialEventsContent() {
         const resolvedEmbedUrl =
           json.embedMapUrl ??
           (buildGoogleMapsEmbedFromUrl(resolvedLocUrl) || undefined);
-        // デモチームではスタッフを含む完全な初期名簿から再計算してOFF⇄ON切替も即時反映
-        const demoFullHouseholds =
-          buildDemoSpecialEventsBundle().events[0].households;
-        const baseUnits: TeamHouseholdUnit[] = demoFullHouseholds.map((hh) => ({
-          householdKey: hh.householdKey,
-          householdLabel: hh.householdLabel,
-          sortKana: hh.sortKana,
-          sortCategory: hh.sortCategory,
-          isAllOnLeave: hh.isAllOnLeave,
-          members: hh.memberEntries.map((m) => ({
-            entityType: m.entityType,
-            entityId: m.entityId,
-            name: m.name,
-            roleGroup: m.roleGroup,
-            defaultFeeTierId: m.entityType === "player" ? "player" : "adult",
-          })),
-        }));
-        const excludedStaffKeys = baseUnits
-          .filter((u) => u.sortCategory === "staff")
-          .map((u) => u.householdKey);
+        const demoUnitsInfo = buildDemoUnitsForMode(
+          payload.responseUnit,
+          payload.includeStaff
+        );
 
         if (isEditing && editingEvent) {
           setEvents((prev) =>
@@ -499,22 +708,27 @@ function LiffSpecialEventsContent() {
                   updatedAt: hh.updatedAtIso,
                 }));
               const rebuilt = buildSpecialEventHouseholdsAndSummary({
-                units: baseUnits,
+                units: demoUnitsInfo.units,
                 responseRows: existingRows,
                 mode: payload.mode,
                 includeStaff: payload.includeStaff,
-                excludedStaffHouseholdKeys: excludedStaffKeys,
+                excludedStaffHouseholdKeys: demoUnitsInfo.excludedStaffKeys,
                 allowCompanions: payload.allowCompanions,
                 useFeeCalculation: payload.useFeeCalculation,
                 feeTiers: payload.feeTiers,
                 candidateDates: payload.candidateDates,
                 questions: payload.questions,
               });
-              const nextMyResp = myHouseholdKey
-                ? rebuilt.households.find(
-                    (h) => h.householdKey === myHouseholdKey
-                  ) || null
-                : null;
+              const byKey = new Map(
+                rebuilt.households.map((h) => [h.householdKey, h])
+              );
+              const myEditableResponses = demoUnitsInfo.myEditableKeys
+                .map((k) => byKey.get(k))
+                .filter((h): h is NonNullable<typeof h> => Boolean(h));
+              const nextMyResp =
+                myEditableResponses.find((h) => !h.hasResponded) ||
+                myEditableResponses[0] ||
+                null;
               return {
                 ...ev,
                 ...payload,
@@ -522,40 +736,52 @@ function LiffSpecialEventsContent() {
                 venueSiteUrl: resolvedVenueSiteUrl,
                 embedMapUrl: resolvedEmbedUrl,
                 eventDateLabel: formatDateKeyToJaLabel(payload.eventDate),
-                timeRangeLabel: buildSpecialEventTimeRangeLabel(
-                  payload.startTime,
-                  payload.endTime
-                ),
+                timeRangeLabel:
+                  payload.mode === "survey"
+                    ? ""
+                    : buildSpecialEventTimeRangeLabel(
+                        payload.startTime,
+                        payload.endTime
+                      ),
                 interimDeadlineDateLabel: formatDateKeyToJaLabel(
                   payload.interimDeadlineDate
                 ),
                 deadlineDateLabel: formatDateKeyToJaLabel(payload.deadlineDate),
                 households: rebuilt.households,
                 summary: rebuilt.summary,
-                isMyHouseholdTarget: Boolean(nextMyResp),
+                isMyHouseholdTarget: myEditableResponses.length > 0,
                 myHouseholdResponse: nextMyResp,
+                myEditableHouseholdKeys: demoUnitsInfo.myEditableKeys.filter((k) =>
+                  byKey.has(k)
+                ),
+                myEditableCount: myEditableResponses.length,
+                myRespondedCount: myEditableResponses.filter(
+                  (h) => h.hasResponded
+                ).length,
               };
             })
           );
         } else {
           const newId = json.id || `demo-spev-${Date.now()}`;
           const built = buildSpecialEventHouseholdsAndSummary({
-            units: baseUnits,
+            units: demoUnitsInfo.units,
             responseRows: [],
             mode: payload.mode,
             includeStaff: payload.includeStaff,
-            excludedStaffHouseholdKeys: excludedStaffKeys,
+            excludedStaffHouseholdKeys: demoUnitsInfo.excludedStaffKeys,
             allowCompanions: payload.allowCompanions,
             useFeeCalculation: payload.useFeeCalculation,
             feeTiers: payload.feeTiers,
             candidateDates: payload.candidateDates,
             questions: payload.questions,
           });
-          const nextMyResp = myHouseholdKey
-            ? built.households.find(
-                (h) => h.householdKey === myHouseholdKey
-              ) || null
-            : null;
+          const byKey = new Map(
+            built.households.map((h) => [h.householdKey, h])
+          );
+          const myEditableResponses = demoUnitsInfo.myEditableKeys
+            .map((k) => byKey.get(k))
+            .filter((h): h is NonNullable<typeof h> => Boolean(h));
+          const nextMyResp = myEditableResponses[0] || null;
           const created: SpecialEventDetailItem = {
             id: newId,
             teamId: activeTeamId,
@@ -564,10 +790,13 @@ function LiffSpecialEventsContent() {
             venueSiteUrl: resolvedVenueSiteUrl,
             embedMapUrl: resolvedEmbedUrl,
             eventDateLabel: formatDateKeyToJaLabel(payload.eventDate),
-            timeRangeLabel: buildSpecialEventTimeRangeLabel(
-              payload.startTime,
-              payload.endTime
-            ),
+            timeRangeLabel:
+              payload.mode === "survey"
+                ? ""
+                : buildSpecialEventTimeRangeLabel(
+                    payload.startTime,
+                    payload.endTime
+                  ),
             interimDeadlineDateLabel: formatDateKeyToJaLabel(
               payload.interimDeadlineDate
             ),
@@ -575,8 +804,13 @@ function LiffSpecialEventsContent() {
             createdByUserId: "demo-user",
             createdByName: activeUserName || "幹事",
             canDelete: true,
-            isMyHouseholdTarget: Boolean(nextMyResp),
+            isMyHouseholdTarget: myEditableResponses.length > 0,
             myHouseholdResponse: nextMyResp,
+            myEditableHouseholdKeys: demoUnitsInfo.myEditableKeys.filter((k) =>
+              byKey.has(k)
+            ),
+            myEditableCount: myEditableResponses.length,
+            myRespondedCount: 0,
             households: built.households,
             summary: built.summary,
           };
@@ -587,15 +821,27 @@ function LiffSpecialEventsContent() {
         await loadEvents(true);
       }
 
-      setIsEditorOpen(false);
-      setEditingEvent(null);
-      toast.success(
-        isEditing
-          ? "イベント内容を更新しました！"
-          : "新しいイベントを公開しました！"
-      );
+      if (options?.addAnotherInGroup && !isEditing) {
+        toast.success(
+          `公開しました！続けて同じ「${payload.groupTitle || "くくり"}」のアンケートを作成できます`
+        );
+      } else {
+        setIsEditorOpen(false);
+        setEditingEvent(null);
+        toast.success(
+          isEditing
+            ? payload.mode === "survey"
+              ? "アンケート内容を更新しました！"
+              : "イベント内容を更新しました！"
+            : payload.mode === "survey"
+            ? "新しいアンケートを公開しました！"
+            : "新しいイベントを公開しました！"
+        );
+      }
+      return true;
     } catch {
       toast.error("通信エラーが発生しました");
+      return false;
     } finally {
       setIsSavingEvent(false);
     }
@@ -904,10 +1150,16 @@ function LiffSpecialEventsContent() {
               deadlineDate: params.deadlineDate,
               deadlineDateLabel: formatDateKeyToJaLabel(params.deadlineDate),
               includeStaff: params.includeStaff,
+              responseUnit: "household",
               households: built.households,
               summary: built.summary,
               isMyHouseholdTarget: Boolean(nextMyResp),
               myHouseholdResponse: nextMyResp,
+              myEditableHouseholdKeys: nextMyResp
+                ? [nextMyResp.householdKey]
+                : [],
+              myEditableCount: nextMyResp ? 1 : 0,
+              myRespondedCount: nextMyResp?.hasResponded ? 1 : 0,
             };
           })
         );
@@ -927,6 +1179,571 @@ function LiffSpecialEventsContent() {
     }
   };
 
+  const renderEventCard = (
+    ev: SpecialEventDetailItem,
+    evIdx: number,
+    options?: { inGroup?: boolean; indexInGroup?: number }
+  ) => {
+    const inGroup = Boolean(options?.inGroup);
+    const cat = getSpecialEventCategoryMeta(ev.category);
+    const unitMeta = getSpecialEventResponseUnitMeta(ev.responseUnit);
+    const isSurvey = ev.mode === "survey";
+    const isPoll = ev.mode === "date_poll";
+    const myResp = ev.myHouseholdResponse;
+    const myEditableCount = ev.myEditableCount ?? (ev.isMyHouseholdTarget ? 1 : 0);
+    const myRespondedCount =
+      ev.myRespondedCount ?? (myResp?.hasResponded ? 1 : 0);
+    const isAllMyDone =
+      myEditableCount > 1
+        ? myRespondedCount >= myEditableCount
+        : Boolean(myResp?.hasResponded);
+    const isSurveyExpanded = Boolean(expandedSurveyMap[ev.id]);
+    const isFocused = focusEventId === ev.id;
+    const responseRatio =
+      ev.summary.activeTargetHouseholdCount > 0
+        ? Math.min(
+            100,
+            Math.round(
+              (ev.summary.respondedHouseholdCount /
+                ev.summary.activeTargetHouseholdCount) *
+                100
+            )
+          )
+        : 0;
+
+    return (
+      <article
+        key={ev.id}
+        id={`spev-card-${ev.id}`}
+        className={cn(
+          "bg-card overflow-hidden",
+          inGroup
+            ? "rounded-xl border shadow-2xs"
+            : "rounded-2xl border shadow-xs",
+          isFocused ? "border-2 border-teal-500" : "border-border"
+        )}
+      >
+        {/* ━━ A-3 上帯ダークキャップ（くくり内サブカード時はすっきり帯） ━━ */}
+        <div
+          className={cn(
+            inGroup
+              ? "px-3.5 py-2.5 bg-slate-900 text-slate-50 border-b-[3px] space-y-1.5"
+              : "px-4 py-3 bg-[#0f172a] text-slate-50 border-b-[3px] space-y-1.5",
+            isSurvey
+              ? "border-primary"
+              : isPoll
+              ? "border-amber-500"
+              : "border-teal-500"
+          )}
+        >
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {inGroup && options?.indexInGroup !== undefined && (
+                <span className="px-1.5 py-0.5 rounded-md bg-primary text-primary-foreground text-[10px] font-black tabular-nums">
+                  #{options.indexInGroup}
+                </span>
+              )}
+              {isSurvey ? (
+                <>
+                  <span className="px-2 py-0.5 rounded-md bg-primary/20 border border-primary/40 text-[10px] font-black text-blue-100">
+                    📋 単純アンケート
+                  </span>
+                  <span className="px-2 py-0.5 rounded-md bg-slate-800 border border-slate-700 text-[10px] font-black text-slate-100">
+                    {unitMeta.icon} {unitMeta.shortLabel}
+                  </span>
+                </>
+              ) : (
+                <span className="px-2 py-0.5 rounded-md bg-slate-800 border border-slate-700 text-[10px] font-black text-white">
+                  {cat.icon} {cat.label}
+                </span>
+              )}
+              {isPoll && (
+                <span className="px-2 py-0.5 rounded-md bg-amber-500 text-slate-950 text-[10px] font-black">
+                  🗳️ 日程調整
+                </span>
+              )}
+              {!isSurvey && !ev.includeStaff && (
+                <span className="px-2 py-0.5 rounded-md bg-sky-500/20 border border-sky-400/40 text-[10px] font-black text-sky-200">
+                  🏠 ご家庭のみ
+                </span>
+              )}
+              {ev.status === "open" ? (
+                <span className="px-2 py-0.5 rounded-md bg-emerald-600 text-white text-[10px] font-black">
+                  受付中
+                </span>
+              ) : ev.status === "closed" ? (
+                <span className="px-2 py-0.5 rounded-md bg-amber-500 text-slate-950 text-[10px] font-black">
+                  締切済
+                </span>
+              ) : (
+                <span className="px-2 py-0.5 rounded-md bg-slate-700 text-slate-200 text-[10px] font-black">
+                  終了
+                </span>
+              )}
+            </div>
+
+            {/* 自分の世帯・家族の回答ステータスバッジ */}
+            {ev.isMyHouseholdTarget && myResp ? (
+              <span
+                className={cn(
+                  "px-2.5 py-0.5 rounded-full text-[10px] font-black border",
+                  !isAllMyDone
+                    ? "bg-amber-500 text-slate-950 border-amber-400"
+                    : isSurvey || myResp.overallState === "attending"
+                    ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/40"
+                    : "bg-slate-800 text-slate-300 border-slate-700"
+                )}
+              >
+                {myEditableCount > 1
+                  ? isAllMyDone
+                    ? `✅ 回答済（${myRespondedCount}/${myEditableCount}名）`
+                    : myRespondedCount > 0
+                    ? `⚡ 回答 ${myRespondedCount}/${myEditableCount}名`
+                    : `⚡ 未回答（${myEditableCount}名）`
+                  : !myResp.hasResponded
+                  ? "⚡ 未回答"
+                  : isSurvey
+                  ? `✅ 回答済（${myResp.householdLabel}）`
+                  : myResp.overallState === "attending"
+                  ? isPoll
+                    ? `✅ 回答済（${myResp.householdLabel}）`
+                    : `✅ 出席 ${myResp.totalHeadcount}名${
+                        ev.useFeeCalculation
+                          ? ` / ${myResp.totalFeeAmount.toLocaleString()}円`
+                          : ""
+                      }`
+                  : "回答済（欠席）"}
+              </span>
+            ) : isSurvey && ev.responseUnit === "player" ? (
+              <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black border bg-slate-800 text-slate-300 border-slate-700">
+                ⚾ 選手対象
+              </span>
+            ) : !ev.includeStaff ? (
+              <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black border bg-slate-800 text-slate-300 border-slate-700">
+                🏠 選手・保護者対象
+              </span>
+            ) : null}
+          </div>
+
+          <div className="flex items-start justify-between gap-2">
+            <h2 className="text-sm sm:text-base font-black text-white leading-snug">
+              {ev.title}
+            </h2>
+            {effectiveCanEdit && (
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingEvent(ev);
+                  setEditorInitialMode(ev.mode);
+                  setEditorInitialGroupTitle(ev.groupTitle);
+                  setIsEditorOpen(true);
+                }}
+                className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[10px] font-black inline-flex items-center gap-1 shrink-0 cursor-pointer"
+              >
+                <Edit3 className="w-3 h-3" />
+                <span>編集</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* ━━ ボディ ━━ */}
+        <div className={cn("space-y-3 bg-card", inGroup ? "p-3.5" : "p-4")}>
+          {/* 日時・会場＆Googleマップ（単純アンケート時は非表示） */}
+          {ev.mode === "rsvp" ? (
+            <div className="space-y-2 text-xs">
+              <div className="p-2.5 rounded-xl bg-muted/35 border border-border flex items-center gap-2">
+                <Calendar className="w-4 h-4 text-teal-600 dark:text-teal-400 shrink-0" />
+                <div className="min-w-0">
+                  <span className="text-[10px] font-bold text-muted-foreground block">
+                    開催日時
+                  </span>
+                  <span className="font-black text-foreground">
+                    {ev.eventDateLabel || ev.eventDate || "日程調整中"}{" "}
+                    {ev.timeRangeLabel}
+                  </span>
+                </div>
+              </div>
+
+              <SpecialEventLocationMapCard
+                location={ev.location}
+                locationUrl={ev.locationUrl}
+                venueSiteUrl={ev.venueSiteUrl}
+                embedMapUrl={ev.embedMapUrl}
+                eager={evIdx === 0 || isFocused}
+              />
+            </div>
+          ) : ev.mode === "date_poll" ? (
+            /* 候補日ランキング表示 ＋ 会場予定マップ */
+            <div className="space-y-2.5">
+              <div className="rounded-xl border border-amber-500/35 bg-amber-500/5 p-3 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-black text-foreground flex items-center gap-1">
+                    <Clock className="w-3.5 h-3.5 text-amber-600" />
+                    <span>候補日の回答状況</span>
+                  </span>
+                  {effectiveCanEdit &&
+                    ev.summary.candidateSummaries.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setFinalizingEventId(ev.id)}
+                        className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 text-[10px] font-black inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Crown className="w-3 h-3" />
+                        <span>開催日を決定して本出欠へ</span>
+                      </button>
+                    )}
+                </div>
+
+                <div className="space-y-1.5">
+                  {ev.summary.candidateSummaries.map((cs) => (
+                    <div
+                      key={cs.id}
+                      className={cn(
+                        "p-2.5 rounded-xl border bg-card flex items-center justify-between gap-2",
+                        cs.isTopCandidate
+                          ? "border-amber-500 shadow-2xs"
+                          : "border-border"
+                      )}
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          {cs.isTopCandidate && (
+                            <span className="px-1.5 py-0.2 rounded bg-amber-500 text-slate-950 text-[9.5px] font-black">
+                              👑 最多
+                            </span>
+                          )}
+                          <span className="text-xs font-black text-foreground">
+                            {cs.dateLabel}
+                          </span>
+                          <span className="text-[10.5px] font-bold text-muted-foreground tabular-nums">
+                            {buildSpecialEventTimeRangeLabel(
+                              cs.startTime,
+                              cs.endTime
+                            )}
+                          </span>
+                        </div>
+                        {cs.note && (
+                          <p className="text-[10px] font-bold text-muted-foreground mt-0.5">
+                            {cs.note}
+                          </p>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0 text-[11px] font-black tabular-nums">
+                        <span className="px-1.5 py-0.5 rounded bg-emerald-500/12 text-emerald-700 dark:text-emerald-300">
+                          ◯{cs.okCount}
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-800 dark:text-amber-300">
+                          △{cs.maybeCount}
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded bg-muted text-muted-foreground">
+                          ×{cs.ngCount}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {(ev.location || ev.locationUrl || ev.venueSiteUrl) && (
+                <SpecialEventLocationMapCard
+                  location={ev.location}
+                  locationUrl={ev.locationUrl}
+                  venueSiteUrl={ev.venueSiteUrl}
+                  embedMapUrl={ev.embedMapUrl}
+                  locationLabel="会場予定・お店"
+                  eager={evIdx === 0 || isFocused}
+                />
+              )}
+            </div>
+          ) : null}
+
+          {/* 対象範囲・2段階回答期限（中間・最終日）＆ 会費チップ */}
+          <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
+            <span
+              className={cn(
+                "px-2.5 py-1 rounded-lg border font-black",
+                isSurvey && ev.responseUnit === "player"
+                  ? "bg-primary/10 text-primary border-primary/30"
+                  : ev.includeStaff
+                  ? "bg-teal-500/10 text-teal-800 dark:text-teal-300 border-teal-500/30"
+                  : "bg-sky-500/12 text-sky-800 dark:text-sky-300 border border-sky-500/30"
+              )}
+            >
+              {isSurvey && ev.responseUnit === "player"
+                ? "⚾ 対象: 在籍選手（選手ごと）"
+                : ev.includeStaff
+                ? "🧢 対象: 選手・保護者・スタッフ"
+                : "🏠 対象: 選手・保護者ご家庭のみ（スタッフ除く）"}
+            </span>
+            {ev.interimDeadlineDateLabel && (
+              <span
+                className={cn(
+                  "px-2.5 py-1 rounded-lg border tabular-nums",
+                  ev.interimDeadlineDate &&
+                    ev.interimDeadlineDate < todayJstKey &&
+                    ev.deadlineDateLabel
+                    ? "bg-muted text-muted-foreground border-border font-bold"
+                    : "bg-sky-500/12 text-sky-800 dark:text-sky-300 border border-sky-500/30 font-black"
+                )}
+              >
+                {ev.interimDeadlineDate &&
+                ev.interimDeadlineDate < todayJstKey &&
+                ev.deadlineDateLabel
+                  ? `📌 中間期限: ${ev.interimDeadlineDateLabel}（経過）`
+                  : `📌 中間回答期限: ${ev.interimDeadlineDateLabel} まで`}
+              </span>
+            )}
+            {ev.deadlineDateLabel && (
+              <span className="px-2.5 py-1 rounded-lg bg-amber-500/12 text-amber-800 dark:text-amber-300 border border-amber-500/30 font-black tabular-nums">
+                ⏰ 最終回答期限: {ev.deadlineDateLabel} まで
+              </span>
+            )}
+            {ev.mode === "rsvp" &&
+              ev.useFeeCalculation &&
+              ev.feeTiers
+                .filter((t) => t.enabled)
+                .map((t) => (
+                  <span
+                    key={t.id}
+                    className="px-2 py-1 rounded-lg bg-muted/50 border border-border font-bold text-foreground"
+                  >
+                    {t.label}:{" "}
+                    <strong className="font-black">
+                      {t.amount === 0
+                        ? "無料"
+                        : `${t.amount.toLocaleString()}円`}
+                    </strong>
+                  </span>
+                ))}
+          </div>
+
+          {/* ⚠️ 注意事項・特記事項（入力時のみ常時強調表示） */}
+          <ImportantNoticeBanner notice={ev.importantNotice} />
+
+          {/* 📝 ご案内・連絡事項 */}
+          {ev.description && (
+            <div className="p-3 rounded-xl bg-muted/30 border border-border space-y-1">
+              <div className="flex items-center gap-1.5 text-[11px] font-black text-muted-foreground">
+                <FileText className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400 shrink-0" />
+                <span>ご案内・連絡事項</span>
+              </div>
+              <p className="text-xs font-bold text-foreground/90 whitespace-pre-wrap leading-relaxed">
+                {ev.description}
+              </p>
+            </div>
+          )}
+
+          {/* 単純アンケート進捗サマリーバー */}
+          {isSurvey && (
+            <div className="rounded-xl border border-border bg-muted/25 p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="font-black text-foreground flex items-center gap-1.5">
+                  <Users className="w-3.5 h-3.5 text-primary" />
+                  <span>
+                    回答進捗:{" "}
+                    <strong className="text-primary tabular-nums">
+                      {ev.summary.respondedHouseholdCount} /{" "}
+                      {ev.summary.activeTargetHouseholdCount}{" "}
+                      {unitMeta.countSuffix}
+                    </strong>
+                  </span>
+                </span>
+                <span className="text-[10.5px] font-black text-muted-foreground tabular-nums">
+                  {responseRatio}% ・ 全{ev.questions.length}問
+                </span>
+              </div>
+              <div className="h-2 w-full rounded-full bg-muted border border-border overflow-hidden">
+                <div
+                  className="h-full bg-primary transition-all"
+                  style={{ width: `${responseRatio}%` }}
+                />
+              </div>
+            </div>
+          )}
+
+          {/* リアルタイム人数＆区分内訳サマリー（本出欠モード） */}
+          {ev.mode === "rsvp" && (
+            <div className="rounded-xl border border-border bg-muted/25 p-3 space-y-2.5">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center gap-1.5">
+                  <Users className="w-4 h-4 text-teal-600 dark:text-teal-400" />
+                  <span className="text-xs font-black text-foreground">
+                    現在の参加予定:
+                  </span>
+                  <span className="text-base font-black text-teal-700 dark:text-teal-300 tabular-nums">
+                    計 {ev.summary.totalHeadcount}名
+                  </span>
+                  {ev.summary.companionCount > 0 && (
+                    <span className="text-[10.5px] font-bold text-muted-foreground">
+                      （うち兄弟・同伴家族 {ev.summary.companionCount}名）
+                    </span>
+                  )}
+                </div>
+                <span className="text-[10.5px] font-black text-muted-foreground tabular-nums">
+                  回答 {ev.summary.respondedHouseholdCount}/
+                  {ev.summary.activeTargetHouseholdCount} 世帯
+                </span>
+              </div>
+
+              {/* 区分別バッジ */}
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                {ev.summary.tierTotals.map((t) => (
+                  <div
+                    key={t.tierId}
+                    className="px-2.5 py-1.5 rounded-lg border border-border bg-card flex items-center justify-between gap-1 text-[11px]"
+                  >
+                    <span className="font-bold text-muted-foreground truncate">
+                      {t.label}
+                    </span>
+                    <span className="font-black text-foreground shrink-0 tabular-nums">
+                      {t.totalCount}名
+                    </span>
+                  </div>
+                ))}
+              </div>
+
+              {ev.useFeeCalculation && (
+                <div className="pt-1 border-t border-border/60 flex items-center justify-between text-[11px] font-black">
+                  <span className="text-muted-foreground flex items-center gap-1">
+                    <Coins className="w-3.5 h-3.5 text-amber-600" />
+                    <span>会費予定総額 / 集金済</span>
+                  </span>
+                  <span className="text-foreground tabular-nums">
+                    {ev.summary.expectedFeeTotal.toLocaleString()}円
+                    <span className="text-emerald-700 dark:text-emerald-400 ml-1.5">
+                      （済 {ev.summary.paidFeeTotal.toLocaleString()}円）
+                    </span>
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* アンケート簡易プレビュー折りたたみ */}
+          {ev.summary.questionSummaries.length > 0 && (
+            <div className="rounded-xl border border-border bg-card overflow-hidden">
+              <button
+                type="button"
+                onClick={() =>
+                  setExpandedSurveyMap((prev) => ({
+                    ...prev,
+                    [ev.id]: !prev[ev.id],
+                  }))
+                }
+                className="w-full px-3 py-2 bg-muted/35 hover:bg-muted/60 flex items-center justify-between text-xs font-black text-foreground cursor-pointer"
+              >
+                <span className="flex items-center gap-1.5">
+                  {isSurvey ? (
+                    <ClipboardList className="w-3.5 h-3.5 text-primary" />
+                  ) : (
+                    <Utensils className="w-3.5 h-3.5 text-amber-600" />
+                  )}
+                  <span>
+                    アンケート集計を見る（
+                    {ev.summary.questionSummaries.length}問）
+                  </span>
+                </span>
+                {isSurveyExpanded ? (
+                  <ChevronUp className="w-4 h-4 text-muted-foreground" />
+                ) : (
+                  <ChevronDown className="w-4 h-4 text-muted-foreground" />
+                )}
+              </button>
+
+              {isSurveyExpanded && (
+                <div className="p-3 space-y-2.5 border-t border-border">
+                  {ev.summary.questionSummaries.map((qs) => (
+                    <div key={qs.questionId} className="space-y-1">
+                      <p className="text-[11px] font-black text-foreground">
+                        ・{qs.title}
+                      </p>
+                      {qs.type === "text" ? (
+                        <p className="text-[10.5px] font-bold text-muted-foreground pl-3">
+                          記述回答: {qs.textAnswers.length}件
+                        </p>
+                      ) : (
+                        <div className="flex flex-wrap gap-1.5 pl-3">
+                          {qs.optionCounts.map((oc) => (
+                            <span
+                              key={oc.option}
+                              className="px-2 py-0.5 rounded-md bg-muted border border-border text-[10.5px] font-bold text-foreground"
+                            >
+                              {oc.option}:{" "}
+                              <strong className="font-black text-primary">
+                                {oc.count}
+                              </strong>
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* メインアクションボタン */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+            <button
+              type="button"
+              disabled={
+                !effectiveCanRespond ||
+                (!ev.isMyHouseholdTarget && !effectiveCanEdit) ||
+                ev.households.length === 0
+              }
+              onClick={() => {
+                setRespondingEventId(ev.id);
+                setRespondingHouseholdKey(
+                  myResp?.householdKey ||
+                    ev.myEditableHouseholdKeys?.[0] ||
+                    ev.households[0]?.householdKey ||
+                    myHouseholdKey
+                );
+              }}
+              className="h-11 px-4 rounded-xl bg-primary hover:bg-primary/90 active:scale-[0.99] disabled:opacity-50 text-primary-foreground text-xs font-black flex items-center justify-center gap-1.5 shadow-xs cursor-pointer"
+            >
+              <CheckCircle2 className="w-4 h-4" />
+              <span>
+                {!ev.isMyHouseholdTarget
+                  ? effectiveCanEdit
+                    ? isSurvey && ev.responseUnit !== "household"
+                      ? "代理入力（メンバーを選択）"
+                      : "代理入力（世帯を選択）"
+                    : isSurvey && ev.responseUnit === "player"
+                    ? "在籍選手のみ対象"
+                    : "選手・保護者ご家庭のみ対象"
+                  : isAllMyDone
+                  ? "回答を確認・変更する"
+                  : myEditableCount > 1 && myRespondedCount > 0
+                  ? `続きを回答する（残${myEditableCount - myRespondedCount}名）`
+                  : isSurvey
+                  ? "アンケートに回答する"
+                  : isPoll
+                  ? "候補日・アンケートを回答"
+                  : "出欠・同伴・アンケートを回答"}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setSummaryModalEventId(ev.id)}
+              className="h-11 px-4 rounded-xl border border-border bg-card hover:bg-muted active:scale-[0.99] text-foreground text-xs font-black flex items-center justify-center gap-1.5 shadow-2xs cursor-pointer"
+            >
+              <ClipboardList className="w-4 h-4 text-teal-600 dark:text-teal-400" />
+              <span>
+                {isSurvey
+                  ? "回答一覧・集計・LINE共有"
+                  : "回答一覧・集金・LINE共有"}
+              </span>
+            </button>
+          </div>
+        </div>
+      </article>
+    );
+  };
+
   return (
     <div className="flex flex-col flex-1">
       <LiffHeader />
@@ -934,7 +1751,7 @@ function LiffSpecialEventsContent() {
       <div className="p-4 space-y-4">
         <LiffPageHeader
           title="行事・アンケート"
-          subtitle="忘年会・卒団式・同伴家族・会費・日程調整"
+          subtitle="忘年会・卒団式・日程調整・単純アンケート"
           icon={
             <span className="w-8 h-8 rounded-xl bg-teal-500/12 text-teal-600 dark:text-teal-400 border border-teal-500/25 flex items-center justify-center">
               <PartyPopper className="w-4 h-4" />
@@ -942,16 +1759,13 @@ function LiffSpecialEventsContent() {
           }
           shareData={{
             title: `${scoreTeamName} 行事・アンケート`,
-            text: "忘年会・卒団式・チームイベントの出欠・ご家族同伴・アンケート回答はこちらから！",
+            text: "忘年会・卒団式・チーム行事の出欠やアンケート回答はこちらから！",
           }}
           rightElement={
             effectiveCanEdit ? (
               <button
                 type="button"
-                onClick={() => {
-                  setEditingEvent(null);
-                  setIsEditorOpen(true);
-                }}
+                onClick={() => openCreateModal("rsvp", null)}
                 className="px-3 py-2 rounded-2xl bg-primary hover:bg-primary/90 active:scale-95 text-primary-foreground text-xs font-black inline-flex items-center gap-1 shadow-xs cursor-pointer"
               >
                 <Plus className="w-4 h-4" />
@@ -961,10 +1775,32 @@ function LiffSpecialEventsContent() {
           }
         />
 
+        {/* クイック作成バー（管理者・編集権限メンバー向け：行事 / 単純アンケートを1タップ起動） */}
+        {effectiveCanEdit && (
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => openCreateModal("survey", null)}
+              className="h-10 px-3 rounded-2xl border border-primary/40 bg-card hover:bg-primary/5 active:scale-[0.99] text-primary text-xs font-black flex items-center justify-center gap-1.5 shadow-2xs cursor-pointer"
+            >
+              <ClipboardList className="w-4 h-4 shrink-0" />
+              <span>単純アンケート作成</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => openCreateModal("rsvp", null)}
+              className="h-10 px-3 rounded-2xl border border-teal-500/40 bg-card hover:bg-teal-500/5 active:scale-[0.99] text-teal-700 dark:text-teal-300 text-xs font-black flex items-center justify-center gap-1.5 shadow-2xs cursor-pointer"
+            >
+              <PartyPopper className="w-4 h-4 shrink-0" />
+              <span>行事・日程調整を作成</span>
+            </button>
+          </div>
+        )}
+
         {/* 通常練習予定への相互案内バー */}
         <div className="rounded-2xl border border-border bg-card px-3.5 py-2.5 flex items-center justify-between gap-2 shadow-2xs">
           <p className="text-[11px] font-bold text-muted-foreground">
-            通常の練習・試合スケジュールとは別枠で出欠・家族同伴・アンケートを集計できます
+            通常の練習・試合スケジュールとは別枠で出欠・アンケート（複数くくり対応）を集計できます
           </p>
           <Link
             href="/liff/schedule"
@@ -1016,7 +1852,7 @@ function LiffSpecialEventsContent() {
           </div>
         )}
 
-        {/* 読み込み・エラー・空状態・イベント一覧 */}
+        {/* 読み込み・エラー・空状態・イベント／くくり一覧 */}
         {!hasLoaded && loadError ? (
           <LiffDataLoadErrorCard
             title="行事・アンケートを読み込めませんでした"
@@ -1030,483 +1866,222 @@ function LiffSpecialEventsContent() {
               行事・アンケートを読み込み中...
             </span>
           </div>
-        ) : displayedEvents.length === 0 ? (
+        ) : displayBlocks.length === 0 ? (
           <EmptyState
             icon={PartyPopper}
             title="登録されている行事・アンケートはありません"
-            description="忘年会・納会・卒団式・親子BBQ・開催日調整アンケートなど、兄弟やご家族の同伴人数・会費も含めてかんたんに集計できます。"
+            description="忘年会・卒団式・開催日調整のほか、世帯単位や選手・個人ごとの単純アンケート（複数くくりまとめ対応）もかんたんに作成・集計できます。"
             action={
               effectiveCanEdit ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEditingEvent(null);
-                    setIsEditorOpen(true);
-                  }}
-                  className="px-4 py-2.5 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-black inline-flex items-center gap-1.5 shadow-xs cursor-pointer"
-                >
-                  <Plus className="w-4 h-4" />
-                  <span>最初の行事・アンケートを作成する</span>
-                </button>
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => openCreateModal("survey", null)}
+                    className="px-4 py-2.5 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-black inline-flex items-center gap-1.5 shadow-xs cursor-pointer"
+                  >
+                    <ClipboardList className="w-4 h-4" />
+                    <span>単純アンケートを作成</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openCreateModal("rsvp", null)}
+                    className="px-4 py-2.5 rounded-xl border border-border bg-card hover:bg-muted text-foreground text-xs font-black inline-flex items-center gap-1.5 shadow-2xs cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>行事を作成</span>
+                  </button>
+                </div>
               ) : undefined
             }
           />
         ) : (
           <div className="space-y-4">
-            {displayedEvents.map((ev, evIdx) => {
-              const cat = getSpecialEventCategoryMeta(ev.category);
-              const myResp = ev.myHouseholdResponse;
-              const isSurveyExpanded = Boolean(expandedSurveyMap[ev.id]);
-              const isFocused = focusEventId === ev.id;
+            {displayBlocks.map((block, blockIdx) => {
+              if (block.kind === "single") {
+                return renderEventCard(block.event, blockIdx, {
+                  inGroup: false,
+                });
+              }
+
+              const isRenamingThis = renamingGroupTitle === block.groupTitle;
 
               return (
-                <article
-                  key={ev.id}
-                  id={`spev-card-${ev.id}`}
-                  className={cn(
-                    "rounded-2xl border bg-card shadow-xs overflow-hidden",
-                    isFocused
-                      ? "border-2 border-teal-500"
-                      : "border-border"
-                  )}
+                <section
+                  key={`group:${block.groupTitle}`}
+                  className="rounded-2xl border-2 border-primary/35 bg-card shadow-xs overflow-hidden"
                 >
-                  {/* ━━ A-3 上帯ダークキャップ ━━ */}
-                  <div
-                    className={cn(
-                      "px-4 py-3 bg-[#0f172a] text-slate-50 border-b-[3px] space-y-1.5",
-                      ev.mode === "date_poll"
-                        ? "border-amber-500"
-                        : "border-teal-500"
-                    )}
-                  >
+                  {/* ━━ くくり（グループ）親ヘッダー A-3 上帯ダークキャップ ━━ */}
+                  <div className="px-4 py-3 bg-[#0f172a] text-slate-50 border-b-[3px] border-primary space-y-2">
                     <div className="flex items-center justify-between gap-2 flex-wrap">
                       <div className="flex items-center gap-1.5 flex-wrap">
-                        <span className="px-2 py-0.5 rounded-md bg-slate-800 border border-slate-700 text-[10px] font-black text-white">
-                          {cat.icon} {cat.label}
+                        <span className="px-2 py-0.5 rounded-md bg-primary text-primary-foreground text-[10px] font-black inline-flex items-center gap-1">
+                          <FolderOpen className="w-3 h-3" />
+                          <span>くくり（{block.events.length}件）</span>
                         </span>
-                        {ev.mode === "date_poll" && (
-                          <span className="px-2 py-0.5 rounded-md bg-amber-500 text-slate-950 text-[10px] font-black">
-                            🗳️ 日程調整
-                          </span>
-                        )}
-                        {!ev.includeStaff && (
-                          <span className="px-2 py-0.5 rounded-md bg-sky-500/20 border border-sky-400/40 text-[10px] font-black text-sky-200">
-                            🏠 ご家庭のみ
-                          </span>
-                        )}
-                        {ev.status === "open" ? (
-                          <span className="px-2 py-0.5 rounded-md bg-emerald-600 text-white text-[10px] font-black">
-                            受付中
-                          </span>
-                        ) : ev.status === "closed" ? (
-                          <span className="px-2 py-0.5 rounded-md bg-amber-500 text-slate-950 text-[10px] font-black">
-                            締切済
+                        {block.unansweredByMeCount > 0 ? (
+                          <span className="px-2 py-0.5 rounded-full bg-amber-500 text-slate-950 text-[10px] font-black">
+                            ⚡ 未回答 {block.unansweredByMeCount}件
                           </span>
                         ) : (
-                          <span className="px-2 py-0.5 rounded-md bg-slate-700 text-slate-200 text-[10px] font-black">
-                            終了
+                          <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-[10px] font-black">
+                            ✅ すべて回答済
                           </span>
                         )}
                       </div>
 
-                      {/* 自分の世帯の回答ステータスバッジ */}
-                      {myResp ? (
-                        <span
-                          className={cn(
-                            "px-2.5 py-0.5 rounded-full text-[10px] font-black border",
-                            !myResp.hasResponded
-                              ? "bg-amber-500 text-slate-950 border-amber-400"
-                              : myResp.overallState === "attending"
-                              ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/40"
-                              : "bg-slate-800 text-slate-300 border-slate-700"
-                          )}
-                        >
-                          {!myResp.hasResponded
-                            ? "⚡ 未回答"
-                            : myResp.overallState === "attending"
-                            ? ev.mode === "date_poll"
-                              ? `✅ 回答済（${myResp.householdLabel}）`
-                              : `✅ 出席 ${myResp.totalHeadcount}名${
-                                  ev.useFeeCalculation
-                                    ? ` / ${myResp.totalFeeAmount.toLocaleString()}円`
-                                    : ""
-                                }`
-                            : "回答済（欠席）"}
-                        </span>
-                      ) : !ev.includeStaff ? (
-                        <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black border bg-slate-800 text-slate-300 border-slate-700">
-                          🏠 選手・保護者対象
-                        </span>
-                      ) : null}
-                    </div>
-
-                    <div className="flex items-start justify-between gap-2">
-                      <h2 className="text-sm sm:text-base font-black text-white leading-snug">
-                        {ev.title}
-                      </h2>
-                      {effectiveCanEdit && (
+                      <div className="flex items-center gap-1.5">
                         <button
                           type="button"
-                          onClick={() => {
-                            setEditingEvent(ev);
-                            setIsEditorOpen(true);
-                          }}
-                          className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[10px] font-black inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                          onClick={() => setSharingGroupTitle(block.groupTitle)}
+                          className="px-2.5 py-1 rounded-lg bg-[#06C755] hover:bg-[#05b34c] text-white text-[10px] font-black inline-flex items-center gap-1 cursor-pointer"
                         >
-                          <Edit3 className="w-3 h-3" />
-                          <span>編集</span>
+                          <Send className="w-3 h-3" />
+                          <span>一括LINE案内</span>
                         </button>
-                      )}
+                        {effectiveCanEdit && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                openCreateModal("survey", block.groupTitle)
+                              }
+                              className="px-2.5 py-1 rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground text-[10px] font-black inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Plus className="w-3 h-3" />
+                              <span>追加</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (isRenamingThis) {
+                                  setRenamingGroupTitle(null);
+                                } else {
+                                  setRenamingGroupTitle(block.groupTitle);
+                                  setRenameGroupDraft(block.groupTitle);
+                                }
+                              }}
+                              className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 cursor-pointer"
+                              aria-label="くくり名を変更"
+                              title="くくり名を変更・解除"
+                            >
+                              <Edit3 className="w-3 h-3" />
+                            </button>
+                          </>
+                        )}
+                      </div>
                     </div>
-                  </div>
 
-                  {/* ━━ ボディ ━━ */}
-                  <div className="p-4 space-y-3.5 bg-card">
-                    {/* 日時・会場＆Googleマップ */}
-                    {ev.mode === "rsvp" ? (
-                      <div className="space-y-2 text-xs">
-                        <div className="p-2.5 rounded-xl bg-muted/35 border border-border flex items-center gap-2">
-                          <Calendar className="w-4 h-4 text-teal-600 dark:text-teal-400 shrink-0" />
-                          <div className="min-w-0">
-                            <span className="text-[10px] font-bold text-muted-foreground block">
-                              開催日時
-                            </span>
-                            <span className="font-black text-foreground">
-                              {ev.eventDateLabel || ev.eventDate || "日程調整中"}{" "}
-                              {ev.timeRangeLabel}
-                            </span>
-                          </div>
-                        </div>
+                    <h2 className="text-base font-black text-white leading-snug">
+                      {block.groupTitle}
+                    </h2>
 
-                        <SpecialEventLocationMapCard
-                          location={ev.location}
-                          locationUrl={ev.locationUrl}
-                          venueSiteUrl={ev.venueSiteUrl}
-                          embedMapUrl={ev.embedMapUrl}
-                          eager={evIdx === 0 || isFocused}
+                    {/* インラインくくり名変更バー */}
+                    {isRenamingThis && (
+                      <div className="pt-1.5 border-t border-slate-800 flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          maxLength={60}
+                          value={renameGroupDraft}
+                          onChange={(e) => setRenameGroupDraft(e.target.value)}
+                          placeholder="新しいくくり名（空欄で解除）"
+                          className="flex-1 h-8.5 px-2.5 rounded-lg bg-slate-900 border border-slate-600 text-xs font-bold text-white focus:outline-none focus:border-primary"
                         />
-                      </div>
-                    ) : (
-                      /* 候補日ランキング表示 ＋ 会場予定マップ */
-                      <div className="space-y-2.5">
-                        <div className="rounded-xl border border-amber-500/35 bg-amber-500/5 p-3 space-y-2">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-xs font-black text-foreground flex items-center gap-1">
-                              <Clock className="w-3.5 h-3.5 text-amber-600" />
-                              <span>候補日の回答状況</span>
-                            </span>
-                            {effectiveCanEdit &&
-                              ev.summary.candidateSummaries.length > 0 && (
-                                <button
-                                  type="button"
-                                  onClick={() => setFinalizingEventId(ev.id)}
-                                  className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 text-[10px] font-black inline-flex items-center gap-1 cursor-pointer"
-                                >
-                                  <Crown className="w-3 h-3" />
-                                  <span>開催日を決定して本出欠へ</span>
-                                </button>
-                              )}
-                          </div>
-
-                          <div className="space-y-1.5">
-                            {ev.summary.candidateSummaries.map((cs) => (
-                              <div
-                                key={cs.id}
-                                className={cn(
-                                  "p-2.5 rounded-xl border bg-card flex items-center justify-between gap-2",
-                                  cs.isTopCandidate
-                                    ? "border-amber-500 shadow-2xs"
-                                    : "border-border"
-                                )}
-                              >
-                                <div className="min-w-0">
-                                  <div className="flex items-center gap-1.5">
-                                    {cs.isTopCandidate && (
-                                      <span className="px-1.5 py-0.2 rounded bg-amber-500 text-slate-950 text-[9.5px] font-black">
-                                        👑 最多
-                                      </span>
-                                    )}
-                                    <span className="text-xs font-black text-foreground">
-                                      {cs.dateLabel}
-                                    </span>
-                                    <span className="text-[10.5px] font-bold text-muted-foreground tabular-nums">
-                                      {buildSpecialEventTimeRangeLabel(
-                                        cs.startTime,
-                                        cs.endTime
-                                      )}
-                                    </span>
-                                  </div>
-                                  {cs.note && (
-                                    <p className="text-[10px] font-bold text-muted-foreground mt-0.5">
-                                      {cs.note}
-                                    </p>
-                                  )}
-                                </div>
-                                <div className="flex items-center gap-1.5 shrink-0 text-[11px] font-black tabular-nums">
-                                  <span className="px-1.5 py-0.5 rounded bg-emerald-500/12 text-emerald-700 dark:text-emerald-300">
-                                    ◯{cs.okCount}
-                                  </span>
-                                  <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-800 dark:text-amber-300">
-                                    △{cs.maybeCount}
-                                  </span>
-                                  <span className="px-1.5 py-0.5 rounded bg-muted text-muted-foreground">
-                                    ×{cs.ngCount}
-                                  </span>
-                                </div>
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-
-                        {(ev.location || ev.locationUrl || ev.venueSiteUrl) && (
-                          <SpecialEventLocationMapCard
-                            location={ev.location}
-                            locationUrl={ev.locationUrl}
-                            venueSiteUrl={ev.venueSiteUrl}
-                            embedMapUrl={ev.embedMapUrl}
-                            locationLabel="会場予定・お店"
-                            eager={evIdx === 0 || isFocused}
-                          />
-                        )}
-                      </div>
-                    )}
-
-                    {/* 対象範囲・2段階回答期限（中間・最終日）＆ 会費チップ */}
-                    <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
-                      <span
-                        className={cn(
-                          "px-2.5 py-1 rounded-lg border font-black",
-                          ev.includeStaff
-                            ? "bg-teal-500/10 text-teal-800 dark:text-teal-300 border-teal-500/30"
-                            : "bg-sky-500/12 text-sky-800 dark:text-sky-300 border border-sky-500/30"
-                        )}
-                      >
-                        {ev.includeStaff
-                          ? "🧢 対象: 選手・保護者・スタッフ"
-                          : "🏠 対象: 選手・保護者ご家庭のみ（スタッフ除く）"}
-                      </span>
-                      {ev.interimDeadlineDateLabel && (
-                        <span
-                          className={cn(
-                            "px-2.5 py-1 rounded-lg border tabular-nums",
-                            ev.interimDeadlineDate &&
-                              ev.interimDeadlineDate < todayJstKey &&
-                              ev.deadlineDateLabel
-                              ? "bg-muted text-muted-foreground border-border font-bold"
-                              : "bg-sky-500/12 text-sky-800 dark:text-sky-300 border border-sky-500/30 font-black"
-                          )}
-                        >
-                          {ev.interimDeadlineDate &&
-                          ev.interimDeadlineDate < todayJstKey &&
-                          ev.deadlineDateLabel
-                            ? `📌 中間期限: ${ev.interimDeadlineDateLabel}（経過）`
-                            : `📌 中間回答期限: ${ev.interimDeadlineDateLabel} まで`}
-                        </span>
-                      )}
-                      {ev.deadlineDateLabel && (
-                        <span className="px-2.5 py-1 rounded-lg bg-amber-500/12 text-amber-800 dark:text-amber-300 border border-amber-500/30 font-black tabular-nums">
-                          ⏰ 最終回答期限: {ev.deadlineDateLabel} まで
-                        </span>
-                      )}
-                      {ev.mode === "rsvp" &&
-                        ev.useFeeCalculation &&
-                        ev.feeTiers
-                          .filter((t) => t.enabled)
-                          .map((t) => (
-                            <span
-                              key={t.id}
-                              className="px-2 py-1 rounded-lg bg-muted/50 border border-border font-bold text-foreground"
-                            >
-                              {t.label}:{" "}
-                              <strong className="font-black">
-                                {t.amount === 0
-                                  ? "無料"
-                                  : `${t.amount.toLocaleString()}円`}
-                              </strong>
-                            </span>
-                          ))}
-                    </div>
-
-                    {/* ⚠️ 注意事項・特記事項（入力時のみ常時強調表示） */}
-                    <ImportantNoticeBanner notice={ev.importantNotice} />
-
-                    {/* 📝 ご案内・連絡事項 */}
-                    {ev.description && (
-                      <div className="p-3 rounded-xl bg-muted/30 border border-border space-y-1">
-                        <div className="flex items-center gap-1.5 text-[11px] font-black text-muted-foreground">
-                          <FileText className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400 shrink-0" />
-                          <span>ご案内・連絡事項</span>
-                        </div>
-                        <p className="text-xs font-bold text-foreground/90 whitespace-pre-wrap leading-relaxed">
-                          {ev.description}
-                        </p>
-                      </div>
-                    )}
-
-                    {/* リアルタイム人数＆区分内訳サマリー（本出欠モード） */}
-                    {ev.mode === "rsvp" && (
-                      <div className="rounded-xl border border-border bg-muted/25 p-3 space-y-2.5">
-                        <div className="flex items-center justify-between gap-2 flex-wrap">
-                          <div className="flex items-center gap-1.5">
-                            <Users className="w-4 h-4 text-teal-600 dark:text-teal-400" />
-                            <span className="text-xs font-black text-foreground">
-                              現在の参加予定:
-                            </span>
-                            <span className="text-base font-black text-teal-700 dark:text-teal-300 tabular-nums">
-                              計 {ev.summary.totalHeadcount}名
-                            </span>
-                            {ev.summary.companionCount > 0 && (
-                              <span className="text-[10.5px] font-bold text-muted-foreground">
-                                （うち兄弟・同伴家族 {ev.summary.companionCount}
-                                名）
-                              </span>
-                            )}
-                          </div>
-                          <span className="text-[10.5px] font-black text-muted-foreground tabular-nums">
-                            回答 {ev.summary.respondedHouseholdCount}/
-                            {ev.summary.activeTargetHouseholdCount} 世帯
-                          </span>
-                        </div>
-
-                        {/* 区分別バッジ */}
-                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
-                          {ev.summary.tierTotals.map((t) => (
-                            <div
-                              key={t.tierId}
-                              className="px-2.5 py-1.5 rounded-lg border border-border bg-card flex items-center justify-between gap-1 text-[11px]"
-                            >
-                              <span className="font-bold text-muted-foreground truncate">
-                                {t.label}
-                              </span>
-                              <span className="font-black text-foreground shrink-0 tabular-nums">
-                                {t.totalCount}名
-                              </span>
-                            </div>
-                          ))}
-                        </div>
-
-                        {ev.useFeeCalculation && (
-                          <div className="pt-1 border-t border-border/60 flex items-center justify-between text-[11px] font-black">
-                            <span className="text-muted-foreground flex items-center gap-1">
-                              <Coins className="w-3.5 h-3.5 text-amber-600" />
-                              <span>会費予定総額 / 集金済</span>
-                            </span>
-                            <span className="text-foreground tabular-nums">
-                              {ev.summary.expectedFeeTotal.toLocaleString()}円
-                              <span className="text-emerald-700 dark:text-emerald-400 ml-1.5">
-                                （済 {ev.summary.paidFeeTotal.toLocaleString()}
-                                円）
-                              </span>
-                            </span>
-                          </div>
-                        )}
-                      </div>
-                    )}
-
-                    {/* アンケート簡易プレビュー折りたたみ */}
-                    {ev.summary.questionSummaries.length > 0 && (
-                      <div className="rounded-xl border border-border bg-card overflow-hidden">
                         <button
                           type="button"
+                          disabled={isRenamingGroup}
                           onClick={() =>
-                            setExpandedSurveyMap((prev) => ({
-                              ...prev,
-                              [ev.id]: !prev[ev.id],
-                            }))
+                            void handleRenameGroup(
+                              block.groupTitle,
+                              renameGroupDraft
+                            )
                           }
-                          className="w-full px-3 py-2 bg-muted/35 hover:bg-muted/60 flex items-center justify-between text-xs font-black text-foreground cursor-pointer"
+                          className="h-8.5 px-3 rounded-lg bg-primary hover:bg-primary/90 disabled:opacity-50 text-primary-foreground text-[11px] font-black shrink-0 cursor-pointer"
                         >
-                          <span className="flex items-center gap-1.5">
-                            <Utensils className="w-3.5 h-3.5 text-amber-600" />
-                            <span>
-                              アンケート集計を見る（
-                              {ev.summary.questionSummaries.length}問）
-                            </span>
-                          </span>
-                          {isSurveyExpanded ? (
-                            <ChevronUp className="w-4 h-4 text-muted-foreground" />
-                          ) : (
-                            <ChevronDown className="w-4 h-4 text-muted-foreground" />
-                          )}
+                          {isRenamingGroup ? "保存中" : "変更"}
                         </button>
-
-                        {isSurveyExpanded && (
-                          <div className="p-3 space-y-2.5 border-t border-border">
-                            {ev.summary.questionSummaries.map((qs) => (
-                              <div key={qs.questionId} className="space-y-1">
-                                <p className="text-[11px] font-black text-foreground">
-                                  ・{qs.title}
-                                </p>
-                                {qs.type === "text" ? (
-                                  <p className="text-[10.5px] font-bold text-muted-foreground pl-3">
-                                    記述回答: {qs.textAnswers.length}件
-                                  </p>
-                                ) : (
-                                  <div className="flex flex-wrap gap-1.5 pl-3">
-                                    {qs.optionCounts.map((oc) => (
-                                      <span
-                                        key={oc.option}
-                                        className="px-2 py-0.5 rounded-md bg-muted border border-border text-[10.5px] font-bold text-foreground"
-                                      >
-                                        {oc.option}:{" "}
-                                        <strong className="font-black text-primary">
-                                          {oc.count}
-                                        </strong>
-                                      </span>
-                                    ))}
-                                  </div>
-                                )}
-                              </div>
-                            ))}
-                          </div>
-                        )}
+                        <button
+                          type="button"
+                          onClick={() => setRenamingGroupTitle(null)}
+                          className="h-8.5 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                          aria-label="キャンセル"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
                       </div>
                     )}
+                  </div>
 
-                    {/* メインアクションボタン */}
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                  {/* 複数件あるときのクイック目次チップ */}
+                  {block.events.length >= 2 && (
+                    <div className="px-3 py-2 bg-card border-b border-border flex items-center gap-1.5 overflow-x-auto">
+                      {block.events.map((childEv, idx) => {
+                        const childDone =
+                          childEv.myEditableCount > 1
+                            ? childEv.myRespondedCount >= childEv.myEditableCount
+                            : Boolean(childEv.myHouseholdResponse?.hasResponded);
+                        return (
+                          <button
+                            key={childEv.id}
+                            type="button"
+                            onClick={() => {
+                              const el = document.getElementById(
+                                `spev-card-${childEv.id}`
+                              );
+                              el?.scrollIntoView({
+                                behavior: "smooth",
+                                block: "start",
+                              });
+                            }}
+                            className="px-2.5 py-1 rounded-full border border-border bg-muted/40 hover:bg-muted text-[10.5px] font-black text-foreground inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                          >
+                            <span className="text-primary">#{idx + 1}</span>
+                            <span className="max-w-[140px] truncate">
+                              {childEv.title}
+                            </span>
+                            {childEv.status === "open" &&
+                              childEv.isMyHouseholdTarget && (
+                                <span
+                                  className={cn(
+                                    "px-1 rounded text-[9px] font-black",
+                                    childDone
+                                      ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                                      : "bg-amber-500 text-slate-950"
+                                  )}
+                                >
+                                  {childDone ? "済" : "未"}
+                                </span>
+                              )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {/* スレートトレイ内の子アンケート・行事カード群 */}
+                  <div className="p-3 space-y-3 bg-muted/35">
+                    {block.events.map((childEv, childIdx) =>
+                      renderEventCard(childEv, blockIdx * 10 + childIdx, {
+                        inGroup: true,
+                        indexInGroup: childIdx + 1,
+                      })
+                    )}
+
+                    {effectiveCanEdit && (
                       <button
                         type="button"
-                        disabled={
-                          !effectiveCanRespond ||
-                          (!myResp && !effectiveCanEdit) ||
-                          ev.households.length === 0
+                        onClick={() =>
+                          openCreateModal("survey", block.groupTitle)
                         }
-                        onClick={() => {
-                          setRespondingEventId(ev.id);
-                          setRespondingHouseholdKey(
-                            myResp?.householdKey ||
-                              ev.households[0]?.householdKey ||
-                              myHouseholdKey
-                          );
-                        }}
-                        className="h-11 px-4 rounded-xl bg-primary hover:bg-primary/90 active:scale-[0.99] disabled:opacity-50 text-primary-foreground text-xs font-black flex items-center justify-center gap-1.5 shadow-xs cursor-pointer"
+                        className="w-full py-2.5 rounded-xl border-2 border-dashed border-primary/35 bg-card hover:bg-primary/5 text-primary text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer"
                       >
-                        <CheckCircle2 className="w-4 h-4" />
+                        <Plus className="w-3.5 h-3.5" />
                         <span>
-                          {!myResp && !ev.includeStaff
-                            ? effectiveCanEdit
-                              ? "代理入力（世帯を選択）"
-                              : "選手・保護者ご家庭のみ対象"
-                            : myResp?.hasResponded
-                            ? "回答を確認・変更する"
-                            : ev.mode === "date_poll"
-                            ? "候補日・アンケートを回答"
-                            : "出欠・同伴・アンケートを回答"}
+                          「{block.groupTitle}」にアンケートをもう1つ追加
                         </span>
                       </button>
-
-                      <button
-                        type="button"
-                        onClick={() => setSummaryModalEventId(ev.id)}
-                        className="h-11 px-4 rounded-xl border border-border bg-card hover:bg-muted active:scale-[0.99] text-foreground text-xs font-black flex items-center justify-center gap-1.5 shadow-2xs cursor-pointer"
-                      >
-                        <ClipboardList className="w-4 h-4 text-teal-600 dark:text-teal-400" />
-                        <span>回答一覧・集金・LINE共有</span>
-                      </button>
-                    </div>
+                    )}
                   </div>
-                </article>
+                </section>
               );
             })}
           </div>
@@ -1523,11 +2098,15 @@ function LiffSpecialEventsContent() {
         <CreateOrEditSpecialEventModal
           isOpen={isEditorOpen}
           editingEvent={editingEvent}
+          initialMode={editorInitialMode}
+          initialGroupTitle={editorInitialGroupTitle}
+          existingGroupTitles={existingGroupTitles}
           grounds={grounds}
           isSaving={isSavingEvent}
           onClose={() => {
             setIsEditorOpen(false);
             setEditingEvent(null);
+            setEditorInitialGroupTitle(null);
           }}
           onSave={handleSaveEvent}
           onDelete={handleDeleteEvent}
@@ -1576,6 +2155,32 @@ function LiffSpecialEventsContent() {
           isSaving={isSavingEvent}
           onClose={() => setFinalizingEventId(null)}
           onFinalize={handleFinalizeCandidateDate}
+        />
+      )}
+
+      {sharingGroupTitle && sharingGroupEvents.length > 0 && (
+        <LineTextShareModal
+          isOpen={Boolean(sharingGroupTitle)}
+          onClose={() => setSharingGroupTitle(null)}
+          title="くくり一括LINE案内"
+          subtitle={`「${sharingGroupTitle}」内の${sharingGroupEvents.length}件をまとめて送信`}
+          badgeText="複数アンケート一括"
+          accent="primary"
+          contextKey={`spev-group:${sharingGroupTitle}:${sharingGroupEvents.length}`}
+          initialText={buildSpecialEventGroupAnnouncementLineText({
+            groupTitle: sharingGroupTitle,
+            events: sharingGroupEvents,
+            teamName: scoreTeamName,
+          })}
+          shareUrl={buildShareableLiffPageUrl({
+            pathname: "/liff/events",
+            queryParams: { id: sharingGroupEvents[0]?.id || "" },
+            teamId: currentTeam?.id || activeTeamId,
+          })}
+          shareUrlChipLabel="アンケート画面URL"
+          shareUrlPrefix="📲 まとめて回答・確認はこちら:"
+          defaultIncludeUrl
+          liff={liff}
         />
       )}
     </div>

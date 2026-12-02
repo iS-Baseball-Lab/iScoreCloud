@@ -23,7 +23,9 @@ export type SpecialEventCategory =
   | "survey"
   | "other";
 
-export type SpecialEventMode = "rsvp" | "date_poll";
+export type SpecialEventMode = "rsvp" | "date_poll" | "survey";
+
+export type SpecialEventResponseUnit = "household" | "individual" | "player";
 
 export type SpecialEventStatus = "open" | "closed" | "archived";
 
@@ -32,6 +34,50 @@ export type SpecialEventAttendanceStatus = "present" | "absent" | "pending";
 export type SpecialEventDateVoteMark = "ok" | "maybe" | "ng";
 
 export type SpecialEventQuestionType = "single" | "multiple" | "text";
+
+export interface SpecialEventResponseUnitMeta {
+  id: SpecialEventResponseUnit;
+  label: string;
+  shortLabel: string;
+  countSuffix: string;
+  icon: string;
+  description: string;
+}
+
+export const SPECIAL_EVENT_RESPONSE_UNITS: readonly SpecialEventResponseUnitMeta[] =
+  [
+    {
+      id: "household",
+      label: "世帯ごと（〇〇家・スタッフ）",
+      shortLabel: "世帯ごと",
+      countSuffix: "世帯",
+      icon: "🏠",
+      description: "ご家族で1件まとめて回答・集計",
+    },
+    {
+      id: "individual",
+      label: "個人ごと（選手・保護者1人ずつ）",
+      shortLabel: "個人ごと",
+      countSuffix: "名",
+      icon: "👤",
+      description: "選手・保護者・スタッフ1人ずつ回答",
+    },
+    {
+      id: "player",
+      label: "選手ごと（部員1人ずつ）",
+      shortLabel: "選手ごと",
+      countSuffix: "名",
+      icon: "⚾",
+      description: "ユニフォームサイズなど選手別の調査向け",
+    },
+  ] as const;
+
+export function getSpecialEventResponseUnitMeta(
+  raw: string | null | undefined
+): SpecialEventResponseUnitMeta {
+  const found = SPECIAL_EVENT_RESPONSE_UNITS.find((u) => u.id === raw);
+  return found ?? SPECIAL_EVENT_RESPONSE_UNITS[0];
+}
 
 export interface SpecialEventCategoryMeta {
   id: SpecialEventCategory;
@@ -111,7 +157,23 @@ export function normalizeSpecialEventCategory(
 }
 
 export function normalizeSpecialEventMode(raw: unknown): SpecialEventMode {
-  return raw === "date_poll" ? "date_poll" : "rsvp";
+  if (raw === "date_poll" || raw === "survey") return raw;
+  return "rsvp";
+}
+
+export function normalizeSpecialEventResponseUnit(
+  raw: unknown,
+  mode?: SpecialEventMode
+): SpecialEventResponseUnit {
+  if (mode && mode !== "survey") return "household";
+  if (raw === "individual" || raw === "player") return raw;
+  return "household";
+}
+
+export function normalizeSpecialEventGroupTitle(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim().slice(0, 60);
+  return trimmed || null;
 }
 
 export function normalizeSpecialEventStatus(raw: unknown): SpecialEventStatus {
@@ -272,6 +334,37 @@ export const SURVEY_QUESTION_PRESETS: readonly SpecialEventSurveyPreset[] = [
       required: false,
     },
   },
+  {
+    id: "preset_yesno",
+    chipLabel: "⭕ はい / いいえ",
+    question: {
+      title: "ご希望・賛否をお選びください",
+      type: "single",
+      options: ["はい（希望する）", "いいえ（希望しない）", "どちらでもよい"],
+      required: true,
+    },
+  },
+  {
+    id: "preset_size",
+    chipLabel: "👕 ウェア・サイズ調査",
+    question: {
+      title: "ご希望サイズ",
+      type: "single",
+      options: ["130", "140", "150", "160", "S", "M", "L", "LL"],
+      required: true,
+    },
+  },
+  {
+    id: "preset_free_opinion",
+    chipLabel: "📝 ご意見・ご要望",
+    question: {
+      title: "ご意見・ご要望・自由記述（任意）",
+      type: "text",
+      options: [],
+      required: false,
+      placeholder: "気になる点やご要望があれば自由にご記入ください",
+    },
+  },
 ] as const;
 
 export interface SpecialEventQuickTemplate {
@@ -281,6 +374,7 @@ export interface SpecialEventQuickTemplate {
   titlePlaceholder: string;
   category: SpecialEventCategory;
   mode: SpecialEventMode;
+  responseUnit?: SpecialEventResponseUnit;
   startTime: string;
   endTime: string;
   includeStaff: boolean;
@@ -471,6 +565,56 @@ export const SPECIAL_EVENT_TEMPLATES: readonly SpecialEventQuickTemplate[] = [
       },
     ],
   },
+  {
+    id: "simple_survey_household",
+    label: "📋 かんたんアンケート（世帯）",
+    description: "出欠・会費なしの単純アンケート（複数設問・くくり対応）",
+    titlePlaceholder: "チーム運営アンケート",
+    category: "survey",
+    mode: "survey",
+    responseUnit: "household",
+    startTime: "",
+    endTime: "",
+    includeStaff: true,
+    allowCompanions: false,
+    useFeeCalculation: false,
+    feeTiers: [],
+    questions: [
+      {
+        id: "q_yesno",
+        ...SURVEY_QUESTION_PRESETS[5].question,
+      },
+      {
+        id: "q_opinion",
+        ...SURVEY_QUESTION_PRESETS[7].question,
+      },
+    ],
+  },
+  {
+    id: "simple_survey_individual",
+    label: "👤 個人・選手別アンケート",
+    description: "選手・保護者1人ずつ回答（サイズ調査・希望確認など）",
+    titlePlaceholder: "ウェア・ユニフォームサイズ調査",
+    category: "survey",
+    mode: "survey",
+    responseUnit: "individual",
+    startTime: "",
+    endTime: "",
+    includeStaff: false,
+    allowCompanions: false,
+    useFeeCalculation: false,
+    feeTiers: [],
+    questions: [
+      {
+        id: "q_size",
+        ...SURVEY_QUESTION_PRESETS[6].question,
+      },
+      {
+        id: "q_opinion",
+        ...SURVEY_QUESTION_PRESETS[7].question,
+      },
+    ],
+  },
 ] as const;
 
 export interface SpecialEventMemberAttendance {
@@ -620,8 +764,10 @@ export interface SpecialEventDetailItem {
   id: string;
   teamId: string;
   title: string;
+  groupTitle: string | null;
   category: SpecialEventCategory;
   mode: SpecialEventMode;
+  responseUnit: SpecialEventResponseUnit;
   status: SpecialEventStatus;
   eventDate: string | null;
   eventDateLabel: string | null;
@@ -649,6 +795,12 @@ export interface SpecialEventDetailItem {
   canDelete: boolean;
   isMyHouseholdTarget: boolean;
   myHouseholdResponse: HouseholdResponseView | null;
+  /** 個人/選手単位アンケートで、ログイン保護者が代理回答できる自世帯対象キー一覧 */
+  myEditableHouseholdKeys: string[];
+  /** 自世帯の対象枠のうち回答済の件数 */
+  myRespondedCount: number;
+  /** 自世帯の対象枠の総数 */
+  myEditableCount: number;
   households: HouseholdResponseView[];
   summary: SpecialEventAggregateSummary;
 }
@@ -656,8 +808,10 @@ export interface SpecialEventDetailItem {
 export interface HubSpecialEventSummary {
   id: string;
   title: string;
+  groupTitle?: string | null;
   category: SpecialEventCategory;
   mode: SpecialEventMode;
+  responseUnit?: SpecialEventResponseUnit;
   status: SpecialEventStatus;
   eventDate: string | null;
   eventDateLabel: string | null;
@@ -670,6 +824,7 @@ export interface HubSpecialEventSummary {
   importantNotice: string;
   includeStaff?: boolean;
   isMyHouseholdTarget?: boolean;
+  questionCount?: number;
   totalHeadcount: number;
   presentMemberCount?: number;
   companionCount?: number;
@@ -691,10 +846,72 @@ export interface HubSpecialEventSummary {
     estimatedHeadcount: number;
   } | null;
   myResponded: boolean;
+  myRespondedCount?: number;
+  myEditableCount?: number;
   myOverallState: "attending" | "absent" | "pending";
   myHeadcount: number;
   myFeeAmount: number;
   useFeeCalculation: boolean;
+}
+
+export type SpecialEventDisplayBlock =
+  | {
+      kind: "single";
+      event: SpecialEventDetailItem;
+    }
+  | {
+      kind: "group";
+      groupTitle: string;
+      events: SpecialEventDetailItem[];
+      openCount: number;
+      unansweredByMeCount: number;
+    };
+
+/**
+ * 同じ `groupTitle`（くくり／グループ名）を持つ行事・アンケートを1つのくくりブロックに束ねる。
+ * `groupTitle` が未設定のアイテムは単体ブロックとして元の並び順を維持する。
+ */
+export function groupSpecialEventsForDisplay(
+  events: readonly SpecialEventDetailItem[]
+): SpecialEventDisplayBlock[] {
+  const blocks: SpecialEventDisplayBlock[] = [];
+  const groupIndexByTitle = new Map<string, number>();
+
+  for (const ev of events) {
+    const cleanGroup = normalizeSpecialEventGroupTitle(ev.groupTitle);
+    if (!cleanGroup) {
+      blocks.push({ kind: "single", event: ev });
+      continue;
+    }
+
+    const existingIdx = groupIndexByTitle.get(cleanGroup);
+    const isUnansweredByMe =
+      ev.status === "open" &&
+      ev.isMyHouseholdTarget &&
+      (ev.myEditableCount > 0
+        ? ev.myRespondedCount < ev.myEditableCount
+        : !ev.myHouseholdResponse?.hasResponded);
+
+    if (existingIdx !== undefined) {
+      const grp = blocks[existingIdx];
+      if (grp && grp.kind === "group") {
+        grp.events.push(ev);
+        if (ev.status === "open") grp.openCount += 1;
+        if (isUnansweredByMe) grp.unansweredByMeCount += 1;
+      }
+    } else {
+      groupIndexByTitle.set(cleanGroup, blocks.length);
+      blocks.push({
+        kind: "group",
+        groupTitle: cleanGroup,
+        events: [ev],
+        openCount: ev.status === "open" ? 1 : 0,
+        unansweredByMeCount: isUnansweredByMe ? 1 : 0,
+      });
+    }
+  }
+
+  return blocks;
 }
 
 const WEEKDAY_JA = ["日", "月", "火", "水", "木", "金", "土"] as const;
@@ -1851,6 +2068,178 @@ export function buildTeamHouseholdUnits(params: {
   };
 }
 
+/**
+ * 回答単位（世帯ごと / 個人ごと / 選手ごと）に応じた対象ユニット一覧と、
+ * ログインユーザーが回答・代理編集できる対象キー一覧（`myEditableHouseholdKeys`）を構築する。
+ * - `household`: 従来の世帯（〇〇家・スタッフ）単位。
+ * - `individual`: 選手・保護者・スタッフ1人ずつ（保護者は自世帯内の子ども・配偶者分もまとめて回答可）。
+ * - `player`: 選手1人ずつ（保護者は自世帯内の選手分を代理回答可）。
+ */
+export function buildTeamResponseUnits(params: {
+  players: readonly SpecialEventPlayerInput[];
+  teamMembers: readonly SpecialEventMemberInput[];
+  relations: readonly RosterParentChildRow[];
+  candidateUserIds?: readonly string[];
+  callerUserName?: string | null;
+  dateKey?: string | null;
+  todayKey?: string;
+  includeStaff?: boolean;
+  responseUnit?: SpecialEventResponseUnit;
+}): {
+  units: TeamHouseholdUnit[];
+  myHouseholdKey: string | null;
+  myEditableHouseholdKeys: string[];
+  excludedStaffHouseholdKeys: string[];
+  isCallerExcludedStaff: boolean;
+} {
+  const responseUnit = params.responseUnit || "household";
+  if (responseUnit === "household") {
+    const res = buildTeamHouseholdUnits(params);
+    return {
+      ...res,
+      myEditableHouseholdKeys: res.myHouseholdKey ? [res.myHouseholdKey] : [],
+    };
+  }
+
+  const includeStaff =
+    responseUnit === "player" ? false : params.includeStaff !== false;
+  const fullBundle = buildTeamHouseholdUnits({
+    ...params,
+    includeStaff: true,
+  });
+
+  const playerKanaMap = new Map<string, string | null | undefined>();
+  const playerUserIdMap = new Map<string, string | null | undefined>();
+  for (const p of params.players) {
+    playerKanaMap.set(p.id, p.nameKana);
+    playerUserIdMap.set(p.id, p.userId);
+  }
+  const memberKanaMap = new Map<string, string | null | undefined>();
+  const memberUserIdMap = new Map<string, string | null | undefined>();
+  for (const m of params.teamMembers) {
+    memberKanaMap.set(m.id, m.nameKana);
+    memberUserIdMap.set(m.id, m.userId);
+  }
+
+  const candidateSet = new Set(
+    (params.candidateUserIds || []).map((u) => u.trim()).filter(Boolean)
+  );
+  const cleanCallerName = normalizeNameCompact(params.callerUserName);
+
+  const units: TeamHouseholdUnit[] = [];
+  const excludedStaffHouseholdKeys: string[] = [];
+  const myClusterUnitKeys: string[] = [];
+  let myDirectUnitKey: string | null = null;
+  let isCallerExcludedStaff = false;
+
+  for (const hh of fullBundle.units) {
+    const isMyCluster =
+      Boolean(fullBundle.myHouseholdKey) &&
+      hh.householdKey === fullBundle.myHouseholdKey;
+
+    if (hh.sortCategory === "staff" && !includeStaff) {
+      for (const m of hh.members) {
+        const key =
+          m.entityType === "self"
+            ? hh.householdKey
+            : m.entityType === "player"
+            ? `ind_p_${m.entityId}`
+            : `ind_m_${m.entityId}`;
+        excludedStaffHouseholdKeys.push(key);
+      }
+      if (isMyCluster) {
+        isCallerExcludedStaff = true;
+      }
+      continue;
+    }
+
+    for (const m of hh.members) {
+      if (responseUnit === "player" && m.entityType !== "player") {
+        continue;
+      }
+      if (m.entityType === "self") {
+        // 名簿未登録セルフフォールバック
+        if (responseUnit === "player") continue;
+        const selfUnit: TeamHouseholdUnit = {
+          householdKey: hh.householdKey,
+          householdLabel: m.name,
+          sortKana: resolveHouseholdSortKana({ householdLabel: m.name }),
+          sortCategory: "family",
+          isAllOnLeave: false,
+          members: [m],
+        };
+        units.push(selfUnit);
+        if (isMyCluster) {
+          myClusterUnitKeys.push(selfUnit.householdKey);
+          myDirectUnitKey = selfUnit.householdKey;
+        }
+        continue;
+      }
+
+      const unitKey =
+        m.entityType === "player"
+          ? `ind_p_${m.entityId}`
+          : `ind_m_${m.entityId}`;
+      const explicitKana =
+        m.entityType === "player"
+          ? playerKanaMap.get(m.entityId)
+          : memberKanaMap.get(m.entityId);
+      const unitSortCategory: "family" | "staff" =
+        hh.sortCategory === "staff" ? "staff" : "family";
+
+      units.push({
+        householdKey: unitKey,
+        householdLabel: m.name,
+        sortKana: resolveHouseholdSortKana({
+          explicitKanaList: [explicitKana],
+          householdLabel: m.name,
+        }),
+        sortCategory: unitSortCategory,
+        isAllOnLeave: Boolean(m.isOnLeave),
+        members: [m],
+      });
+
+      if (isMyCluster) {
+        myClusterUnitKeys.push(unitKey);
+        const linkedUserId =
+          m.entityType === "player"
+            ? playerUserIdMap.get(m.entityId)
+            : memberUserIdMap.get(m.entityId);
+        if (
+          !myDirectUnitKey &&
+          ((linkedUserId && candidateSet.has(linkedUserId)) ||
+            (cleanCallerName && normalizeNameCompact(m.name) === cleanCallerName))
+        ) {
+          myDirectUnitKey = unitKey;
+        }
+      }
+    }
+  }
+
+  units.sort(compareHouseholdsByAiueo);
+
+  // 自世帯の回答対象一覧は本人を先頭にし、残りをあいうえお順に並べる
+  const unitOrderMap = new Map(units.map((u, idx) => [u.householdKey, idx]));
+  const myEditableHouseholdKeys = [...myClusterUnitKeys].sort((a, b) => {
+    if (a === myDirectUnitKey) return -1;
+    if (b === myDirectUnitKey) return 1;
+    return (unitOrderMap.get(a) ?? 9999) - (unitOrderMap.get(b) ?? 9999);
+  });
+
+  const myHouseholdKey =
+    myDirectUnitKey || myEditableHouseholdKeys[0] || null;
+
+  return {
+    units,
+    myHouseholdKey,
+    myEditableHouseholdKeys,
+    excludedStaffHouseholdKeys,
+    isCallerExcludedStaff:
+      isCallerExcludedStaff ||
+      (Boolean(fullBundle.myHouseholdKey) && myEditableHouseholdKeys.length === 0),
+  };
+}
+
 export interface RawSpecialEventResponseRow {
   id: string;
   specialEventId: string;
@@ -1956,7 +2345,9 @@ export function computeHouseholdResponseView(params: {
     mode === "rsvp" && !allMembersAbsent ? rawCompanions : [];
 
   let overallState: "attending" | "absent" | "pending" = "pending";
-  if (mode === "date_poll") {
+  if (mode === "survey") {
+    overallState = hasResponded ? "attending" : "pending";
+  } else if (mode === "date_poll") {
     if (dateVotes.length > 0) {
       const hasAvailable = dateVotes.some(
         (v) => v.vote === "ok" || v.vote === "maybe"
@@ -2287,21 +2678,23 @@ export function buildSpecialEventHouseholdsAndSummary(params: {
   }
 
   const tierTotals: SpecialEventTierTotalItem[] = [];
-  for (const tier of feeTiers) {
-    const mCnt = tierMemberCounts.get(tier.id) || 0;
-    const cCnt = tierCompanionCounts.get(tier.id) || 0;
-    const totalCount = mCnt + cCnt;
-    if (!tier.enabled && totalCount === 0) continue;
-    const unitAmount = useFeeCalculation ? tier.amount : 0;
-    tierTotals.push({
-      tierId: tier.id,
-      label: tier.label,
-      unitAmount,
-      memberCount: mCnt,
-      companionCount: cCnt,
-      totalCount,
-      subtotalAmount: unitAmount * totalCount,
-    });
+  if (mode !== "survey") {
+    for (const tier of feeTiers) {
+      const mCnt = tierMemberCounts.get(tier.id) || 0;
+      const cCnt = tierCompanionCounts.get(tier.id) || 0;
+      const totalCount = mCnt + cCnt;
+      if (!tier.enabled && totalCount === 0) continue;
+      const unitAmount = useFeeCalculation ? tier.amount : 0;
+      tierTotals.push({
+        tierId: tier.id,
+        label: tier.label,
+        unitAmount,
+        memberCount: mCnt,
+        companionCount: cCnt,
+        totalCount,
+        subtotalAmount: unitAmount * totalCount,
+      });
+    }
   }
 
   // 候補日アンケート集計
@@ -2495,6 +2888,7 @@ export function buildSpecialEventAnnouncementLineText(params: {
 }): string {
   const { event, teamName, pageUrl, includeUnansweredList } = params;
   const cat = getSpecialEventCategoryMeta(event.category);
+  const unitMeta = getSpecialEventResponseUnitMeta(event.responseUnit);
   const lines: string[] = [];
   const cleanVenueSiteUrl = (event.venueSiteUrl || "").trim();
   const venueSiteLabel = resolveVenueSiteLabel(cleanVenueSiteUrl);
@@ -2503,10 +2897,21 @@ export function buildSpecialEventAnnouncementLineText(params: {
     event.location
   );
 
-  lines.push(`${cat.icon} 【${teamName}】${event.title}`);
+  const groupPrefix = event.groupTitle ? `【${event.groupTitle}】` : "";
+  lines.push(`${cat.icon} 【${teamName}】${groupPrefix}${event.title}`);
   lines.push("━━━━━━━━━━━━━━");
 
-  if (event.mode === "date_poll") {
+  if (event.mode === "survey") {
+    lines.push("📋 アンケート回答を受付中です！");
+    lines.push(`${unitMeta.icon} 回答単位: ${unitMeta.label}`);
+    if (event.questions.length > 0) {
+      lines.push("");
+      lines.push(`■ アンケート設問（全${event.questions.length}問）`);
+      event.questions.forEach((q, idx) => {
+        lines.push(`Q${idx + 1}. ${q.title}${q.required ? "（必須）" : ""}`);
+      });
+    }
+  } else if (event.mode === "date_poll") {
     lines.push("🗳️ 現在、開催候補日のご都合アンケートを受付中です！");
     if (event.location) {
       lines.push(`📍 会場予定: ${event.location}`);
@@ -2540,7 +2945,9 @@ export function buildSpecialEventAnnouncementLineText(params: {
     }
   }
 
-  if (!event.includeStaff) {
+  if (event.mode === "survey" && event.responseUnit === "player") {
+    lines.push("⚾ 対象: 在籍選手（保護者がお子様分を代理回答できます）");
+  } else if (!event.includeStaff) {
     lines.push("🏠 対象: 選手・保護者ご家庭（スタッフ除く）");
   }
 
@@ -2598,7 +3005,7 @@ export function buildSpecialEventAnnouncementLineText(params: {
     if (unanswered.length > 0) {
       lines.push("");
       lines.push(
-        `🙏 未回答のご家庭・メンバー（${unanswered.length}件）:\n${unanswered.join(
+        `🙏 未回答（${unanswered.length}${unitMeta.countSuffix}）:\n${unanswered.join(
           "、"
         )}`
       );
@@ -2607,7 +3014,61 @@ export function buildSpecialEventAnnouncementLineText(params: {
 
   if (pageUrl) {
     lines.push("");
-    lines.push(`📲 出欠・アンケートの回答はこちら:\n${pageUrl}`);
+    lines.push(
+      event.mode === "survey"
+        ? `📲 アンケートの回答はこちら:\n${pageUrl}`
+        : `📲 出欠・アンケートの回答はこちら:\n${pageUrl}`
+    );
+  }
+
+  return lines.join("\n");
+}
+
+/**
+ * 📢 グループLINE向け：1つの「くくり」内の複数アンケートを一括案内するテキスト生成
+ */
+export function buildSpecialEventGroupAnnouncementLineText(params: {
+  groupTitle: string;
+  events: readonly SpecialEventDetailItem[];
+  teamName: string;
+  pageUrl?: string;
+}): string {
+  const { groupTitle, events, teamName, pageUrl } = params;
+  const openEvents = events.filter((e) => e.status === "open");
+  const targetEvents = openEvents.length > 0 ? openEvents : events;
+
+  const lines: string[] = [];
+  lines.push(`📋 【${teamName}】${groupTitle}（全${targetEvents.length}件）`);
+  lines.push("━━━━━━━━━━━━━━");
+  lines.push("以下のアンケート・行事へのご回答をお願いいたします！");
+  lines.push("");
+
+  targetEvents.forEach((ev, idx) => {
+    const unitMeta = getSpecialEventResponseUnitMeta(ev.responseUnit);
+    const modeTag =
+      ev.mode === "survey"
+        ? `アンケート/${unitMeta.shortLabel}`
+        : ev.mode === "date_poll"
+        ? "日程調整"
+        : "出欠確認";
+    const deadlineText = formatSpecialEventCompactDeadline(ev);
+    lines.push(`${idx + 1}. ${ev.title}（${modeTag}）`);
+    const metaParts: string[] = [];
+    if (ev.mode === "survey") {
+      metaParts.push(`${ev.questions.length}問`);
+    } else if (ev.eventDateLabel) {
+      metaParts.push(`開催 ${ev.eventDateLabel}`);
+    }
+    metaParts.push(
+      `回答 ${ev.summary.respondedHouseholdCount}/${ev.summary.activeTargetHouseholdCount}${unitMeta.countSuffix}`
+    );
+    if (deadlineText) metaParts.push(deadlineText);
+    lines.push(`　└ ${metaParts.join(" ・ ")}`);
+  });
+
+  if (pageUrl) {
+    lines.push("");
+    lines.push(`📲 まとめて回答・確認はこちら:\n${pageUrl}`);
   }
 
   return lines.join("\n");
@@ -2623,6 +3084,7 @@ export function buildSpecialEventSummaryLineText(params: {
 }): string {
   const { event, teamName, includeHouseholdDetails = true } = params;
   const cat = getSpecialEventCategoryMeta(event.category);
+  const unitMeta = getSpecialEventResponseUnitMeta(event.responseUnit);
   const { summary } = event;
   const lines: string[] = [];
 
@@ -2631,7 +3093,9 @@ export function buildSpecialEventSummaryLineText(params: {
   const summaryFinalLabel =
     event.deadlineDateLabel || event.deadlineDate || null;
   const appendSummaryDeadlineLine = () => {
-    if (!event.includeStaff) {
+    if (event.mode === "survey" && event.responseUnit === "player") {
+      lines.push("⚾ 対象: 在籍選手（選手ごと）");
+    } else if (!event.includeStaff) {
       lines.push("🏠 対象: 選手・保護者ご家庭（スタッフ除く）");
     }
     if (summaryInterimLabel && summaryFinalLabel) {
@@ -2648,7 +3112,13 @@ export function buildSpecialEventSummaryLineText(params: {
   lines.push(`${cat.icon} 【集計状況】${event.title}（${teamName}）`);
   lines.push("━━━━━━━━━━━━━━");
 
-  if (event.mode === "date_poll") {
+  if (event.mode === "survey") {
+    lines.push(
+      `📊 回答状況: ${summary.respondedHouseholdCount}/${summary.activeTargetHouseholdCount} ${unitMeta.countSuffix}回答済（未回答 ${summary.unansweredHouseholdCount}${unitMeta.countSuffix}）`
+    );
+    lines.push(`${unitMeta.icon} 回答単位: ${unitMeta.label}`);
+    appendSummaryDeadlineLine();
+  } else if (event.mode === "date_poll") {
     lines.push(
       `📊 回答状況: ${summary.respondedHouseholdCount}/${summary.activeTargetHouseholdCount} 世帯回答済`
     );
@@ -2745,7 +3215,28 @@ export function buildSpecialEventSummaryLineText(params: {
     }
   }
 
-  if (includeHouseholdDetails && event.mode === "rsvp") {
+  if (includeHouseholdDetails && event.mode === "survey") {
+    const respondedList = event.households.filter((h) => h.hasResponded);
+    if (respondedList.length > 0) {
+      lines.push("");
+      lines.push(`■ 回答一覧（${respondedList.length}${unitMeta.countSuffix}）`);
+      for (const hh of respondedList) {
+        const ansParts = event.questions
+          .map((q) => {
+            const a = hh.surveyAnswers[q.id];
+            if (!a) return "";
+            const str = Array.isArray(a) ? a.join("/") : a;
+            return str ? `${q.title}:${str}` : "";
+          })
+          .filter(Boolean);
+        lines.push(
+          `・${hh.householdLabel}: ${ansParts.join(" ／ ") || "回答済"}${
+            hh.comment ? `（${hh.comment}）` : ""
+          }`
+        );
+      }
+    }
+  } else if (includeHouseholdDetails && event.mode === "rsvp") {
     const attendingList = event.households.filter(
       (h) => h.overallState === "attending"
     );
@@ -2793,10 +3284,51 @@ function escapeCsvCell(val: string | number | null | undefined): string {
 export function buildSpecialEventCsvContent(
   event: SpecialEventDetailItem
 ): string {
+  const questionHeaders = event.questions.map((q) => q.title);
+
+  if (event.mode === "survey") {
+    const isIndividual = event.responseUnit !== "household";
+    const headerRow = [
+      isIndividual ? "氏名" : "世帯・氏名",
+      ...(isIndividual ? ["区分"] : []),
+      "回答状態",
+      ...questionHeaders,
+      "連絡メモ",
+    ];
+    const rows: string[][] = [headerRow.map(escapeCsvCell)];
+    for (const hh of event.households) {
+      const stateLabel = !hh.hasResponded
+        ? hh.isAllOnLeave
+          ? "休部中"
+          : "未回答"
+        : "回答済";
+      const roleGroup = hh.memberEntries[0]?.roleGroup;
+      const roleLabel =
+        roleGroup === "player"
+          ? "選手"
+          : roleGroup === "mother" || roleGroup === "father"
+          ? "保護者"
+          : "スタッフ";
+      const qCells = event.questions.map((q) => {
+        const ans = hh.surveyAnswers[q.id];
+        if (!ans) return "";
+        return Array.isArray(ans) ? ans.join(" / ") : ans;
+      });
+      const row: Array<string | number> = [
+        hh.householdLabel,
+        ...(isIndividual ? [roleLabel] : []),
+        stateLabel,
+        ...qCells,
+        hh.comment,
+      ];
+      rows.push(row.map(escapeCsvCell));
+    }
+    return rows.map((r) => r.join(",")).join("\r\n");
+  }
+
   const tierHeaders = event.feeTiers
     .filter((t) => t.enabled)
     .map((t) => `${t.label}(名)`);
-  const questionHeaders = event.questions.map((q) => q.title);
 
   const headerRow = [
     "世帯・氏名",
@@ -3145,12 +3677,16 @@ export function buildDemoSpecialEventsBundle(): {
     questions: partyQuestions,
   });
 
+  const partyMyResp =
+    partyBuilt.households.find((h) => h.householdKey === "hh_p_demo_1") || null;
   const partyEvent: SpecialEventDetailItem = {
     id: "demo-spev-party",
     teamId: "demo-team",
     title: "2026年 チーム忘年会・納会",
+    groupTitle: null,
     category: "party",
     mode: "rsvp",
+    responseUnit: "household",
     status: "open",
     eventDate: "2026-12-19",
     eventDateLabel: formatDateKeyToJaLabel("2026-12-19"),
@@ -3181,9 +3717,10 @@ export function buildDemoSpecialEventsBundle(): {
     createdByName: "父母会 幹事",
     canDelete: true,
     isMyHouseholdTarget: true,
-    myHouseholdResponse:
-      partyBuilt.households.find((h) => h.householdKey === "hh_p_demo_1") ||
-      null,
+    myHouseholdResponse: partyMyResp,
+    myEditableHouseholdKeys: ["hh_p_demo_1"],
+    myEditableCount: 1,
+    myRespondedCount: partyMyResp?.hasResponded ? 1 : 0,
     households: partyBuilt.households,
     summary: partyBuilt.summary,
   };
@@ -3273,12 +3810,16 @@ export function buildDemoSpecialEventsBundle(): {
     questions: pollQuestions,
   });
 
+  const pollMyResp =
+    pollBuilt.households.find((h) => h.householdKey === "hh_p_demo_1") || null;
   const pollEvent: SpecialEventDetailItem = {
     id: "demo-spev-poll",
     teamId: "demo-team",
     title: "6年生 卒団式・謝恩会 開催日アンケート",
+    groupTitle: null,
     category: "ceremony",
     mode: "date_poll",
+    responseUnit: "household",
     status: "open",
     eventDate: null,
     eventDateLabel: null,
@@ -3305,14 +3846,231 @@ export function buildDemoSpecialEventsBundle(): {
     createdByName: "父母会 幹事",
     canDelete: true,
     isMyHouseholdTarget: true,
-    myHouseholdResponse:
-      pollBuilt.households.find((h) => h.householdKey === "hh_p_demo_1") ||
-      null,
+    myHouseholdResponse: pollMyResp,
+    myEditableHouseholdKeys: ["hh_p_demo_1"],
+    myEditableCount: 1,
+    myRespondedCount: pollMyResp?.hasResponded ? 1 : 0,
     households: pollBuilt.households,
     summary: pollBuilt.summary,
   };
 
-  const events = [partyEvent, pollEvent];
+  // デモ3・4件目: 1つの「くくり」にまとめた複数の単純アンケート（世帯ごと ＋ 選手ごと）
+  const demoGroupTitle = "2026年 新年度 各種アンケート";
+  const survey1Questions: SpecialEventQuestion[] = [
+    {
+      id: "q_camp_pref",
+      title: "夏季合宿（1泊2日）の実施希望について",
+      type: "single",
+      options: ["ぜひ参加したい", "日程が合えば参加したい", "日帰りなら参加したい", "参加は難しい"],
+      required: true,
+    },
+    {
+      id: "q_parent_role",
+      title: "新年度で協力できそうなサポート係（複数選択可）",
+      type: "multiple",
+      options: ["配車・送迎", "スコア記録", "写真・動画撮影", "お茶当番・見守り", "審判協力"],
+      required: false,
+    },
+  ];
+  const survey1Responses: RawSpecialEventResponseRow[] = [
+    {
+      id: "demo-survey1-r1",
+      specialEventId: "demo-spev-survey-1",
+      householdKey: "hh_p_demo_2",
+      householdLabel: "佐藤 家",
+      memberEntriesJson: "[]",
+      companionsJson: "[]",
+      dateVotesJson: "[]",
+      surveyAnswersJson: JSON.stringify({
+        q_camp_pref: "ぜひ参加したい",
+        q_parent_role: ["配車・送迎", "写真・動画撮影"],
+      }),
+      comment: "夏休み前半だと助かります！",
+      feePaid: false,
+      updatedByUserId: "demo-user-2",
+      updatedByName: "佐藤 母",
+      updatedAt: "2026-11-21T08:00:00.000Z",
+    },
+  ];
+  const survey1Built = buildSpecialEventHouseholdsAndSummary({
+    units: demoUnits.filter((u) => u.sortCategory !== "staff"),
+    responseRows: survey1Responses,
+    mode: "survey",
+    includeStaff: false,
+    allowCompanions: false,
+    useFeeCalculation: false,
+    feeTiers: [],
+    candidateDates: [],
+    questions: survey1Questions,
+  });
+  const survey1MyResp =
+    survey1Built.households.find((h) => h.householdKey === "hh_p_demo_1") ||
+    null;
+  const survey1Event: SpecialEventDetailItem = {
+    id: "demo-spev-survey-1",
+    teamId: "demo-team",
+    title: "夏合宿・保護者サポート希望調査",
+    groupTitle: demoGroupTitle,
+    category: "survey",
+    mode: "survey",
+    responseUnit: "household",
+    status: "open",
+    eventDate: null,
+    eventDateLabel: null,
+    startTime: null,
+    endTime: null,
+    timeRangeLabel: "時間未定",
+    location: "",
+    locationUrl: "",
+    venueSiteUrl: "",
+    interimDeadlineDate: null,
+    interimDeadlineDateLabel: null,
+    deadlineDate: "2026-12-20",
+    deadlineDateLabel: formatDateKeyToJaLabel("2026-12-20"),
+    description: "新年度の活動計画作成のため、各ご家庭のご意向をお聞かせください。",
+    importantNotice: "",
+    includeStaff: false,
+    allowCompanions: false,
+    useFeeCalculation: false,
+    feeTiers: [],
+    candidateDates: [],
+    questions: survey1Questions,
+    createdByUserId: "demo-user",
+    createdByName: "父母会 幹事",
+    canDelete: true,
+    isMyHouseholdTarget: true,
+    myHouseholdResponse: survey1MyResp,
+    myEditableHouseholdKeys: ["hh_p_demo_1"],
+    myEditableCount: 1,
+    myRespondedCount: survey1MyResp?.hasResponded ? 1 : 0,
+    households: survey1Built.households,
+    summary: survey1Built.summary,
+  };
+
+  const demoPlayerUnits: TeamHouseholdUnit[] = demoUnits
+    .flatMap((u) => u.members)
+    .filter((m) => m.entityType === "player")
+    .map((m) => ({
+      householdKey: `ind_p_${m.entityId}`,
+      householdLabel: m.name,
+      sortKana: resolveHouseholdSortKana({ householdLabel: m.name }),
+      sortCategory: "family" as const,
+      isAllOnLeave: false,
+      members: [m],
+    }))
+    .sort(compareHouseholdsByAiueo);
+
+  const survey2Questions: SpecialEventQuestion[] = [
+    {
+      id: "q_jersey_size",
+      title: "新ユニフォーム（上）の希望サイズ",
+      type: "single",
+      options: ["130", "140", "150", "160", "S", "M"],
+      required: true,
+    },
+    {
+      id: "q_cap_size",
+      title: "チーム帽子のサイズ（頭囲目安）",
+      type: "single",
+      options: ["S (53〜54cm)", "M (55〜56cm)", "L (57〜58cm)"],
+      required: true,
+    },
+  ];
+  const survey2Responses: RawSpecialEventResponseRow[] = [
+    {
+      id: "demo-survey2-r1",
+      specialEventId: "demo-spev-survey-2",
+      householdKey: "ind_p_demo-player-1",
+      householdLabel: "山田 翔太",
+      memberEntriesJson: "[]",
+      companionsJson: "[]",
+      dateVotesJson: "[]",
+      surveyAnswersJson: JSON.stringify({
+        q_jersey_size: "150",
+        q_cap_size: "M (55〜56cm)",
+      }),
+      comment: "",
+      feePaid: false,
+      updatedByUserId: "demo-user",
+      updatedByName: "山田 母",
+      updatedAt: "2026-11-21T09:00:00.000Z",
+    },
+    {
+      id: "demo-survey2-r2",
+      specialEventId: "demo-spev-survey-2",
+      householdKey: "ind_p_demo-player-2",
+      householdLabel: "佐藤 健太",
+      memberEntriesJson: "[]",
+      companionsJson: "[]",
+      dateVotesJson: "[]",
+      surveyAnswersJson: JSON.stringify({
+        q_jersey_size: "160",
+        q_cap_size: "L (57〜58cm)",
+      }),
+      comment: "",
+      feePaid: false,
+      updatedByUserId: "demo-user-2",
+      updatedByName: "佐藤 母",
+      updatedAt: "2026-11-21T10:00:00.000Z",
+    },
+  ];
+  const survey2Built = buildSpecialEventHouseholdsAndSummary({
+    units: demoPlayerUnits,
+    responseRows: survey2Responses,
+    mode: "survey",
+    includeStaff: false,
+    allowCompanions: false,
+    useFeeCalculation: false,
+    feeTiers: [],
+    candidateDates: [],
+    questions: survey2Questions,
+  });
+  const survey2MyResp =
+    survey2Built.households.find(
+      (h) => h.householdKey === "ind_p_demo-player-1"
+    ) || null;
+  const survey2Event: SpecialEventDetailItem = {
+    id: "demo-spev-survey-2",
+    teamId: "demo-team",
+    title: "チームウェア・帽子サイズ調査（選手別）",
+    groupTitle: demoGroupTitle,
+    category: "survey",
+    mode: "survey",
+    responseUnit: "player",
+    status: "open",
+    eventDate: null,
+    eventDateLabel: null,
+    startTime: null,
+    endTime: null,
+    timeRangeLabel: "時間未定",
+    location: "",
+    locationUrl: "",
+    venueSiteUrl: "",
+    interimDeadlineDate: null,
+    interimDeadlineDateLabel: null,
+    deadlineDate: "2026-12-20",
+    deadlineDateLabel: formatDateKeyToJaLabel("2026-12-20"),
+    description: "選手1人ずつの希望サイズをご回答ください（兄弟在籍のご家庭はお子様ごとに回答できます）。",
+    importantNotice: "",
+    includeStaff: false,
+    allowCompanions: false,
+    useFeeCalculation: false,
+    feeTiers: [],
+    candidateDates: [],
+    questions: survey2Questions,
+    createdByUserId: "demo-user",
+    createdByName: "父母会 幹事",
+    canDelete: true,
+    isMyHouseholdTarget: true,
+    myHouseholdResponse: survey2MyResp,
+    myEditableHouseholdKeys: ["ind_p_demo-player-1"],
+    myEditableCount: 1,
+    myRespondedCount: survey2MyResp?.hasResponded ? 1 : 0,
+    households: survey2Built.households,
+    summary: survey2Built.summary,
+  };
+
+  const events = [partyEvent, pollEvent, survey1Event, survey2Event];
   const hubSummaries = events.map((ev) => toHubSpecialEventSummary(ev));
 
   return {
@@ -3331,11 +4089,22 @@ export function toHubSpecialEventSummary(
     ev.summary.candidateSummaries[0] ||
     null;
 
+  const myEditableCount =
+    ev.myEditableCount ?? (ev.isMyHouseholdTarget ? 1 : 0);
+  const myRespondedCount =
+    ev.myRespondedCount ?? (my?.hasResponded ? 1 : 0);
+  const myResponded =
+    myEditableCount > 1
+      ? myRespondedCount >= myEditableCount
+      : Boolean(my?.hasResponded);
+
   return {
     id: ev.id,
     title: ev.title,
+    groupTitle: ev.groupTitle ?? null,
     category: ev.category,
     mode: ev.mode,
+    responseUnit: ev.responseUnit ?? "household",
     status: ev.status,
     eventDate: ev.eventDate,
     eventDateLabel: ev.eventDateLabel,
@@ -3348,6 +4117,7 @@ export function toHubSpecialEventSummary(
     importantNotice: ev.importantNotice || "",
     includeStaff: ev.includeStaff,
     isMyHouseholdTarget: ev.isMyHouseholdTarget,
+    questionCount: ev.questions.length,
     totalHeadcount: ev.summary.totalHeadcount,
     presentMemberCount: ev.summary.presentMemberCount,
     companionCount: ev.summary.companionCount,
@@ -3370,7 +4140,9 @@ export function toHubSpecialEventSummary(
           estimatedHeadcount: topCand.estimatedHeadcount,
         }
       : null,
-    myResponded: Boolean(my?.hasResponded),
+    myResponded,
+    myRespondedCount,
+    myEditableCount,
     myOverallState: my?.overallState || "pending",
     myHeadcount: my?.totalHeadcount || 0,
     myFeeAmount: my?.totalFeeAmount || 0,

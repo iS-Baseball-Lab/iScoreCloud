@@ -15,8 +15,10 @@ export const teamSpecialEvents = sqliteTable(
       .notNull()
       .references(() => teams.id, { onDelete: "cascade" }),
     title: text("title").notNull(),
+    groupTitle: text("group_title"), // 📁 複数アンケート・行事を束ねる「くくり（グループ／テーマ）」名（任意）
     category: text("category").notNull().default("party"), // 'party' | 'ceremony' | 'recreation' | 'meeting' | 'survey' | 'other'
-    mode: text("mode").notNull().default("rsvp"), // 'rsvp' (出欠・同伴家族・会費・アンケート) | 'date_poll' (候補日アンケート)
+    mode: text("mode").notNull().default("rsvp"), // 'rsvp' (出欠・同伴家族・会費・アンケート) | 'date_poll' (候補日アンケート) | 'survey' (単純アンケート)
+    responseUnit: text("response_unit").notNull().default("household"), // 'household' (世帯単位) | 'individual' (個人単位) | 'player' (選手単位)
     status: text("status").notNull().default("open"), // 'open' | 'closed' | 'archived'
     eventDate: text("event_date"), // 'YYYY-MM-DD' (開催日確定時・チームカレンダー連動用)
     startTime: text("start_time"), // 'HH:mm'

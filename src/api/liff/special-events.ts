@@ -14,7 +14,7 @@ import {
   buildDemoSpecialEventsBundle,
   buildSpecialEventHouseholdsAndSummary,
   buildSpecialEventTimeRangeLabel,
-  buildTeamHouseholdUnits,
+  buildTeamResponseUnits,
   formatDateKeyToJaLabel,
   normalizeCandidateDates,
   normalizeCompanionsList,
@@ -22,7 +22,9 @@ import {
   normalizeMemberAttendanceEntries,
   normalizeSpecialEventCategory,
   normalizeSpecialEventFeeTiers,
+  normalizeSpecialEventGroupTitle,
   normalizeSpecialEventMode,
+  normalizeSpecialEventResponseUnit,
   normalizeSpecialEventStatus,
   normalizeSurveyAnswersMap,
   normalizeSurveyQuestions,
@@ -31,6 +33,7 @@ import {
   type HubSpecialEventSummary,
   type RawSpecialEventResponseRow,
   type SpecialEventDetailItem,
+  type SpecialEventResponseUnit,
   type TeamHouseholdUnit,
 } from "@/lib/liff/special-events-schema";
 import type { PlayerConditionPeriod } from "@/lib/liff/player-condition";
@@ -136,8 +139,10 @@ export interface RawSpecialEventDbRow {
   id: string;
   teamId: string;
   title: string;
+  groupTitle?: string | null;
   category: string;
   mode: string;
+  responseUnit?: string | null;
   status: string;
   eventDate: string | null;
   startTime: string | null;
@@ -203,15 +208,20 @@ export function buildSpecialEventDetailItemsFromRaw(params: {
     {
       units: TeamHouseholdUnit[];
       myHouseholdKey: string | null;
+      myEditableHouseholdKeys: string[];
       excludedStaffHouseholdKeys: string[];
       isCallerExcludedStaff: boolean;
     }
   >();
-  const getUnitsForDate = (dateKey: string | null, includeStaff: boolean) => {
-    const k = `${dateKey || "__today__"}:${includeStaff ? "all" : "nostaff"}`;
+  const getUnitsForDate = (
+    dateKey: string | null,
+    includeStaff: boolean,
+    responseUnit: SpecialEventResponseUnit
+  ) => {
+    const k = `${dateKey || "__today__"}:${includeStaff ? "all" : "nostaff"}:${responseUnit}`;
     const cached = unitsByDateCache.get(k);
     if (cached) return cached;
-    const computed = buildTeamHouseholdUnits({
+    const computed = buildTeamResponseUnits({
       players: params.players,
       teamMembers: params.teamMembers,
       relations: params.relations,
@@ -220,12 +230,13 @@ export function buildSpecialEventDetailItemsFromRaw(params: {
       dateKey: dateKey || todayKey,
       todayKey,
       includeStaff,
+      responseUnit,
     });
     unitsByDateCache.set(k, computed);
     return computed;
   };
 
-  const defaultUnitsBundle = getUnitsForDate(null, true);
+  const defaultUnitsBundle = getUnitsForDate(null, true, "household");
   const responsesByEventId = new Map<string, RawSpecialEventResponseRow[]>();
   for (const r of params.responseRows) {
     const list = responsesByEventId.get(r.specialEventId) || [];
@@ -236,20 +247,30 @@ export function buildSpecialEventDetailItemsFromRaw(params: {
   const items: SpecialEventDetailItem[] = params.eventRows.map((row) => {
     const category = normalizeSpecialEventCategory(row.category);
     const mode = normalizeSpecialEventMode(row.mode);
+    const responseUnit = normalizeSpecialEventResponseUnit(row.responseUnit, mode);
+    const groupTitle = normalizeSpecialEventGroupTitle(row.groupTitle);
     const status = normalizeSpecialEventStatus(row.status);
     const includeStaff =
-      row.includeStaff === undefined || row.includeStaff === null
+      mode === "survey" && responseUnit === "player"
+        ? false
+        : row.includeStaff === undefined || row.includeStaff === null
         ? true
         : row.includeStaff === true || row.includeStaff === 1;
     const allowCompanions =
-      row.allowCompanions === true || row.allowCompanions === 1;
+      mode === "survey"
+        ? false
+        : row.allowCompanions === true || row.allowCompanions === 1;
     const useFeeCalculation =
-      row.useFeeCalculation === true || row.useFeeCalculation === 1;
-    const feeTiers = normalizeSpecialEventFeeTiers(row.feeTiersJson);
-    const candidateDates = normalizeCandidateDates(row.candidateDatesJson);
+      mode === "survey"
+        ? false
+        : row.useFeeCalculation === true || row.useFeeCalculation === 1;
+    const feeTiers =
+      mode === "survey" ? [] : normalizeSpecialEventFeeTiers(row.feeTiersJson);
+    const candidateDates =
+      mode === "survey" ? [] : normalizeCandidateDates(row.candidateDatesJson);
     const questions = normalizeSurveyQuestions(row.questionsJson);
 
-    const unitsBundle = getUnitsForDate(row.eventDate, includeStaff);
+    const unitsBundle = getUnitsForDate(row.eventDate, includeStaff, responseUnit);
     const evResponses = responsesByEventId.get(row.id) || [];
 
     const built = buildSpecialEventHouseholdsAndSummary({
@@ -265,38 +286,58 @@ export function buildSpecialEventDetailItemsFromRaw(params: {
       questions,
     });
 
-    const myHouseholdResponse = unitsBundle.myHouseholdKey
-      ? built.households.find(
-          (h) => h.householdKey === unitsBundle.myHouseholdKey
-        ) || null
-      : null;
+    const householdByKey = new Map(
+      built.households.map((h) => [h.householdKey, h])
+    );
+    const myEditableHouseholdKeys = unitsBundle.myEditableHouseholdKeys.filter(
+      (k) => householdByKey.has(k)
+    );
+    const myEditableResponses = myEditableHouseholdKeys
+      .map((k) => householdByKey.get(k))
+      .filter((h): h is NonNullable<typeof h> => Boolean(h));
+    const myRespondedCount = myEditableResponses.filter(
+      (h) => h.hasResponded
+    ).length;
+    const myEditableCount = myEditableResponses.length;
+
+    const myHouseholdResponse =
+      myEditableResponses.find((h) => !h.hasResponded) ||
+      (unitsBundle.myHouseholdKey
+        ? householdByKey.get(unitsBundle.myHouseholdKey) || null
+        : null) ||
+      myEditableResponses[0] ||
+      null;
 
     const isCreator = Boolean(
       row.createdByUserId && candidateIdSet.has(row.createdByUserId)
     );
 
     const resolvedEmbed =
-      params.resolvedEmbedMapByEventId?.get(row.id) ||
-      buildGoogleMapsEmbedFromUrl(row.locationUrl);
+      mode === "survey"
+        ? ""
+        : params.resolvedEmbedMapByEventId?.get(row.id) ||
+          buildGoogleMapsEmbedFromUrl(row.locationUrl);
 
     return {
       id: row.id,
       teamId: row.teamId,
       title: row.title,
+      groupTitle,
       category,
       mode,
+      responseUnit,
       status,
-      eventDate: row.eventDate || null,
-      eventDateLabel: formatDateKeyToJaLabel(row.eventDate),
-      startTime: row.startTime || null,
-      endTime: row.endTime || null,
-      timeRangeLabel: buildSpecialEventTimeRangeLabel(
-        row.startTime,
-        row.endTime
-      ),
-      location: row.location || "",
-      locationUrl: row.locationUrl || "",
-      venueSiteUrl: row.venueSiteUrl || "",
+      eventDate: mode === "rsvp" ? row.eventDate || null : null,
+      eventDateLabel: mode === "rsvp" ? formatDateKeyToJaLabel(row.eventDate) : null,
+      startTime: mode === "survey" ? null : row.startTime || null,
+      endTime: mode === "survey" ? null : row.endTime || null,
+      timeRangeLabel:
+        mode === "survey"
+          ? ""
+          : buildSpecialEventTimeRangeLabel(row.startTime, row.endTime),
+      location: mode === "survey" ? "" : row.location || "",
+      locationUrl: mode === "survey" ? "" : row.locationUrl || "",
+      venueSiteUrl: mode === "survey" ? "" : row.venueSiteUrl || "",
       embedMapUrl: resolvedEmbed || undefined,
       interimDeadlineDate: row.interimDeadlineDate || null,
       interimDeadlineDateLabel: formatDateKeyToJaLabel(row.interimDeadlineDate),
@@ -313,8 +354,11 @@ export function buildSpecialEventDetailItemsFromRaw(params: {
       createdByUserId: row.createdByUserId || null,
       createdByName: row.createdByName || null,
       canDelete: params.canManagePlayers || isCreator,
-      isMyHouseholdTarget: Boolean(myHouseholdResponse),
+      isMyHouseholdTarget: myEditableCount > 0,
       myHouseholdResponse,
+      myEditableHouseholdKeys,
+      myRespondedCount,
+      myEditableCount,
       households: built.households,
       summary: built.summary,
     };
@@ -556,8 +600,10 @@ liffSpecialEventsRouter.get("/", async (c) => {
 interface UpsertSpecialEventBody {
   teamId?: string;
   title?: string;
+  groupTitle?: string | null;
   category?: string;
   mode?: string;
+  responseUnit?: string | null;
   status?: string;
   eventDate?: string | null;
   startTime?: string | null;
@@ -579,6 +625,77 @@ interface UpsertSpecialEventBody {
 }
 
 /**
+ * PATCH /api/liff/special-events/group-rename — 同一くくり（グループ名）の一括名称変更・解除
+ */
+liffSpecialEventsRouter.patch("/group-rename", async (c) => {
+  try {
+    const body = (await c.req.json()) as {
+      teamId?: string;
+      oldGroupTitle?: string;
+      newGroupTitle?: string | null;
+    };
+    const teamId = (body.teamId || "").trim();
+    const oldGroupTitle = normalizeSpecialEventGroupTitle(body.oldGroupTitle);
+    const newGroupTitle = normalizeSpecialEventGroupTitle(body.newGroupTitle);
+
+    if (!teamId || !oldGroupTitle) {
+      return c.json(
+        { success: false, error: "対象のチームまたはくくり名が指定されていません" },
+        400
+      );
+    }
+
+    if (teamId === "demo-team") {
+      return c.json({
+        success: true,
+        isDemo: true,
+        oldGroupTitle,
+        newGroupTitle,
+      });
+    }
+
+    await ensureAllSchemasOnce(c.env.DB);
+    const access = await resolveCallerTeamAccess(c);
+    if (
+      !access.canEditScheduleForTeam(teamId) &&
+      !access.canManagePlayersForTeam(teamId) &&
+      !access.canManageTeamId(teamId)
+    ) {
+      return c.json(
+        { success: false, error: "くくり名の変更権限がありません" },
+        403
+      );
+    }
+
+    const db = drizzle(c.env.DB);
+    await db
+      .update(teamSpecialEvents)
+      .set({
+        groupTitle: newGroupTitle,
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(teamSpecialEvents.teamId, teamId),
+          eq(teamSpecialEvents.groupTitle, oldGroupTitle)
+        )
+      );
+
+    return c.json({
+      success: true,
+      oldGroupTitle,
+      newGroupTitle,
+    });
+  } catch (err: unknown) {
+    console.error("[PATCH /api/liff/special-events/group-rename Error]:", err);
+    return c.json(
+      { success: false, error: "くくり名の変更に失敗しました" },
+      500
+    );
+  }
+});
+
+/**
  * POST /api/liff/special-events — 新規作成
  */
 liffSpecialEventsRouter.post("/", async (c) => {
@@ -591,7 +708,7 @@ liffSpecialEventsRouter.post("/", async (c) => {
       return c.json({ success: false, error: "対象チームが指定されていません" }, 400);
     }
     if (!title) {
-      return c.json({ success: false, error: "イベント名を入力してください" }, 400);
+      return c.json({ success: false, error: "イベント・アンケート名を入力してください" }, 400);
     }
 
     const interimDeadlineDate = sanitizeOptionalDateStr(
@@ -642,22 +759,35 @@ liffSpecialEventsRouter.post("/", async (c) => {
       );
     }
 
-    const category = normalizeSpecialEventCategory(body.category);
     const mode = normalizeSpecialEventMode(body.mode);
+    const responseUnit = normalizeSpecialEventResponseUnit(
+      body.responseUnit,
+      mode
+    );
+    const groupTitle = normalizeSpecialEventGroupTitle(body.groupTitle);
+    const category = normalizeSpecialEventCategory(
+      body.category ?? (mode === "survey" ? "survey" : undefined)
+    );
     const status = normalizeSpecialEventStatus(body.status);
-    const eventDate = sanitizeOptionalDateStr(body.eventDate);
-    const startTime = sanitizeOptionalTimeStr(body.startTime);
-    const endTime = sanitizeOptionalTimeStr(body.endTime);
-    const location = (body.location || "").trim().slice(0, 120);
-    const locationUrl = sanitizeSafeOptionalUrl(body.locationUrl);
-    const venueSiteUrl = sanitizeSafeOptionalUrl(body.venueSiteUrl);
+    const isSurveyOnly = mode === "survey";
+    const eventDate = mode === "rsvp" ? sanitizeOptionalDateStr(body.eventDate) : null;
+    const startTime = isSurveyOnly ? null : sanitizeOptionalTimeStr(body.startTime);
+    const endTime = isSurveyOnly ? null : sanitizeOptionalTimeStr(body.endTime);
+    const location = isSurveyOnly ? "" : (body.location || "").trim().slice(0, 120);
+    const locationUrl = isSurveyOnly ? "" : sanitizeSafeOptionalUrl(body.locationUrl);
+    const venueSiteUrl = isSurveyOnly ? "" : sanitizeSafeOptionalUrl(body.venueSiteUrl);
     const description = (body.description || "").trim().slice(0, 4000);
     const importantNotice = (body.importantNotice || "").trim().slice(0, 4000);
-    const includeStaff = body.includeStaff !== false;
-    const allowCompanions = body.allowCompanions !== false;
-    const useFeeCalculation = body.useFeeCalculation !== false;
-    const feeTiers = normalizeSpecialEventFeeTiers(body.feeTiers);
-    const candidateDates = normalizeCandidateDates(body.candidateDates);
+    const includeStaff =
+      isSurveyOnly && responseUnit === "player"
+        ? false
+        : body.includeStaff !== false;
+    const allowCompanions = isSurveyOnly ? false : body.allowCompanions !== false;
+    const useFeeCalculation = isSurveyOnly ? false : body.useFeeCalculation !== false;
+    const feeTiers = isSurveyOnly ? [] : normalizeSpecialEventFeeTiers(body.feeTiers);
+    const candidateDates = isSurveyOnly
+      ? []
+      : normalizeCandidateDates(body.candidateDates);
     const questions = normalizeSurveyQuestions(body.questions);
 
     if (mode === "date_poll" && candidateDates.length === 0) {
@@ -665,6 +795,15 @@ liffSpecialEventsRouter.post("/", async (c) => {
         {
           success: false,
           error: "候補日アンケートでは候補日を1つ以上追加してください",
+        },
+        400
+      );
+    }
+    if (isSurveyOnly && questions.length === 0) {
+      return c.json(
+        {
+          success: false,
+          error: "単純アンケートでは設問を1つ以上追加してください",
         },
         400
       );
@@ -679,10 +818,12 @@ liffSpecialEventsRouter.post("/", async (c) => {
       id: newId,
       teamId,
       title,
+      groupTitle,
       category,
       mode,
+      responseUnit,
       status,
-      eventDate: mode === "rsvp" ? eventDate : null,
+      eventDate,
       startTime,
       endTime,
       location,
@@ -802,34 +943,47 @@ liffSpecialEventsRouter.put("/:specialEventId", async (c) => {
         ? body.title.trim().slice(0, 100)
         : existing.title;
     if (!title) {
-      return c.json({ success: false, error: "イベント名を入力してください" }, 400);
+      return c.json({ success: false, error: "イベント・アンケート名を入力してください" }, 400);
     }
 
-    const category =
-      body.category !== undefined
-        ? normalizeSpecialEventCategory(body.category)
-        : normalizeSpecialEventCategory(existing.category);
     const mode =
       body.mode !== undefined
         ? normalizeSpecialEventMode(body.mode)
         : normalizeSpecialEventMode(existing.mode);
+    const responseUnit = normalizeSpecialEventResponseUnit(
+      body.responseUnit !== undefined ? body.responseUnit : existing.responseUnit,
+      mode
+    );
+    const groupTitle =
+      body.groupTitle !== undefined
+        ? normalizeSpecialEventGroupTitle(body.groupTitle)
+        : normalizeSpecialEventGroupTitle(existing.groupTitle);
+    const category =
+      body.category !== undefined
+        ? normalizeSpecialEventCategory(body.category)
+        : normalizeSpecialEventCategory(existing.category);
     const status =
       body.status !== undefined
         ? normalizeSpecialEventStatus(body.status)
         : normalizeSpecialEventStatus(existing.status);
+    const isSurveyOnly = mode === "survey";
 
     const eventDate =
-      body.eventDate !== undefined
-        ? sanitizeOptionalDateStr(body.eventDate)
-        : existing.eventDate;
-    const startTime =
-      body.startTime !== undefined
-        ? sanitizeOptionalTimeStr(body.startTime)
-        : existing.startTime;
-    const endTime =
-      body.endTime !== undefined
-        ? sanitizeOptionalTimeStr(body.endTime)
-        : existing.endTime;
+      mode === "rsvp"
+        ? body.eventDate !== undefined
+          ? sanitizeOptionalDateStr(body.eventDate)
+          : existing.eventDate
+        : null;
+    const startTime = isSurveyOnly
+      ? null
+      : body.startTime !== undefined
+      ? sanitizeOptionalTimeStr(body.startTime)
+      : existing.startTime;
+    const endTime = isSurveyOnly
+      ? null
+      : body.endTime !== undefined
+      ? sanitizeOptionalTimeStr(body.endTime)
+      : existing.endTime;
     const interimDeadlineDate =
       body.interimDeadlineDate !== undefined
         ? sanitizeOptionalDateStr(body.interimDeadlineDate)
@@ -852,18 +1006,21 @@ liffSpecialEventsRouter.put("/:specialEventId", async (c) => {
         400
       );
     }
-    const location =
-      body.location !== undefined
-        ? (body.location || "").trim().slice(0, 120)
-        : existing.location || "";
-    const locationUrl =
-      body.locationUrl !== undefined
-        ? sanitizeSafeOptionalUrl(body.locationUrl)
-        : existing.locationUrl || "";
-    const venueSiteUrl =
-      body.venueSiteUrl !== undefined
-        ? sanitizeSafeOptionalUrl(body.venueSiteUrl)
-        : existing.venueSiteUrl || "";
+    const location = isSurveyOnly
+      ? ""
+      : body.location !== undefined
+      ? (body.location || "").trim().slice(0, 120)
+      : existing.location || "";
+    const locationUrl = isSurveyOnly
+      ? ""
+      : body.locationUrl !== undefined
+      ? sanitizeSafeOptionalUrl(body.locationUrl)
+      : existing.locationUrl || "";
+    const venueSiteUrl = isSurveyOnly
+      ? ""
+      : body.venueSiteUrl !== undefined
+      ? sanitizeSafeOptionalUrl(body.venueSiteUrl)
+      : existing.venueSiteUrl || "";
     const description =
       body.description !== undefined
         ? (body.description || "").trim().slice(0, 4000)
@@ -873,25 +1030,31 @@ liffSpecialEventsRouter.put("/:specialEventId", async (c) => {
         ? (body.importantNotice || "").trim().slice(0, 4000)
         : existing.importantNotice || "";
     const includeStaff =
-      body.includeStaff !== undefined
+      isSurveyOnly && responseUnit === "player"
+        ? false
+        : body.includeStaff !== undefined
         ? Boolean(body.includeStaff)
         : existing.includeStaff !== false;
-    const allowCompanions =
-      body.allowCompanions !== undefined
-        ? Boolean(body.allowCompanions)
-        : Boolean(existing.allowCompanions);
-    const useFeeCalculation =
-      body.useFeeCalculation !== undefined
-        ? Boolean(body.useFeeCalculation)
-        : Boolean(existing.useFeeCalculation);
-    const feeTiers =
-      body.feeTiers !== undefined
-        ? normalizeSpecialEventFeeTiers(body.feeTiers)
-        : normalizeSpecialEventFeeTiers(existing.feeTiersJson);
-    const candidateDates =
-      body.candidateDates !== undefined
-        ? normalizeCandidateDates(body.candidateDates)
-        : normalizeCandidateDates(existing.candidateDatesJson);
+    const allowCompanions = isSurveyOnly
+      ? false
+      : body.allowCompanions !== undefined
+      ? Boolean(body.allowCompanions)
+      : Boolean(existing.allowCompanions);
+    const useFeeCalculation = isSurveyOnly
+      ? false
+      : body.useFeeCalculation !== undefined
+      ? Boolean(body.useFeeCalculation)
+      : Boolean(existing.useFeeCalculation);
+    const feeTiers = isSurveyOnly
+      ? []
+      : body.feeTiers !== undefined
+      ? normalizeSpecialEventFeeTiers(body.feeTiers)
+      : normalizeSpecialEventFeeTiers(existing.feeTiersJson);
+    const candidateDates = isSurveyOnly
+      ? []
+      : body.candidateDates !== undefined
+      ? normalizeCandidateDates(body.candidateDates)
+      : normalizeCandidateDates(existing.candidateDatesJson);
     const questions =
       body.questions !== undefined
         ? normalizeSurveyQuestions(body.questions)
@@ -906,15 +1069,26 @@ liffSpecialEventsRouter.put("/:specialEventId", async (c) => {
         400
       );
     }
+    if (isSurveyOnly && questions.length === 0) {
+      return c.json(
+        {
+          success: false,
+          error: "単純アンケートでは設問を1つ以上残してください",
+        },
+        400
+      );
+    }
 
     await db
       .update(teamSpecialEvents)
       .set({
         title,
+        groupTitle,
         category,
         mode,
+        responseUnit,
         status,
-        eventDate: mode === "rsvp" ? eventDate : null,
+        eventDate,
         startTime,
         endTime,
         location,
@@ -1147,7 +1321,12 @@ liffSpecialEventsRouter.post("/:specialEventId/respond", async (c) => {
         conditionPeriods: condMap.get(p.id) || [],
       }));
 
-      const roster = buildTeamHouseholdUnits({
+      const existingMode = normalizeSpecialEventMode(existingEvent.mode);
+      const existingResponseUnit = normalizeSpecialEventResponseUnit(
+        existingEvent.responseUnit,
+        existingMode
+      );
+      const roster = buildTeamResponseUnits({
         players: enrichedPlayers,
         teamMembers: memberRows,
         relations: relationRows,
@@ -1156,20 +1335,42 @@ liffSpecialEventsRouter.post("/:specialEventId/respond", async (c) => {
         dateKey: existingEvent.eventDate || todayKey,
         todayKey,
         includeStaff: existingEvent.includeStaff !== false,
+        responseUnit: existingResponseUnit,
       });
 
-      if (!roster.myHouseholdKey || householdKey !== roster.myHouseholdKey) {
+      if (
+        roster.myEditableHouseholdKeys.length === 0 ||
+        !roster.myEditableHouseholdKeys.includes(householdKey)
+      ) {
         return c.json(
           {
             success: false,
-            error: "他のご家庭の回答を代理入力する権限がありません",
+            error: "他のご家庭・メンバーの回答を代理入力する権限がありません",
           },
           403
         );
       }
     }
 
+    const existingModeForGuard = normalizeSpecialEventMode(existingEvent.mode);
+    const existingUnitForGuard = normalizeSpecialEventResponseUnit(
+      existingEvent.responseUnit,
+      existingModeForGuard
+    );
     const memberEntries = normalizeMemberAttendanceEntries(body.memberEntries);
+    if (
+      existingModeForGuard === "survey" &&
+      existingUnitForGuard === "player" &&
+      !householdKey.startsWith("ind_p_")
+    ) {
+      return c.json(
+        {
+          success: false,
+          error: "このアンケートは在籍選手のみが回答対象です",
+        },
+        400
+      );
+    }
     if (
       existingEvent.includeStaff === false &&
       (householdKey.startsWith("hh_self_") ||
@@ -1184,9 +1385,10 @@ liffSpecialEventsRouter.post("/:specialEventId/respond", async (c) => {
         400
       );
     }
-    const companions = existingEvent.allowCompanions
-      ? normalizeCompanionsList(body.companions)
-      : [];
+    const companions =
+      existingModeForGuard !== "survey" && existingEvent.allowCompanions
+        ? normalizeCompanionsList(body.companions)
+        : [];
     const dateVotes = normalizeDateVotesList(body.dateVotes);
     const surveyAnswers = normalizeSurveyAnswersMap(body.surveyAnswers);
     const comment = (body.comment || "").trim().slice(0, 500);

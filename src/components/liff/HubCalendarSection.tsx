@@ -23,6 +23,7 @@ import {
   buildDemoSpecialEventsBundle,
   formatSpecialEventCompactDeadline,
   getSpecialEventCategoryMeta,
+  getSpecialEventResponseUnitMeta,
   resolveSpecialEventSortDateKey,
   type HubSpecialEventSummary,
 } from "@/lib/liff/special-events-schema";
@@ -845,7 +846,7 @@ export function HubCalendarSection({
                 className="flex items-center justify-between gap-2 p-2.5 rounded-2xl bg-muted/30 hover:bg-muted/55 border border-border/60 hover:border-amber-500/40 transition-all"
               >
                 <span className="text-[11px] font-bold text-muted-foreground truncate">
-                  忘年会・卒団式・親子レク・日程調整の作成・確認はこちら
+                  忘年会・卒団式・日程調整・各種アンケートの作成・確認はこちら
                 </span>
                 <ChevronRight className="w-4 h-4 text-muted-foreground shrink-0" />
               </Link>
@@ -853,7 +854,21 @@ export function HubCalendarSection({
               <div className="space-y-2">
                 {upcomingSpecialEvents.map((sp) => {
                   const cat = getSpecialEventCategoryMeta(sp.category);
+                  const unitMeta = getSpecialEventResponseUnitMeta(
+                    sp.responseUnit
+                  );
                   const isPoll = sp.mode === "date_poll";
+                  const isSurvey = sp.mode === "survey";
+                  const myEditableCount =
+                    sp.myEditableCount ??
+                    (sp.isMyHouseholdTarget === false ? 0 : 1);
+                  const myRespondedCount =
+                    sp.myRespondedCount ?? (sp.myResponded ? 1 : 0);
+                  const isPartialMyFamily =
+                    isSurvey &&
+                    myEditableCount > 1 &&
+                    myRespondedCount > 0 &&
+                    myRespondedCount < myEditableCount;
 
                   return (
                     <Link
@@ -862,18 +877,34 @@ export function HubCalendarSection({
                       onPointerDown={() =>
                         warmupLiffEndpointForHref("/liff/events")
                       }
-                      className="block p-2.5 rounded-2xl bg-amber-500/5 hover:bg-amber-500/10 border border-amber-500/30 hover:border-amber-500/50 transition-all group"
+                      className={cn(
+                        "block p-2.5 rounded-2xl border transition-all group",
+                        isSurvey
+                          ? "bg-indigo-500/5 hover:bg-indigo-500/10 border-indigo-500/30 hover:border-indigo-500/50"
+                          : "bg-amber-500/5 hover:bg-amber-500/10 border-amber-500/30 hover:border-amber-500/50"
+                      )}
                     >
                       <div className="flex items-start gap-2.5">
                         {/* 均一幅（58px固定）の日付・種別バッジ */}
-                        <div className="w-[58px] min-w-[58px] max-w-[58px] shrink-0 px-1 py-1 rounded-xl flex flex-col items-center justify-center border bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-500/35">
+                        <div
+                          className={cn(
+                            "w-[58px] min-w-[58px] max-w-[58px] shrink-0 px-1 py-1 rounded-xl flex flex-col items-center justify-center border",
+                            isSurvey
+                              ? "bg-indigo-500/15 text-indigo-800 dark:text-indigo-300 border-indigo-500/35"
+                              : "bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-500/35"
+                          )}
+                        >
                           <span className="text-[10.5px] font-black leading-tight tracking-tight truncate max-w-full">
-                            {isPoll
+                            {isSurvey
+                              ? "アンケート"
+                              : isPoll
                               ? "日程調整"
                               : sp.eventDateLabel || "日程未定"}
                           </span>
                           <span className="text-[9px] font-bold mt-0.5 opacity-90 truncate max-w-full">
-                            {cat.icon} {isPoll ? "アンケート" : cat.shortLabel}
+                            {isSurvey
+                              ? unitMeta.shortLabel
+                              : `${cat.icon} ${isPoll ? "投票" : cat.shortLabel}`}
                           </span>
                         </div>
 
@@ -889,9 +920,9 @@ export function HubCalendarSection({
                                 sp.status !== "open" ||
                                   sp.isMyHouseholdTarget === false
                                   ? "bg-muted text-muted-foreground border-border"
-                                  : !sp.myResponded
+                                  : !sp.myResponded || isPartialMyFamily
                                   ? "bg-amber-500 text-slate-950 border-amber-400"
-                                  : sp.myOverallState === "attending"
+                                  : isSurvey || sp.myOverallState === "attending"
                                   ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/35"
                                   : "bg-muted text-muted-foreground border-border"
                               )}
@@ -899,19 +930,40 @@ export function HubCalendarSection({
                               {sp.status !== "open"
                                 ? "締切済"
                                 : sp.isMyHouseholdTarget === false
-                                ? "ご家庭対象"
+                                ? "対象外"
+                                : isPartialMyFamily
+                                ? `回答 ${myRespondedCount}/${myEditableCount}`
                                 : !sp.myResponded
                                 ? "未回答"
+                                : isSurvey || isPoll
+                                ? "回答済"
                                 : sp.myOverallState === "attending"
-                                ? isPoll
-                                  ? "回答済"
-                                  : `出席 ${sp.myHeadcount}名`
+                                ? `出席 ${sp.myHeadcount}名`
                                 : "欠席"}
                             </span>
                           </div>
 
                           <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 font-bold text-foreground/90 text-[10px] min-w-0">
-                            {isPoll ? (
+                            {isSurvey ? (
+                              <>
+                                {sp.groupTitle && (
+                                  <span className="px-1.5 py-0.2 rounded bg-indigo-500/15 text-indigo-800 dark:text-indigo-300 text-[9px] font-black shrink-0 border border-indigo-500/35 max-w-[140px] truncate">
+                                    📁 {sp.groupTitle}
+                                  </span>
+                                )}
+                                <span className="flex items-center gap-0.5 text-muted-foreground truncate min-w-0 flex-1 tabular-nums">
+                                  <Users className="w-2.5 h-2.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                                  <span className="truncate">
+                                    回答 {sp.respondedHouseholdCount}/
+                                    {sp.activeTargetHouseholdCount}
+                                    {unitMeta.countSuffix}
+                                    {sp.questionCount
+                                      ? ` ・ 全${sp.questionCount}問`
+                                      : ""}
+                                  </span>
+                                </span>
+                              </>
+                            ) : isPoll ? (
                               <>
                                 <span className="px-1.5 py-0.2 rounded bg-amber-500/15 text-amber-800 dark:text-amber-300 text-[9px] font-black shrink-0 border border-amber-500/35">
                                   🗳️ 候補日

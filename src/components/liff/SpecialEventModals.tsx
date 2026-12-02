@@ -12,6 +12,7 @@ import {
   Check,
   CheckCircle2,
   ClipboardCopy,
+  ClipboardList,
   Clock,
   Coins,
   Crown,
@@ -19,6 +20,7 @@ import {
   Edit3,
   ExternalLink,
   FileText,
+  FolderOpen,
   HelpCircle,
   Loader2,
   MapPin,
@@ -52,6 +54,7 @@ import {
   COMPANION_RELATION_PRESETS,
   DEFAULT_SPECIAL_EVENT_FEE_TIERS,
   SPECIAL_EVENT_CATEGORIES,
+  SPECIAL_EVENT_RESPONSE_UNITS,
   SPECIAL_EVENT_TEMPLATES,
   SURVEY_QUESTION_PRESETS,
   buildSpecialEventAnnouncementLineText,
@@ -61,6 +64,7 @@ import {
   compareHouseholdsByAiueo,
   formatDateKeyToJaLabel,
   getSpecialEventCategoryMeta,
+  getSpecialEventResponseUnitMeta,
   resolveVenueSiteLabel,
   type HouseholdResponseView,
   type SpecialEventAttendanceStatus,
@@ -75,6 +79,7 @@ import {
   type SpecialEventMode,
   type SpecialEventQuestion,
   type SpecialEventQuestionType,
+  type SpecialEventResponseUnit,
   type SpecialEventStatus,
   type SpecialEventSurveyAnswers,
 } from "@/lib/liff/special-events-schema";
@@ -146,8 +151,10 @@ function getNextWeekendDateStrings(): [string, string] {
 
 export interface UpsertSpecialEventPayload {
   title: string;
+  groupTitle: string | null;
   category: SpecialEventCategory;
   mode: SpecialEventMode;
+  responseUnit: SpecialEventResponseUnit;
   status: SpecialEventStatus;
   eventDate: string | null;
   startTime: string | null;
@@ -170,10 +177,16 @@ export interface UpsertSpecialEventPayload {
 interface CreateOrEditSpecialEventModalProps {
   isOpen: boolean;
   editingEvent: SpecialEventDetailItem | null;
+  initialMode?: SpecialEventMode;
+  initialGroupTitle?: string | null;
+  existingGroupTitles?: string[];
   grounds: LiffGroundItem[];
   isSaving: boolean;
   onClose: () => void;
-  onSave: (payload: UpsertSpecialEventPayload) => Promise<void>;
+  onSave: (
+    payload: UpsertSpecialEventPayload,
+    options?: { addAnotherInGroup?: boolean }
+  ) => Promise<boolean | void>;
   onDelete?: (eventId: string) => Promise<void>;
 }
 
@@ -508,6 +521,9 @@ function ExpandedEventTextEditorModal({
 export function CreateOrEditSpecialEventModal({
   isOpen,
   editingEvent,
+  initialMode,
+  initialGroupTitle,
+  existingGroupTitles = [],
   grounds,
   isSaving,
   onClose,
@@ -516,8 +532,11 @@ export function CreateOrEditSpecialEventModal({
 }: CreateOrEditSpecialEventModalProps) {
   const [mounted, setMounted] = useState(false);
   const [title, setTitle] = useState("");
+  const [groupTitle, setGroupTitle] = useState("");
   const [category, setCategory] = useState<SpecialEventCategory>("party");
   const [mode, setMode] = useState<SpecialEventMode>("rsvp");
+  const [responseUnit, setResponseUnit] =
+    useState<SpecialEventResponseUnit>("household");
   const [status, setStatus] = useState<SpecialEventStatus>("open");
   const [eventDate, setEventDate] = useState("");
   const [startTime, setStartTime] = useState("18:00");
@@ -564,8 +583,10 @@ export function CreateOrEditSpecialEventModal({
     if (editingEvent) {
       const initialUrls = resolveInitialEventUrls(editingEvent);
       setTitle(editingEvent.title);
+      setGroupTitle(editingEvent.groupTitle || "");
       setCategory(editingEvent.category);
       setMode(editingEvent.mode);
+      setResponseUnit(editingEvent.responseUnit || "household");
       setStatus(editingEvent.status);
       setEventDate(editingEvent.eventDate || "");
       setStartTime(editingEvent.startTime || "18:00");
@@ -595,13 +616,23 @@ export function CreateOrEditSpecialEventModal({
         }))
       );
     } else {
-      const tpl = SPECIAL_EVENT_TEMPLATES[0];
+      const startMode: SpecialEventMode = initialMode || "rsvp";
+      const tpl =
+        startMode === "survey"
+          ? SPECIAL_EVENT_TEMPLATES.find((t) => t.mode === "survey") ||
+            SPECIAL_EVENT_TEMPLATES[0]
+          : startMode === "date_poll"
+          ? SPECIAL_EVENT_TEMPLATES.find((t) => t.mode === "date_poll") ||
+            SPECIAL_EVENT_TEMPLATES[0]
+          : SPECIAL_EVENT_TEMPLATES[0];
       const [sat1, sat2] = getNextWeekendDateStrings();
       setTitle("");
-      setCategory(tpl.category);
-      setMode(tpl.mode);
+      setGroupTitle((initialGroupTitle || "").trim());
+      setCategory(startMode === "survey" ? "survey" : tpl.category);
+      setMode(startMode);
+      setResponseUnit(tpl.responseUnit || "household");
       setStatus("open");
-      setEventDate(sat1);
+      setEventDate(startMode === "survey" ? "" : sat1);
       setStartTime(tpl.startTime);
       setEndTime(tpl.endTime);
       setLocation("");
@@ -614,7 +645,11 @@ export function CreateOrEditSpecialEventModal({
       setIncludeStaff(tpl.includeStaff);
       setAllowCompanions(tpl.allowCompanions);
       setUseFeeCalculation(tpl.useFeeCalculation);
-      setFeeTiers(tpl.feeTiers.map((t) => ({ ...t })));
+      setFeeTiers(
+        tpl.feeTiers.length > 0
+          ? tpl.feeTiers.map((t) => ({ ...t }))
+          : DEFAULT_SPECIAL_EVENT_FEE_TIERS.map((t) => ({ ...t }))
+      );
       setCandidateDates([
         {
           id: makeLocalId("cand"),
@@ -639,9 +674,57 @@ export function CreateOrEditSpecialEventModal({
         }))
       );
     }
-  }, [editingEvent, isOpen]);
+  }, [editingEvent, initialGroupTitle, initialMode, isOpen]);
 
   if (!mounted || !isOpen) return null;
+
+  const isSurveyMode = mode === "survey";
+
+  const handleSelectMode = (nextMode: SpecialEventMode) => {
+    setMode(nextMode);
+    if (nextMode === "survey") {
+      if (category === "party") {
+        setCategory("survey");
+      }
+      setAllowCompanions(false);
+      setUseFeeCalculation(false);
+      if (questions.length === 0) {
+        setQuestions([
+          {
+            id: makeLocalId("q"),
+            title: "",
+            type: "single",
+            options: ["はい", "いいえ"],
+            required: true,
+          },
+        ]);
+      }
+    } else {
+      setResponseUnit("household");
+      if (nextMode === "rsvp" && feeTiers.length === 0) {
+        setFeeTiers(DEFAULT_SPECIAL_EVENT_FEE_TIERS.map((t) => ({ ...t })));
+      }
+      if (nextMode === "date_poll" && candidateDates.length === 0) {
+        const [sat1, sat2] = getNextWeekendDateStrings();
+        setCandidateDates([
+          {
+            id: makeLocalId("cand"),
+            dateStr: sat1,
+            startTime: startTime || "18:00",
+            endTime: endTime || "20:30",
+            note: "第1候補",
+          },
+          {
+            id: makeLocalId("cand"),
+            dateStr: sat2,
+            startTime: startTime || "18:00",
+            endTime: endTime || "20:30",
+            note: "第2候補",
+          },
+        ]);
+      }
+    }
+  };
 
   const handleSelectIncludeStaff = (nextVal: boolean) => {
     setIncludeStaff(nextVal);
@@ -667,12 +750,17 @@ export function CreateOrEditSpecialEventModal({
     }
     setCategory(tpl.category);
     setMode(tpl.mode);
+    setResponseUnit(tpl.responseUnit || "household");
     setStartTime(tpl.startTime);
     setEndTime(tpl.endTime);
     setIncludeStaff(tpl.includeStaff);
     setAllowCompanions(tpl.allowCompanions);
     setUseFeeCalculation(tpl.useFeeCalculation);
-    setFeeTiers(tpl.feeTiers.map((t) => ({ ...t })));
+    setFeeTiers(
+      tpl.feeTiers.length > 0
+        ? tpl.feeTiers.map((t) => ({ ...t }))
+        : DEFAULT_SPECIAL_EVENT_FEE_TIERS.map((t) => ({ ...t }))
+    );
     setQuestions(
       tpl.questions.map((q) => ({
         ...q,
@@ -727,7 +815,7 @@ export function CreateOrEditSpecialEventModal({
         title: "",
         type: "single",
         options: ["はい", "いいえ"],
-        required: false,
+        required: isSurveyMode,
       },
     ]);
   };
@@ -743,13 +831,20 @@ export function CreateOrEditSpecialEventModal({
     });
   };
 
-  const handleSubmit = async () => {
+  const handleSubmit = async (addAnotherInGroup = false) => {
     const cleanTitle = title.trim();
     if (!cleanTitle) {
-      toast.error("イベント名（例：2026年 忘年会）を入力してください");
+      toast.error(
+        isSurveyMode
+          ? "アンケート名（例：ウェアサイズ調査）を入力してください"
+          : "イベント名（例：2026年 忘年会）を入力してください"
+      );
       return;
     }
-    const normalizedVenueSiteUrl = normalizeVenueSiteInputUrl(venueSiteUrl);
+    const cleanGroupTitle = groupTitle.trim().slice(0, 60) || null;
+    const normalizedVenueSiteUrl = isSurveyMode
+      ? ""
+      : normalizeVenueSiteInputUrl(venueSiteUrl);
     if (
       normalizedVenueSiteUrl &&
       !validateSafeHttpUrl(normalizedVenueSiteUrl, { allowEmpty: false }).ok
@@ -778,6 +873,10 @@ export function CreateOrEditSpecialEventModal({
         return;
       }
     }
+    if (isSurveyMode && questions.length === 0) {
+      toast.error("単純アンケートでは設問を1つ以上追加してください");
+      return;
+    }
     for (const q of questions) {
       if (!q.title.trim()) {
         toast.error("未入力のアンケート質問文があります（不要な枠は削除してください）");
@@ -789,28 +888,58 @@ export function CreateOrEditSpecialEventModal({
       }
     }
 
-    await onSave({
-      title: cleanTitle,
-      category,
-      mode,
-      status,
-      eventDate: mode === "rsvp" && eventDate ? eventDate : null,
-      startTime: startTime || null,
-      endTime: endTime || null,
-      location: location.trim(),
-      locationUrl: normalizeRawMapUrlInput(locationUrl),
-      venueSiteUrl: normalizedVenueSiteUrl,
-      interimDeadlineDate: interimDeadlineDate || null,
-      deadlineDate: deadlineDate || null,
-      description: description.trim(),
-      importantNotice: importantNotice.trim(),
-      includeStaff,
-      allowCompanions,
-      useFeeCalculation,
-      feeTiers,
-      candidateDates,
-      questions,
-    });
+    const effectiveUnit: SpecialEventResponseUnit = isSurveyMode
+      ? responseUnit
+      : "household";
+    const effectiveIncludeStaff =
+      isSurveyMode && effectiveUnit === "player" ? false : includeStaff;
+
+    const ok = await onSave(
+      {
+        title: cleanTitle,
+        groupTitle: cleanGroupTitle,
+        category,
+        mode,
+        responseUnit: effectiveUnit,
+        status,
+        eventDate: mode === "rsvp" && eventDate ? eventDate : null,
+        startTime: isSurveyMode ? null : startTime || null,
+        endTime: isSurveyMode ? null : endTime || null,
+        location: isSurveyMode ? "" : location.trim(),
+        locationUrl: isSurveyMode ? "" : normalizeRawMapUrlInput(locationUrl),
+        venueSiteUrl: normalizedVenueSiteUrl,
+        interimDeadlineDate: interimDeadlineDate || null,
+        deadlineDate: deadlineDate || null,
+        description: description.trim(),
+        importantNotice: importantNotice.trim(),
+        includeStaff: effectiveIncludeStaff,
+        allowCompanions: isSurveyMode ? false : allowCompanions,
+        useFeeCalculation: isSurveyMode ? false : useFeeCalculation,
+        feeTiers: isSurveyMode ? [] : feeTiers,
+        candidateDates: isSurveyMode ? [] : candidateDates,
+        questions,
+      },
+      { addAnotherInGroup }
+    );
+
+    if (addAnotherInGroup && ok !== false && !editingEvent) {
+      // 同じ「くくり」・期限・単位を維持して次のアンケート作成へ即リセット
+      setTitle("");
+      setDescription("");
+      setImportantNotice("");
+      setNewOptionDrafts({});
+      setMode("survey");
+      setCategory("survey");
+      setQuestions([
+        {
+          id: makeLocalId("q"),
+          title: "",
+          type: "single",
+          options: ["はい", "いいえ"],
+          required: true,
+        },
+      ]);
+    }
   };
 
   const handleConfirmDelete = async () => {
@@ -833,17 +962,47 @@ export function CreateOrEditSpecialEventModal({
         onClick={(e) => e.stopPropagation()}
       >
         {/* A-3 Dark Cap Header */}
-        <div className="px-4 py-3 bg-[#0f172a] text-slate-50 border-b-[3px] border-teal-500 flex items-center justify-between gap-2 shrink-0">
+        <div
+          className={cn(
+            "px-4 py-3 bg-[#0f172a] text-slate-50 border-b-[3px] flex items-center justify-between gap-2 shrink-0",
+            isSurveyMode
+              ? "border-primary"
+              : mode === "date_poll"
+              ? "border-amber-500"
+              : "border-teal-500"
+          )}
+        >
           <div className="flex items-center gap-2 min-w-0">
-            <span className="w-7 h-7 rounded-xl bg-teal-500 text-slate-950 flex items-center justify-center shrink-0">
-              <PartyPopper className="w-4 h-4" />
+            <span
+              className={cn(
+                "w-7 h-7 rounded-xl flex items-center justify-center shrink-0",
+                isSurveyMode
+                  ? "bg-primary text-primary-foreground"
+                  : mode === "date_poll"
+                  ? "bg-amber-500 text-slate-950"
+                  : "bg-teal-500 text-slate-950"
+              )}
+            >
+              {isSurveyMode ? (
+                <ClipboardList className="w-4 h-4" />
+              ) : (
+                <PartyPopper className="w-4 h-4" />
+              )}
             </span>
             <div className="min-w-0">
               <h2 className="text-sm font-black text-white truncate">
-                {editingEvent ? "行事・アンケートを編集" : "行事・アンケートを新規作成"}
+                {editingEvent
+                  ? isSurveyMode
+                    ? "アンケートを編集"
+                    : "行事・アンケートを編集"
+                  : isSurveyMode
+                  ? "アンケートを新規作成"
+                  : "行事・アンケートを新規作成"}
               </h2>
               <p className="text-[10px] font-bold text-slate-300 truncate">
-                通常の練習出欠とは別枠で家族・兄弟同伴やアンケートを集計
+                {isSurveyMode
+                  ? "出欠・会費なしで設問のみを集計（同じ「くくり」で複数作成もOK）"
+                  : "通常の練習出欠とは別枠で家族・兄弟同伴やアンケートを集計"}
               </p>
             </div>
           </div>
@@ -888,83 +1047,204 @@ export function CreateOrEditSpecialEventModal({
             </div>
           )}
 
-          {/* 2. 募集モード切替 */}
+          {/* 2. 募集モード切替（3モード：本出欠 / 日程調整 / 単純アンケート） */}
           <div className="space-y-1.5">
             <label className="text-xs font-black text-foreground block">
-              募集タイプ
+              作成タイプ
             </label>
-            <div className="grid grid-cols-2 gap-2 p-1 rounded-2xl bg-muted border border-border">
+            <div className="grid grid-cols-3 gap-1.5 p-1 rounded-2xl bg-muted border border-border">
               <button
                 type="button"
-                onClick={() => setMode("rsvp")}
+                onClick={() => handleSelectMode("rsvp")}
                 className={cn(
-                  "py-2 px-2.5 rounded-xl text-xs transition-all cursor-pointer flex flex-col items-center gap-0.5",
+                  "py-2 px-1.5 rounded-xl text-[11px] transition-all cursor-pointer flex flex-col items-center gap-0.5 text-center",
                   mode === "rsvp"
-                    ? "bg-card text-foreground font-black border border-teal-500 shadow-xs"
+                    ? "bg-card text-foreground font-black border-2 border-teal-500 shadow-xs"
                     : "text-muted-foreground font-bold border border-transparent"
                 )}
               >
-                <span>📅 開催日確定・本出欠</span>
-                <span className="text-[9.5px] opacity-80">
-                  家族・兄弟人数・会費集計
+                <span>📅 本出欠</span>
+                <span className="text-[9px] opacity-80 leading-tight">
+                  家族・会費集計
                 </span>
               </button>
               <button
                 type="button"
-                onClick={() => setMode("date_poll")}
+                onClick={() => handleSelectMode("date_poll")}
                 className={cn(
-                  "py-2 px-2.5 rounded-xl text-xs transition-all cursor-pointer flex flex-col items-center gap-0.5",
+                  "py-2 px-1.5 rounded-xl text-[11px] transition-all cursor-pointer flex flex-col items-center gap-0.5 text-center",
                   mode === "date_poll"
-                    ? "bg-card text-foreground font-black border border-amber-500 shadow-xs"
+                    ? "bg-card text-foreground font-black border-2 border-amber-500 shadow-xs"
                     : "text-muted-foreground font-bold border border-transparent"
                 )}
               >
-                <span>🗳️ 候補日アンケート</span>
-                <span className="text-[9.5px] opacity-80">
-                  日程調整（後で本出欠へ切替可）
+                <span>🗳️ 日程調整</span>
+                <span className="text-[9px] opacity-80 leading-tight">
+                  候補日◯△×
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSelectMode("survey")}
+                className={cn(
+                  "py-2 px-1.5 rounded-xl text-[11px] transition-all cursor-pointer flex flex-col items-center gap-0.5 text-center",
+                  mode === "survey"
+                    ? "bg-card text-foreground font-black border-2 border-primary shadow-xs"
+                    : "text-muted-foreground font-bold border border-transparent"
+                )}
+              >
+                <span>📋 アンケート</span>
+                <span className="text-[9px] opacity-80 leading-tight">
+                  単純アンケート
                 </span>
               </button>
             </div>
           </div>
 
-          {/* 2B. スタッフを含めるかの選択 */}
-          <div className="space-y-1.5">
-            <label className="text-xs font-black text-foreground block">
-              集計対象メンバー（スタッフを含めるか）
-            </label>
-            <div className="grid grid-cols-2 gap-2 p-1 rounded-2xl bg-muted border border-border">
-              <button
-                type="button"
-                onClick={() => handleSelectIncludeStaff(true)}
-                className={cn(
-                  "py-2 px-2.5 rounded-xl text-xs transition-all cursor-pointer flex flex-col items-center gap-0.5",
-                  includeStaff
-                    ? "bg-card text-foreground font-black border border-teal-500 shadow-xs"
-                    : "text-muted-foreground font-bold border border-transparent"
-                )}
-              >
-                <span>🧢 スタッフも含める</span>
-                <span className="text-[9.5px] opacity-80">
-                  選手・保護者 ＋ 監督・スタッフ
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handleSelectIncludeStaff(false)}
-                className={cn(
-                  "py-2 px-2.5 rounded-xl text-xs transition-all cursor-pointer flex flex-col items-center gap-0.5",
-                  !includeStaff
-                    ? "bg-card text-foreground font-black border border-sky-500 shadow-xs"
-                    : "text-muted-foreground font-bold border border-transparent"
-                )}
-              >
-                <span>🏠 スタッフを含めない</span>
-                <span className="text-[9.5px] opacity-80">
-                  選手・保護者ご家庭のみ対象
-                </span>
-              </button>
+          {/* 2A. くくり（グループ／テーマ）設定：複数のアンケートを1つにまとめる */}
+          <div className="rounded-2xl border border-border bg-muted/25 p-3 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <label className="text-[11.5px] font-black text-foreground flex items-center gap-1.5">
+                <FolderOpen className="w-3.5 h-3.5 text-primary shrink-0" />
+                <span>くくり（グループ名・任意）</span>
+              </label>
+              {groupTitle && (
+                <button
+                  type="button"
+                  onClick={() => setGroupTitle("")}
+                  className="text-[10px] font-black text-muted-foreground hover:text-foreground cursor-pointer"
+                >
+                  単独に戻す
+                </button>
+              )}
             </div>
+            <input
+              type="text"
+              maxLength={60}
+              value={groupTitle}
+              onChange={(e) => setGroupTitle(e.target.value)}
+              placeholder="例：2026年 新年度アンケート / 春季合宿関連（空欄なら単独表示）"
+              className="w-full h-9.5 px-3 rounded-xl border border-border bg-card text-xs font-bold text-foreground focus:outline-none focus:border-primary"
+            />
+            {existingGroupTitles.length > 0 && (
+              <div className="space-y-1">
+                <span className="text-[10px] font-bold text-muted-foreground block">
+                  既存のくくりから選ぶ:
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {existingGroupTitles.map((gName) => {
+                    const isSelected = groupTitle.trim() === gName;
+                    return (
+                      <button
+                        key={gName}
+                        type="button"
+                        onClick={() => setGroupTitle(isSelected ? "" : gName)}
+                        className={cn(
+                          "px-2.5 py-1 rounded-full border text-[10.5px] font-black transition-all active:scale-95 cursor-pointer",
+                          isSelected
+                            ? "bg-primary text-primary-foreground border-primary"
+                            : "bg-card text-foreground border-border hover:border-primary/50"
+                        )}
+                      >
+                        📁 {gName}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+            <p className="text-[10px] font-bold text-muted-foreground leading-snug">
+              同じ「くくり」名を設定すると、一覧で1つのグループ枠にまとまり、複数アンケートをまとめて回答・LINE一括案内できます
+            </p>
           </div>
+
+          {/* 2B. 単純アンケート専用：回答・集計単位の選択 */}
+          {isSurveyMode && (
+            <div className="space-y-1.5">
+              <label className="text-xs font-black text-foreground block">
+                回答・集計の単位
+              </label>
+              <div className="grid grid-cols-3 gap-1.5 p-1 rounded-2xl bg-muted border border-border">
+                {SPECIAL_EVENT_RESPONSE_UNITS.map((u) => (
+                  <button
+                    key={u.id}
+                    type="button"
+                    onClick={() => {
+                      setResponseUnit(u.id);
+                      if (u.id === "player") {
+                        setIncludeStaff(false);
+                      }
+                    }}
+                    className={cn(
+                      "py-2 px-1.5 rounded-xl text-[11px] transition-all cursor-pointer flex flex-col items-center gap-0.5 text-center",
+                      responseUnit === u.id
+                        ? "bg-card text-foreground font-black border-2 border-primary shadow-xs"
+                        : "text-muted-foreground font-bold border border-transparent"
+                    )}
+                  >
+                    <span>
+                      {u.icon} {u.shortLabel}
+                    </span>
+                    <span className="text-[9px] opacity-80 leading-tight">
+                      {u.id === "household"
+                        ? "〇〇家単位"
+                        : u.id === "individual"
+                        ? "選手・保護者別"
+                        : "部員1人ずつ"}
+                    </span>
+                  </button>
+                ))}
+              </div>
+              {editingEvent &&
+                editingEvent.responseUnit !== responseUnit &&
+                editingEvent.summary.respondedHouseholdCount > 0 && (
+                  <p className="text-[10.5px] font-bold text-amber-700 dark:text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-xl px-2.5 py-1.5">
+                    ※ すでに回答があるため、回答単位を切り替えると集計対象キーが変わります
+                  </p>
+                )}
+            </div>
+          )}
+
+          {/* 2C. スタッフを含めるかの選択（選手ごとモード時は非表示） */}
+          {(!isSurveyMode || responseUnit !== "player") && (
+            <div className="space-y-1.5">
+              <label className="text-xs font-black text-foreground block">
+                集計対象メンバー（スタッフを含めるか）
+              </label>
+              <div className="grid grid-cols-2 gap-2 p-1 rounded-2xl bg-muted border border-border">
+                <button
+                  type="button"
+                  onClick={() => handleSelectIncludeStaff(true)}
+                  className={cn(
+                    "py-2 px-2.5 rounded-xl text-xs transition-all cursor-pointer flex flex-col items-center gap-0.5",
+                    includeStaff
+                      ? "bg-card text-foreground font-black border border-teal-500 shadow-xs"
+                      : "text-muted-foreground font-bold border border-transparent"
+                  )}
+                >
+                  <span>🧢 スタッフも含める</span>
+                  <span className="text-[9.5px] opacity-80">
+                    選手・保護者 ＋ 監督・スタッフ
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSelectIncludeStaff(false)}
+                  className={cn(
+                    "py-2 px-2.5 rounded-xl text-xs transition-all cursor-pointer flex flex-col items-center gap-0.5",
+                    !includeStaff
+                      ? "bg-card text-foreground font-black border border-sky-500 shadow-xs"
+                      : "text-muted-foreground font-bold border border-transparent"
+                  )}
+                >
+                  <span>🏠 スタッフを含めない</span>
+                  <span className="text-[9.5px] opacity-80">
+                    選手・保護者ご家庭のみ対象
+                  </span>
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* 3. 基本情報 */}
           <div className="space-y-3 rounded-2xl border border-border bg-muted/25 p-3.5">
@@ -1001,18 +1281,23 @@ export function CreateOrEditSpecialEventModal({
 
             <div className="space-y-1">
               <label className="text-[11px] font-black text-foreground block">
-                イベント・アンケート名 <span className="text-red-500">*</span>
+                {isSurveyMode ? "アンケート名" : "イベント・アンケート名"}{" "}
+                <span className="text-red-500">*</span>
               </label>
               <input
                 type="text"
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                placeholder="例：2026年 チーム忘年会・納会"
+                placeholder={
+                  isSurveyMode
+                    ? "例：ユニフォームサイズ調査 / 保護者係アンケート"
+                    : "例：2026年 チーム忘年会・納会"
+                }
                 className="w-full h-10 px-3 rounded-xl border border-border bg-card text-xs font-bold text-foreground focus:outline-none focus:border-primary"
               />
             </div>
 
-            {mode === "rsvp" ? (
+            {!isSurveyMode && (mode === "rsvp" ? (
               <div className="space-y-2.5">
                 <div className="grid grid-cols-3 gap-2">
                   <div className="col-span-3 sm:col-span-1 space-y-1">
@@ -1168,9 +1453,11 @@ export function CreateOrEditSpecialEventModal({
                   ))}
                 </div>
               </div>
-            )}
+            ))}
 
-            {/* 会場・お店選択（自由入力＋施設マスタ両対応） */}
+            {/* 会場・お店選択（単純アンケート時は非表示） */}
+            {!isSurveyMode && (
+              <>
             <div className="space-y-1.5">
               <label className="text-[11px] font-black text-foreground block">
                 会場・お店の名前
@@ -1332,6 +1619,8 @@ export function CreateOrEditSpecialEventModal({
                 previewOnly
               />
             </div>
+              </>
+            )}
 
             <div className="p-3 rounded-xl border border-amber-500/30 bg-amber-500/5 space-y-2">
               <div className="space-y-0.5">
@@ -1490,7 +1779,8 @@ export function CreateOrEditSpecialEventModal({
             </div>
           </div>
 
-          {/* 4. 家族・兄弟同伴 ＆ 区分別会費設定 */}
+          {/* 4. 家族・兄弟同伴 ＆ 区分別会費設定（単純アンケート時は非表示） */}
+          {!isSurveyMode && (
           <div className="rounded-2xl border border-border overflow-hidden bg-card">
             <div className="px-3.5 py-2.5 bg-[#0f172a] text-slate-50 border-b-2 border-teal-500 flex items-center justify-between">
               <span className="text-xs font-black flex items-center gap-1.5">
@@ -1671,13 +1961,27 @@ export function CreateOrEditSpecialEventModal({
               </div>
             </div>
           </div>
+          )}
 
           {/* 5. カスタムアンケート項目 */}
           <div className="rounded-2xl border border-border overflow-hidden bg-card">
-            <div className="px-3.5 py-2.5 bg-[#0f172a] text-slate-50 border-b-2 border-amber-500 flex items-center justify-between">
+            <div
+              className={cn(
+                "px-3.5 py-2.5 bg-[#0f172a] text-slate-50 border-b-2 flex items-center justify-between",
+                isSurveyMode ? "border-primary" : "border-amber-500"
+              )}
+            >
               <span className="text-xs font-black flex items-center gap-1.5">
-                <Utensils className="w-3.5 h-3.5 text-amber-400" />
-                <span>アンケート設問（任意・複数追加OK）</span>
+                {isSurveyMode ? (
+                  <ClipboardList className="w-3.5 h-3.5 text-primary" />
+                ) : (
+                  <Utensils className="w-3.5 h-3.5 text-amber-400" />
+                )}
+                <span>
+                  {isSurveyMode
+                    ? "アンケート設問（1問以上必須・複数追加OK）"
+                    : "アンケート設問（任意・複数追加OK）"}
+                </span>
               </span>
               <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-slate-800 text-amber-300">
                 {questions.length}問
@@ -1691,7 +1995,13 @@ export function CreateOrEditSpecialEventModal({
                   ワンタップでよく使う質問を追加:
                 </span>
                 <div className="flex flex-wrap gap-1.5">
-                  {SURVEY_QUESTION_PRESETS.map((pr) => (
+                  {(isSurveyMode
+                    ? [
+                        ...SURVEY_QUESTION_PRESETS.slice(5),
+                        ...SURVEY_QUESTION_PRESETS.slice(0, 5),
+                      ]
+                    : SURVEY_QUESTION_PRESETS
+                  ).map((pr) => (
                     <button
                       key={pr.id}
                       type="button"
@@ -1731,7 +2041,7 @@ export function CreateOrEditSpecialEventModal({
                               }
                               className="w-3.5 h-3.5 accent-primary"
                             />
-                            <span>出席時は必須</span>
+                            <span>{isSurveyMode ? "必須回答" : "出席時は必須"}</span>
                           </label>
                           <button
                             type="button"
@@ -1778,7 +2088,11 @@ export function CreateOrEditSpecialEventModal({
                             )
                           )
                         }
-                        placeholder="質問文を入力（例：ご希望のお食事コース）"
+                        placeholder={
+                          isSurveyMode
+                            ? "質問文を入力（例：ご希望のユニフォームサイズ）"
+                            : "質問文を入力（例：ご希望のお食事コース）"
+                        }
                         className="w-full h-9 px-2.5 rounded-xl border border-border bg-card text-xs font-black text-foreground"
                       />
 
@@ -1946,7 +2260,11 @@ export function CreateOrEditSpecialEventModal({
             <div className="rounded-2xl border border-red-500/30 bg-red-500/5 p-3.5 space-y-2.5">
               <div className="flex items-center gap-1.5 text-xs font-black text-red-600 dark:text-red-400">
                 <AlertTriangle className="w-4 h-4 shrink-0" />
-                <span>このイベント・全回答データの削除</span>
+                <span>
+                  {isSurveyMode
+                    ? "このアンケート・全回答データの削除"
+                    : "このイベント・全回答データの削除"}
+                </span>
               </div>
               <label className="flex items-center gap-2 text-[11px] font-bold text-foreground cursor-pointer">
                 <input
@@ -1955,7 +2273,7 @@ export function CreateOrEditSpecialEventModal({
                   onChange={(e) => setConfirmDeleteChecked(e.target.checked)}
                   className="w-4 h-4 accent-red-600"
                 />
-                <span>登録済みの出欠・アンケート回答も含めて削除することに同意する</span>
+                <span>登録済みの回答も含めて削除することに同意する</span>
               </label>
               <button
                 type="button"
@@ -1968,34 +2286,63 @@ export function CreateOrEditSpecialEventModal({
                 ) : (
                   <Trash2 className="w-3.5 h-3.5" />
                 )}
-                <span>このイベントを完全に削除する</span>
+                <span>
+                  {isSurveyMode
+                    ? "このアンケートを完全に削除する"
+                    : "このイベントを完全に削除する"}
+                </span>
               </button>
             </div>
           )}
         </div>
 
         {/* Footer */}
-        <div className="px-4 pt-3 pb-[max(env(safe-area-inset-bottom),20px)] sm:pb-3.5 border-t border-border bg-card flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-4 h-11 rounded-xl border border-border bg-card hover:bg-muted text-xs font-black text-foreground cursor-pointer"
-          >
-            キャンセル
-          </button>
-          <button
-            type="button"
-            disabled={isSaving}
-            onClick={() => void handleSubmit()}
-            className="flex-1 h-11 rounded-xl bg-primary hover:bg-primary/90 disabled:opacity-60 text-primary-foreground text-xs font-black flex items-center justify-center gap-1.5 shadow-xs cursor-pointer"
-          >
-            {isSaving ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
-            ) : (
-              <Save className="w-4 h-4" />
-            )}
-            <span>{editingEvent ? "変更を保存する" : "イベントを公開する"}</span>
-          </button>
+        <div className="px-4 pt-3 pb-[max(env(safe-area-inset-bottom),20px)] sm:pb-3.5 border-t border-border bg-card space-y-2 shrink-0">
+          {!editingEvent && groupTitle.trim().length > 0 && (
+            <button
+              type="button"
+              disabled={isSaving}
+              onClick={() => void handleSubmit(true)}
+              className="w-full h-10 rounded-xl border border-primary/40 bg-primary/10 hover:bg-primary/15 disabled:opacity-60 text-primary text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              {isSaving ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Plus className="w-3.5 h-3.5" />
+              )}
+              <span>
+                公開して同じ「{groupTitle.trim()}」にもう1つ追加する
+              </span>
+            </button>
+          )}
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 h-11 rounded-xl border border-border bg-card hover:bg-muted text-xs font-black text-foreground cursor-pointer"
+            >
+              キャンセル
+            </button>
+            <button
+              type="button"
+              disabled={isSaving}
+              onClick={() => void handleSubmit(false)}
+              className="flex-1 h-11 rounded-xl bg-primary hover:bg-primary/90 disabled:opacity-60 text-primary-foreground text-xs font-black flex items-center justify-center gap-1.5 shadow-xs cursor-pointer"
+            >
+              {isSaving ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Save className="w-4 h-4" />
+              )}
+              <span>
+                {editingEvent
+                  ? "変更を保存する"
+                  : isSurveyMode
+                  ? "アンケートを公開する"
+                  : "イベントを公開する"}
+              </span>
+            </button>
+          </div>
         </div>
       </div>
 
@@ -2052,6 +2399,13 @@ const RESPONSE_COMMENT_CHIPS = [
   "残念ながら欠席します",
 ] as const;
 
+const SURVEY_COMMENT_CHIPS = [
+  "特になし",
+  "確認しました！",
+  "相談事項があります",
+  "お手伝い可能です",
+] as const;
+
 export function RespondSpecialEventModal({
   isOpen,
   event,
@@ -2082,8 +2436,18 @@ export function RespondSpecialEventModal({
     ev: SpecialEventDetailItem,
     hhKey: string
   ) => {
+    const allowedFamilyKeys =
+      ev.myEditableHouseholdKeys && ev.myEditableHouseholdKeys.length > 0
+        ? ev.myEditableHouseholdKeys
+        : myHouseholdKey
+        ? [myHouseholdKey]
+        : [];
     const effectiveKey =
-      !canProxyEdit && myHouseholdKey ? myHouseholdKey : hhKey;
+      !canProxyEdit && allowedFamilyKeys.length > 0
+        ? allowedFamilyKeys.includes(hhKey)
+          ? hhKey
+          : allowedFamilyKeys[0]
+        : hhKey;
     const found =
       ev.households.find((h) => h.householdKey === effectiveKey) ||
       ev.myHouseholdResponse ||
@@ -2123,10 +2487,20 @@ export function RespondSpecialEventModal({
 
   useEffect(() => {
     if (!isOpen || !event) return;
+    const allowedFamilyKeys =
+      event.myEditableHouseholdKeys && event.myEditableHouseholdKeys.length > 0
+        ? event.myEditableHouseholdKeys
+        : myHouseholdKey
+        ? [myHouseholdKey]
+        : [];
     const startKey =
-      (!canProxyEdit && myHouseholdKey ? myHouseholdKey : initialHouseholdKey) ||
-      myHouseholdKey ||
+      (!canProxyEdit && allowedFamilyKeys.length > 0
+        ? initialHouseholdKey && allowedFamilyKeys.includes(initialHouseholdKey)
+          ? initialHouseholdKey
+          : event.myHouseholdResponse?.householdKey || allowedFamilyKeys[0]
+        : initialHouseholdKey) ||
       event.myHouseholdResponse?.householdKey ||
+      myHouseholdKey ||
       event.households[0]?.householdKey ||
       "";
     loadHouseholdIntoDraft(event, startKey);
@@ -2153,23 +2527,61 @@ export function RespondSpecialEventModal({
     }));
   }, [activeTiers, event]);
 
+  const myEditableFamilyUnits = useMemo<HouseholdResponseView[]>(() => {
+    if (!event) return [];
+    const keys =
+      event.myEditableHouseholdKeys && event.myEditableHouseholdKeys.length > 0
+        ? event.myEditableHouseholdKeys
+        : myHouseholdKey
+        ? [myHouseholdKey]
+        : [];
+    const byKey = new Map(event.households.map((h) => [h.householdKey, h]));
+    return keys
+      .map((k) => byKey.get(k))
+      .filter((h): h is HouseholdResponseView => Boolean(h));
+  }, [event, myHouseholdKey]);
+
   const householdSelectOptions = useMemo<LiffSelectOption[]>(() => {
     if (!event) return [];
+    const editableKeySet = new Set(
+      myEditableFamilyUnits.map((h) => h.householdKey)
+    );
     const sourceList =
-      !canProxyEdit && myHouseholdKey
-        ? event.households.filter((hh) => hh.householdKey === myHouseholdKey)
+      !canProxyEdit && editableKeySet.size > 0
+        ? event.households.filter((hh) => editableKeySet.has(hh.householdKey))
         : event.households;
     const sorted = [...sourceList].sort(compareHouseholdsByAiueo);
     return sorted.map((hh) => {
-      const isMine = hh.householdKey === myHouseholdKey;
+      const isMine =
+        hh.householdKey === myHouseholdKey ||
+        editableKeySet.has(hh.householdKey);
+      const roleGroup = hh.memberEntries[0]?.roleGroup;
+      const roleTag =
+        event.responseUnit !== "household"
+          ? roleGroup === "player"
+            ? "⚾ 選手"
+            : roleGroup === "mother" || roleGroup === "father"
+            ? "👪 保護者"
+            : "🧢 スタッフ"
+          : hh.memberEntries.map((m) => m.name).join("・");
       return {
         value: hh.householdKey,
-        label: isMine ? `🏠 ${hh.householdLabel}（ご自身）` : hh.householdLabel,
-        sublabel: hh.memberEntries.map((m) => m.name).join("・"),
+        label: isMine
+          ? `${
+              event.responseUnit !== "household" ? "👤" : "🏠"
+            } ${hh.householdLabel}${
+              hh.householdKey === myHouseholdKey ? "（ご自身）" : "（ご家族）"
+            }`
+          : hh.householdLabel,
+        sublabel: roleTag,
         keywords: hh.sortKana || undefined,
         badge: hh.hasResponded
-          ? hh.overallState === "attending"
-            ? `出席 ${hh.totalHeadcount}名`
+          ? event.mode === "survey"
+            ? "回答済"
+            : hh.overallState === "attending"
+            ? event.mode === "date_poll"
+              ? "回答済"
+              : `出席 ${hh.totalHeadcount}名`
             : hh.overallState === "absent"
             ? "欠席"
             : "回答済"
@@ -2177,13 +2589,13 @@ export function RespondSpecialEventModal({
           ? "休部中"
           : "未回答",
         badgeTone: hh.hasResponded
-          ? hh.overallState === "attending"
+          ? hh.overallState === "attending" || event.mode === "survey"
             ? "emerald"
             : "slate"
           : "amber",
       };
     });
-  }, [canProxyEdit, event, myHouseholdKey]);
+  }, [canProxyEdit, event, myEditableFamilyUnits, myHouseholdKey]);
 
   const liveCalculation = useMemo(() => {
     if (!event) {
@@ -2223,7 +2635,12 @@ export function RespondSpecialEventModal({
 
   if (!mounted || !isOpen || !event) return null;
 
+  const isSurveyMode = event.mode === "survey";
+  const unitMeta = getSpecialEventResponseUnitMeta(event.responseUnit);
   const currentHousehold = event.households.find(
+    (h) => h.householdKey === selectedHouseholdKey
+  );
+  const isCurrentInMyFamily = myEditableFamilyUnits.some(
     (h) => h.householdKey === selectedHouseholdKey
   );
 
@@ -2261,12 +2678,14 @@ export function RespondSpecialEventModal({
       }
     }
 
-    const isAttendingContext =
-      event.mode === "date_poll"
+    const shouldValidateRequiredQuestions =
+      event.mode === "survey"
+        ? true
+        : event.mode === "date_poll"
         ? dateVotes.some((v) => v.vote === "ok" || v.vote === "maybe")
         : liveCalculation.totalHeadcount > 0;
 
-    if (isAttendingContext) {
+    if (shouldValidateRequiredQuestions) {
       for (const q of event.questions) {
         if (!q.required) continue;
         const ans = surveyAnswers[q.id];
@@ -2281,12 +2700,26 @@ export function RespondSpecialEventModal({
       }
     }
 
+    if (event.mode === "survey") {
+      const hasAnyAnswer =
+        Object.values(surveyAnswers).some((ans) =>
+          Array.isArray(ans)
+            ? ans.length > 0
+            : typeof ans === "string" && ans.trim().length > 0
+        ) || comment.trim().length > 0;
+      if (!hasAnyAnswer) {
+        toast.error("アンケートに1問以上ご回答ください");
+        return;
+      }
+    }
+
     await onSubmit({
       householdKey: selectedHouseholdKey,
       householdLabel: currentHousehold?.householdLabel || "ご家族",
-      memberEntries,
-      companions: liveCalculation.allMembersAbsent ? [] : companions,
-      dateVotes,
+      memberEntries: isSurveyMode ? [] : memberEntries,
+      companions:
+        isSurveyMode || liveCalculation.allMembersAbsent ? [] : companions,
+      dateVotes: isSurveyMode ? [] : dateVotes,
       surveyAnswers,
       comment: comment.trim(),
     });
@@ -2309,13 +2742,25 @@ export function RespondSpecialEventModal({
         onClick={(e) => e.stopPropagation()}
       >
         {/* A-3 Dark Cap */}
-        <div className="px-4 py-3 bg-[#0f172a] text-slate-50 border-b-[3px] border-teal-500 flex items-center justify-between gap-2 shrink-0">
+        <div
+          className={cn(
+            "px-4 py-3 bg-[#0f172a] text-slate-50 border-b-[3px] flex items-center justify-between gap-2 shrink-0",
+            isSurveyMode
+              ? "border-primary"
+              : event.mode === "date_poll"
+              ? "border-amber-500"
+              : "border-teal-500"
+          )}
+        >
           <div className="min-w-0">
             <span className="text-[10px] font-black text-teal-300 block truncate">
+              {event.groupTitle ? `📁 ${event.groupTitle} / ` : ""}
               {getSpecialEventCategoryMeta(event.category).icon} {event.title}
             </span>
             <h2 className="text-sm font-black text-white truncate">
-              {event.mode === "date_poll"
+              {isSurveyMode
+                ? `アンケートを回答（${unitMeta.shortLabel}）`
+                : event.mode === "date_poll"
                 ? "候補日・アンケートを回答"
                 : "家族の出欠・兄弟同伴・アンケート回答"}
             </h2>
@@ -2352,24 +2797,79 @@ export function RespondSpecialEventModal({
           <ImportantNoticeBanner notice={event.importantNotice} />
 
           {/* 0C. 会場・お店サイト ＆ Googleマップ（設定がある場合のみ表示） */}
-          {(event.location || event.locationUrl || event.venueSiteUrl) && (
-            <SpecialEventLocationMapCard
-              location={event.location}
-              locationUrl={event.locationUrl}
-              venueSiteUrl={event.venueSiteUrl}
-              embedMapUrl={event.embedMapUrl}
-              collapsible
-            />
-          )}
+          {!isSurveyMode &&
+            (event.location || event.locationUrl || event.venueSiteUrl) && (
+              <SpecialEventLocationMapCard
+                location={event.location}
+                locationUrl={event.locationUrl}
+                venueSiteUrl={event.venueSiteUrl}
+                embedMapUrl={event.embedMapUrl}
+                collapsible
+              />
+            )}
 
-          {/* 1. 回答対象の世帯セレクタ（代理入力にも対応） */}
+          {/* 1A. 個人/選手単位アンケートで自世帯に複数対象者がいる場合のワンタップ切替ピル */}
+          {isSurveyMode &&
+            event.responseUnit !== "household" &&
+            myEditableFamilyUnits.length > 1 && (
+              <div className="rounded-2xl border border-primary/30 bg-primary/5 p-3 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-black text-foreground">
+                    👨‍👩‍👧 ご家庭の回答対象を切替（1人ずつ回答・保存）
+                  </span>
+                  <span className="text-[10px] font-black text-primary tabular-nums">
+                    {event.myRespondedCount}/{event.myEditableCount}名 済
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {myEditableFamilyUnits.map((u) => {
+                    const isActive = u.householdKey === selectedHouseholdKey;
+                    const rGroup = u.memberEntries[0]?.roleGroup || "player";
+                    return (
+                      <button
+                        key={u.householdKey}
+                        type="button"
+                        onClick={() =>
+                          loadHouseholdIntoDraft(event, u.householdKey)
+                        }
+                        className={cn(
+                          "px-2.5 py-1.5 rounded-xl border text-[11px] font-black inline-flex items-center gap-1 transition-all active:scale-95 cursor-pointer",
+                          isActive
+                            ? "bg-primary text-primary-foreground border-primary shadow-xs"
+                            : "bg-card text-foreground border-border hover:border-primary/50"
+                        )}
+                      >
+                        <span>{roleIcon(rGroup)}</span>
+                        <span>{u.householdLabel}</span>
+                        <span
+                          className={cn(
+                            "text-[9.5px] px-1.5 py-0.2 rounded-full",
+                            isActive
+                              ? "bg-white/20 text-white"
+                              : u.hasResponded
+                              ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                              : "bg-amber-500/20 text-amber-800 dark:text-amber-300"
+                          )}
+                        >
+                          {u.hasResponded ? "済" : "未"}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+          {/* 1B. 回答対象の世帯・メンバーセレクタ（代理入力にも対応） */}
           {householdSelectOptions.length > 1 && (
             <div className="rounded-2xl border border-border bg-muted/30 p-3 space-y-1.5">
               <div className="flex items-center justify-between">
                 <span className="text-[11px] font-black text-foreground">
-                  回答するご家庭・メンバー
+                  {isSurveyMode && event.responseUnit !== "household"
+                    ? "回答するメンバー（代理入力含む）"
+                    : "回答するご家庭・メンバー"}
                 </span>
-                {selectedHouseholdKey !== myHouseholdKey && myHouseholdKey && (
+                {!isCurrentInMyFamily && myEditableFamilyUnits.length > 0 && (
                   <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/35 text-[9.5px] font-black">
                     代理入力モード
                   </span>
@@ -2379,7 +2879,7 @@ export function RespondSpecialEventModal({
                 value={selectedHouseholdKey}
                 onChange={(nextKey) => loadHouseholdIntoDraft(event, nextKey)}
                 options={householdSelectOptions}
-                title="回答する世帯・メンバーを選択"
+                title="回答対象を選択"
                 searchable={householdSelectOptions.length >= 6}
                 accent="teal"
                 size="sm"
@@ -2946,29 +3446,37 @@ export function RespondSpecialEventModal({
           {/* 5. 幹事への連絡メモ */}
           <div className="rounded-2xl border border-border bg-muted/25 p-3.5 space-y-2">
             <label className="text-xs font-black text-foreground block">
-              💬 幹事へのひとこと・連絡メモ（任意）
+              {isSurveyMode
+                ? "💬 補足コメント・連絡メモ（任意）"
+                : "💬 幹事へのひとこと・連絡メモ（任意）"}
             </label>
             <div className="flex flex-wrap gap-1.5">
-              {RESPONSE_COMMENT_CHIPS.map((chip) => (
-                <button
-                  key={chip}
-                  type="button"
-                  onClick={() =>
-                    setComment((prev) =>
-                      prev.trim() ? `${prev.trim()} / ${chip}` : chip
-                    )
-                  }
-                  className="px-2 py-0.5 rounded-full border border-border bg-card hover:bg-muted text-[10px] font-bold text-foreground cursor-pointer"
-                >
-                  ＋ {chip}
-                </button>
-              ))}
+              {(isSurveyMode ? SURVEY_COMMENT_CHIPS : RESPONSE_COMMENT_CHIPS).map(
+                (chip) => (
+                  <button
+                    key={chip}
+                    type="button"
+                    onClick={() =>
+                      setComment((prev) =>
+                        prev.trim() ? `${prev.trim()} / ${chip}` : chip
+                      )
+                    }
+                    className="px-2 py-0.5 rounded-full border border-border bg-card hover:bg-muted text-[10px] font-bold text-foreground cursor-pointer"
+                  >
+                    ＋ {chip}
+                  </button>
+                )
+              )}
             </div>
             <textarea
               rows={3}
               value={comment}
               onChange={(e) => setComment(e.target.value)}
-              placeholder="遅刻・早退の予定やメッセージなど"
+              placeholder={
+                isSurveyMode
+                  ? "補足や質問などがあればご記入ください"
+                  : "遅刻・早退の予定やメッセージなど"
+              }
               className="w-full min-h-[84px] p-2.5 rounded-xl border border-border bg-card text-xs font-bold text-foreground leading-relaxed resize-y focus:outline-none focus:border-primary"
             />
           </div>
@@ -3178,6 +3686,9 @@ export function SpecialEventResponsesSummaryModal({
     }
   };
 
+  const isSurveyMode = event.mode === "survey";
+  const unitMeta = getSpecialEventResponseUnitMeta(event.responseUnit);
+
   const handleDownloadCsv = () => {
     const csv = buildSpecialEventCsvContent(event);
     const bom = "\uFEFF";
@@ -3186,7 +3697,9 @@ export function SpecialEventResponsesSummaryModal({
     const a = document.createElement("a");
     const safeTitle = event.title.replace(/[\\/:*?"<>|]/g, "_");
     a.href = url;
-    a.download = `${safeTitle}_出欠・集金一覧.csv`;
+    a.download = isSurveyMode
+      ? `${safeTitle}_アンケート集計.csv`
+      : `${safeTitle}_出欠・集金一覧.csv`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -3204,14 +3717,21 @@ export function SpecialEventResponsesSummaryModal({
         onClick={(e) => e.stopPropagation()}
       >
         {/* A-3 Dark Cap */}
-        <div className="px-4 py-3 bg-[#0f172a] text-slate-50 border-b-[3px] border-teal-500 flex items-center justify-between gap-2 shrink-0">
+        <div
+          className={cn(
+            "px-4 py-3 bg-[#0f172a] text-slate-50 border-b-[3px] flex items-center justify-between gap-2 shrink-0",
+            isSurveyMode ? "border-primary" : "border-teal-500"
+          )}
+        >
           <div className="min-w-0">
             <span className="text-[10px] font-black text-teal-300 block truncate">
-              📊 幹事・集計ダッシュボード（
-              {event.includeStaff
-                ? "🧢 スタッフ含む"
-                : "🏠 選手・保護者ご家庭のみ"}
-              ）
+              {isSurveyMode
+                ? `📊 アンケート集計（${unitMeta.icon} ${unitMeta.shortLabel}）`
+                : `📊 幹事・集計ダッシュボード（${
+                    event.includeStaff
+                      ? "🧢 スタッフ含む"
+                      : "🏠 選手・保護者ご家庭のみ"
+                  }）`}
             </span>
             <h2 className="text-sm font-black text-white truncate">
               {event.title}
@@ -3231,8 +3751,14 @@ export function SpecialEventResponsesSummaryModal({
         <div className="px-3 py-2 bg-muted/60 border-b border-border grid grid-cols-3 gap-1 shrink-0">
           {(
             [
-              { id: "households" as const, label: "世帯一覧・集金" },
-              { id: "breakdown" as const, label: "予約内訳・集計" },
+              {
+                id: "households" as const,
+                label: isSurveyMode ? "回答者一覧" : "世帯一覧・集金",
+              },
+              {
+                id: "breakdown" as const,
+                label: isSurveyMode ? "設問別集計" : "予約内訳・集計",
+              },
               { id: "share" as const, label: "LINE共有・CSV" },
             ] as const
           ).map((tab) => (
@@ -3257,26 +3783,45 @@ export function SpecialEventResponsesSummaryModal({
           {activeTab === "households" && (
             <>
               {/* フィルタピル */}
-              <div className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-muted border border-border">
-                {(
-                  [
-                    {
-                      id: "all" as const,
-                      label: `全員(${event.households.length})`,
-                    },
-                    {
-                      id: "attending" as const,
-                      label: `出席(${event.summary.attendingHouseholdCount})`,
-                    },
-                    {
-                      id: "absent" as const,
-                      label: `欠席(${event.summary.absentHouseholdCount})`,
-                    },
-                    {
-                      id: "unanswered" as const,
-                      label: `未回答(${event.summary.unansweredHouseholdCount})`,
-                    },
-                  ] as const
+              <div
+                className={cn(
+                  "grid gap-1 p-1 rounded-xl bg-muted border border-border",
+                  isSurveyMode ? "grid-cols-3" : "grid-cols-4"
+                )}
+              >
+                {(isSurveyMode
+                  ? ([
+                      {
+                        id: "all" as const,
+                        label: `全員(${event.households.length})`,
+                      },
+                      {
+                        id: "attending" as const,
+                        label: `回答済(${event.summary.respondedHouseholdCount})`,
+                      },
+                      {
+                        id: "unanswered" as const,
+                        label: `未回答(${event.summary.unansweredHouseholdCount})`,
+                      },
+                    ] as const)
+                  : ([
+                      {
+                        id: "all" as const,
+                        label: `全員(${event.households.length})`,
+                      },
+                      {
+                        id: "attending" as const,
+                        label: `出席(${event.summary.attendingHouseholdCount})`,
+                      },
+                      {
+                        id: "absent" as const,
+                        label: `欠席(${event.summary.absentHouseholdCount})`,
+                      },
+                      {
+                        id: "unanswered" as const,
+                        label: `未回答(${event.summary.unansweredHouseholdCount})`,
+                      },
+                    ] as const)
                 ).map((f) => (
                   <button
                     key={f.id}
@@ -3302,13 +3847,17 @@ export function SpecialEventResponsesSummaryModal({
                 </span>
               </div>
 
-              {/* 世帯カード一覧 */}
+              {/* 世帯・回答者カード一覧 */}
               <div className="space-y-2.5">
                 {filteredHouseholds.map((hh) => {
                   const presentNames = hh.memberEntries.filter(
                     (m) => m.status === "present"
                   );
                   const answeredEntries = Object.entries(hh.surveyAnswers);
+                  const individualRoleGroup =
+                    event.responseUnit !== "household"
+                      ? hh.memberEntries[0]?.roleGroup
+                      : null;
 
                   return (
                     <div
@@ -3320,6 +3869,17 @@ export function SpecialEventResponsesSummaryModal({
                           <span className="text-xs font-black text-foreground truncate">
                             {hh.householdLabel}
                           </span>
+                          {individualRoleGroup === "player" && (
+                            <span className="px-1.5 py-0.5 rounded-md bg-primary/12 text-primary border border-primary/25 text-[9.5px] font-black shrink-0">
+                              ⚾ 選手
+                            </span>
+                          )}
+                          {(individualRoleGroup === "mother" ||
+                            individualRoleGroup === "father") && (
+                            <span className="px-1.5 py-0.5 rounded-md bg-sky-500/12 text-sky-700 dark:text-sky-300 border border-sky-500/25 text-[9.5px] font-black shrink-0">
+                              👪 保護者
+                            </span>
+                          )}
                           {hh.sortCategory === "staff" && (
                             <span className="px-1.5 py-0.5 rounded-md bg-teal-500/12 text-teal-700 dark:text-teal-300 border border-teal-500/25 text-[9.5px] font-black shrink-0">
                               🧢 スタッフ
@@ -3328,6 +3888,10 @@ export function SpecialEventResponsesSummaryModal({
                           {!hh.hasResponded ? (
                             <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/35 text-[10px] font-black shrink-0">
                               {hh.isAllOnLeave ? "⏸ 休部中" : "未回答"}
+                            </span>
+                          ) : isSurveyMode ? (
+                            <span className="px-2 py-0.5 rounded-full bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 text-[10px] font-black shrink-0">
+                              回答済
                             </span>
                           ) : hh.overallState === "attending" ? (
                             <span className="px-2 py-0.5 rounded-full bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 text-[10px] font-black shrink-0">
@@ -3709,7 +4273,11 @@ export function SpecialEventResponsesSummaryModal({
 
               {shareTemplateKind === "announce" ? (
                 <label className="flex items-center justify-between p-2.5 rounded-xl border border-border bg-muted/30 text-xs font-bold cursor-pointer">
-                  <span>未回答の世帯名をリマインド記載する</span>
+                  <span>
+                    {isSurveyMode && event.responseUnit !== "household"
+                      ? "未回答メンバー名をリマインド記載する"
+                      : "未回答の世帯名をリマインド記載する"}
+                  </span>
                   <input
                     type="checkbox"
                     checked={includeUnansweredInText}
@@ -3722,7 +4290,11 @@ export function SpecialEventResponsesSummaryModal({
                 </label>
               ) : (
                 <label className="flex items-center justify-between p-2.5 rounded-xl border border-border bg-muted/30 text-xs font-bold cursor-pointer">
-                  <span>出席世帯ごとのメンバー・同伴内訳を含める</span>
+                  <span>
+                    {isSurveyMode
+                      ? "回答者ごとの個別回答一覧を含める"
+                      : "出席世帯ごとのメンバー・同伴内訳を含める"}
+                  </span>
                   <input
                     type="checkbox"
                     checked={includeDetailsInSummary}
@@ -3795,7 +4367,11 @@ export function SpecialEventResponsesSummaryModal({
                 className="w-full h-10 rounded-xl border border-border bg-muted/40 hover:bg-muted text-xs font-black text-foreground flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5 text-teal-600" />
-                <span>出欠・同伴・集金一覧をCSVダウンロード</span>
+                <span>
+                  {isSurveyMode
+                    ? "アンケート回答一覧をCSVダウンロード"
+                    : "出欠・同伴・集金一覧をCSVダウンロード"}
+                </span>
               </button>
             </div>
           )}

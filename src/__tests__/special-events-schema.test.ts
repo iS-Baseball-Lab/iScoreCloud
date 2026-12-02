@@ -5,12 +5,18 @@ import {
   buildDemoSpecialEventsBundle,
   buildSpecialEventAnnouncementLineText,
   buildSpecialEventCsvContent,
+  buildSpecialEventGroupAnnouncementLineText,
   buildSpecialEventHouseholdsAndSummary,
   buildSpecialEventSummaryLineText,
   buildTeamHouseholdUnits,
+  buildTeamResponseUnits,
   formatSpecialEventCompactDeadline,
   formatSpecialEventTickerDeadlineSuffix,
+  groupSpecialEventsForDisplay,
   normalizeCandidateDates,
+  normalizeSpecialEventGroupTitle,
+  normalizeSpecialEventMode,
+  normalizeSpecialEventResponseUnit,
   normalizeSurveyQuestions,
   resolveSpecialEventShareMapUrl,
   resolveVenueSiteLabel,
@@ -670,5 +676,289 @@ describe("special-events-schema", () => {
       ],
     });
     expect(csvSafe).toContain("'=HYPERLINK");
+  });
+
+  it("builds household, individual, and player response units with family multi-edit permissions", () => {
+    expect(normalizeSpecialEventMode("survey")).toBe("survey");
+    expect(normalizeSpecialEventMode("date_poll")).toBe("date_poll");
+    expect(normalizeSpecialEventMode("unknown")).toBe("rsvp");
+
+    expect(normalizeSpecialEventResponseUnit("individual")).toBe("individual");
+    expect(normalizeSpecialEventResponseUnit("player")).toBe("player");
+    expect(normalizeSpecialEventResponseUnit("other")).toBe("household");
+
+    expect(normalizeSpecialEventGroupTitle("  2026年 新年度 各種アンケート  ")).toBe(
+      "2026年 新年度 各種アンケート"
+    );
+    expect(normalizeSpecialEventGroupTitle("   ")).toBeNull();
+
+    const baseParams = {
+      players: [
+        {
+          id: "p_taro",
+          name: "山田 太郎",
+          nameKana: "やまだ たろう",
+          uniformNumber: "10",
+          isActive: true,
+          conditionStatus: "active",
+        },
+        {
+          id: "p_jiro",
+          name: "山田 次郎",
+          nameKana: "やまだ じろう",
+          uniformNumber: "24",
+          isActive: true,
+          conditionStatus: "active",
+        },
+        {
+          id: "p_ken",
+          name: "鈴木 健",
+          nameKana: "すずき けん",
+          uniformNumber: "5",
+          isActive: true,
+          conditionStatus: "active",
+        },
+      ],
+      teamMembers: [
+        {
+          id: "m_yamada_mom",
+          userId: "uid_mom",
+          name: "山田 母",
+          nameKana: "やまだ はは",
+          memberType: "parent",
+          role: "parent",
+          status: "active",
+        },
+        {
+          id: "m_yamada_dad",
+          userId: "uid_dad",
+          name: "山田 父",
+          nameKana: "やまだ ちち",
+          memberType: "parent",
+          role: "coach",
+          status: "active",
+        },
+        {
+          id: "m_sato_coach",
+          userId: "uid_coach",
+          name: "佐藤 監督",
+          nameKana: "さとう かんとく",
+          memberType: "staff",
+          role: "manager",
+          status: "active",
+        },
+      ],
+      relations: [
+        { parentId: "m_yamada_mom", childId: "p_taro" },
+        { parentId: "m_yamada_mom", childId: "p_jiro" },
+        { parentId: "m_yamada_dad", childId: "p_taro" },
+      ],
+      candidateUserIds: ["uid_mom"],
+      callerUserName: "山田 母",
+    };
+
+    // 1. 個人ごと（スタッフ含む）
+    const individualAll = buildTeamResponseUnits({
+      ...baseParams,
+      responseUnit: "individual",
+      includeStaff: true,
+    });
+    expect(individualAll.units).toHaveLength(6);
+    expect(individualAll.myHouseholdKey).toBe("ind_m_m_yamada_mom");
+    // 山田母は自分＋同一世帯（太郎・次郎・山田父）の全員分を代理・切替回答できる
+    expect(individualAll.myEditableHouseholdKeys).toEqual(
+      expect.arrayContaining([
+        "ind_m_m_yamada_mom",
+        "ind_p_p_taro",
+        "ind_p_p_jiro",
+        "ind_m_m_yamada_dad",
+      ])
+    );
+    expect(individualAll.myEditableHouseholdKeys).toHaveLength(4);
+    expect(individualAll.myEditableHouseholdKeys).not.toContain("ind_p_p_ken");
+
+    // 2. 個人ごと（スタッフ除外）→ 単独スタッフの佐藤監督のみ除外、山田父（保護者兼コーチ）は残る
+    const individualNoStaff = buildTeamResponseUnits({
+      ...baseParams,
+      responseUnit: "individual",
+      includeStaff: false,
+    });
+    expect(individualNoStaff.units).toHaveLength(5);
+    expect(
+      individualNoStaff.units.some((u) => u.householdKey === "ind_m_m_sato_coach")
+    ).toBe(false);
+    expect(
+      individualNoStaff.units.some((u) => u.householdKey === "ind_m_m_yamada_dad")
+    ).toBe(true);
+
+    // 3. 選手ごと → 選手3名のみ。山田母は太郎・次郎の2名分を編集可能
+    const playerOnly = buildTeamResponseUnits({
+      ...baseParams,
+      responseUnit: "player",
+      includeStaff: true,
+    });
+    expect(playerOnly.units).toHaveLength(3);
+    expect(playerOnly.units.map((u) => u.householdKey)).toEqual([
+      "ind_p_p_ken", // すずき
+      "ind_p_p_jiro", // やまだ じろう
+      "ind_p_p_taro", // やまだ たろう
+    ]);
+    expect(playerOnly.myEditableHouseholdKeys).toEqual([
+      "ind_p_p_jiro",
+      "ind_p_p_taro",
+    ]);
+    expect(playerOnly.myHouseholdKey).toBe("ind_p_p_jiro");
+  });
+
+  it("aggregates simple survey mode, groups multiple surveys, and formats LINE & CSV cleanly", () => {
+    const questions = normalizeSurveyQuestions([
+      {
+        id: "q_size",
+        title: "シャツサイズ",
+        type: "single",
+        options: ["140", "150", "160"],
+        required: true,
+      },
+      {
+        id: "q_items",
+        title: "希望アイテム",
+        type: "multiple",
+        options: ["帽子", "ストッキング", "ベルト"],
+        required: false,
+      },
+      {
+        id: "q_note",
+        title: "備考",
+        type: "text",
+        options: [],
+        required: false,
+      },
+    ]);
+
+    const playerRoster = buildTeamResponseUnits({
+      players: [
+        { id: "p1", name: "山田 太郎", nameKana: "やまだ たろう", isActive: true },
+        { id: "p2", name: "鈴木 健", nameKana: "すずき けん", isActive: true },
+      ],
+      teamMembers: [],
+      relations: [],
+      responseUnit: "player",
+    });
+
+    const surveyResponses: RawSpecialEventResponseRow[] = [
+      {
+        id: "sr1",
+        specialEventId: "ev_survey_1",
+        householdKey: "ind_p_p1",
+        householdLabel: "山田 太郎",
+        memberEntriesJson: "[]",
+        companionsJson: "[]",
+        dateVotesJson: "[]",
+        surveyAnswersJson: JSON.stringify({
+          q_size: "150",
+          q_items: ["帽子", "ベルト"],
+          q_note: "=SUM(A1:A2)",
+        }),
+        comment: "急ぎでお願いします",
+        feePaid: false,
+        updatedByUserId: "u1",
+        updatedByName: "山田 母",
+        updatedAt: "2026-11-22T00:00:00.000Z",
+      },
+    ];
+
+    const { households, summary } = buildSpecialEventHouseholdsAndSummary({
+      units: playerRoster.units,
+      responseRows: surveyResponses,
+      mode: "survey",
+      allowCompanions: false,
+      useFeeCalculation: false,
+      feeTiers: [],
+      candidateDates: [],
+      questions,
+    });
+
+    expect(summary.activeTargetHouseholdCount).toBe(2);
+    expect(summary.respondedHouseholdCount).toBe(1);
+    expect(summary.unansweredHouseholdCount).toBe(1);
+    expect(summary.totalHeadcount).toBe(0);
+    expect(summary.expectedFeeTotal).toBe(0);
+    expect(summary.tierTotals).toHaveLength(0);
+    expect(summary.questionSummaries[0]?.optionCounts).toEqual([
+      { option: "140", count: 0, householdLabels: [] },
+      { option: "150", count: 1, householdLabels: ["山田 太郎"] },
+      { option: "160", count: 0, householdLabels: [] },
+    ]);
+    expect(summary.questionSummaries[1]?.optionCounts).toEqual([
+      { option: "帽子", count: 1, householdLabels: ["山田 太郎"] },
+      { option: "ストッキング", count: 0, householdLabels: [] },
+      { option: "ベルト", count: 1, householdLabels: ["山田 太郎"] },
+    ]);
+    expect(summary.questionSummaries[2]?.textAnswers).toHaveLength(1);
+    expect(households.find((h) => h.householdKey === "ind_p_p1")?.overallState).toBe(
+      "attending"
+    );
+    expect(households.find((h) => h.householdKey === "ind_p_p2")?.overallState).toBe(
+      "pending"
+    );
+
+    // デモデータとグループ表示（くくり）の検証
+    const demo = buildDemoSpecialEventsBundle();
+    const blocks = groupSpecialEventsForDisplay(demo.events);
+    const groupBlock = blocks.find(
+      (b) => b.kind === "group" && b.groupTitle === "2026年 新年度 各種アンケート"
+    );
+    expect(groupBlock).toBeDefined();
+    expect(groupBlock?.kind === "group" ? groupBlock.events : []).toHaveLength(2);
+
+    const groupedSurveys =
+      groupBlock && groupBlock.kind === "group" ? groupBlock.events : [];
+    const firstSurvey = groupedSurveys[0]!;
+    const secondSurvey = groupedSurveys[1]!;
+    expect(firstSurvey.mode).toBe("survey");
+    expect(secondSurvey.mode).toBe("survey");
+    expect(secondSurvey.responseUnit).toBe("player");
+
+    // 単体アンケート案内文・集計文・CSV
+    const surveyAnnounce = buildSpecialEventAnnouncementLineText({
+      event: secondSurvey,
+      teamName: "〇〇チーム",
+      pageUrl: "https://iscorecloud.com/liff/events?id=demo-spev-survey-2",
+      includeUnansweredList: true,
+    });
+    expect(surveyAnnounce).toContain("📋 アンケート回答を受付中です！");
+    expect(surveyAnnounce).toContain("【2026年 新年度 各種アンケート】");
+    expect(surveyAnnounce).toContain("選手ごと");
+    expect(surveyAnnounce).not.toContain("日程未定");
+
+    const surveySummary = buildSpecialEventSummaryLineText({
+      event: secondSurvey,
+      teamName: "〇〇チーム",
+    });
+    expect(surveySummary).toContain("アンケート集計");
+    expect(surveySummary).not.toContain("参加総人数");
+
+    const surveyCsv = buildSpecialEventCsvContent({
+      ...secondSurvey,
+      questions,
+      households,
+      summary,
+    });
+    expect(surveyCsv).toContain("シャツサイズ");
+    expect(surveyCsv).not.toContain("同伴人数");
+    expect(surveyCsv).not.toContain("会費合計");
+    expect(surveyCsv).toContain("'=SUM(A1:A2)");
+
+    // くくり一括LINE案内文
+    const groupAnnounce = buildSpecialEventGroupAnnouncementLineText({
+      groupTitle: "2026年 新年度 各種アンケート",
+      events: groupedSurveys,
+      teamName: "〇〇チーム",
+      pageUrl: "https://iscorecloud.com/liff/events",
+    });
+    expect(groupAnnounce).toContain("2026年 新年度 各種アンケート");
+    expect(groupAnnounce).toContain("2件");
+    expect(groupAnnounce).toContain(firstSurvey.title);
+    expect(groupAnnounce).toContain(secondSurvey.title);
   });
 });

@@ -352,5 +352,58 @@ describe("hub-ticker schema & feed builder", () => {
       expect(plan.totalCycleMs).toBeGreaterThanOrEqual(4800);
     }
   });
+
+  it("emits survey-specific badge and copy for unanswered simple surveys", () => {
+    const fixedNow = new Date("2026-11-18T10:00:00+09:00");
+    const feed = buildHubTickerFeed({
+      config: DEFAULT_HUB_TICKER_CONFIG,
+      events: [],
+      specialEvents: [
+        {
+          id: "sp_survey_1",
+          title: "ユニフォームサイズ希望調査",
+          category: "other",
+          mode: "survey",
+          groupTitle: "2026年 新年度 各種アンケート",
+          responseUnit: "player",
+          status: "open",
+          eventDate: null,
+          eventDateLabel: "",
+          timeRangeLabel: "",
+          location: "",
+          interimDeadlineDate: null,
+          interimDeadlineDateLabel: "",
+          deadlineDate: "2026-11-25",
+          deadlineDateLabel: "11/25(水)",
+          totalHeadcount: 0,
+          attendingHouseholdCount: 1,
+          respondedHouseholdCount: 1,
+          activeTargetHouseholdCount: 4,
+          questionCount: 2,
+          myResponded: false,
+          myOverallState: "pending",
+          myHeadcount: 0,
+          myFeeAmount: 0,
+          useFeeCalculation: false,
+          importantNotice: "",
+          myEditableCount: 2,
+          myRespondedCount: 0,
+          isMyHouseholdTarget: true,
+        },
+      ],
+      matches: [],
+      serverContext: null,
+      canManage: false,
+      nowDate: fixedNow,
+    });
+
+    const surveyItem = feed.find((i) => i.id === "my-unanswered-sp:sp_survey_1");
+    expect(surveyItem).toBeDefined();
+    expect(surveyItem?.badgeText).toBe("📋 アンケート未回答");
+    expect(surveyItem?.text).toContain(
+      "「ユニフォームサイズ希望調査」のアンケート回答を受付中です"
+    );
+    expect(surveyItem?.text).toContain("11/25(水)");
+  });
 });
 
