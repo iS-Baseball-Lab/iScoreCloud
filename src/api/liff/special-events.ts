@@ -266,6 +266,7 @@ export interface RawSpecialEventDbRow {
   description: string | null;
   importantNotice?: string | null;
   includeStaff?: boolean | number | null;
+  includePlayers?: boolean | number | null;
   allowCompanions: boolean | number;
   useFeeCalculation: boolean | number;
   feeTiersJson: string | null;
@@ -336,15 +337,20 @@ export function buildSpecialEventDetailItemsFromRaw(params: {
       myHouseholdKey: string | null;
       myEditableHouseholdKeys: string[];
       excludedStaffHouseholdKeys: string[];
+      excludedPlayerHouseholdKeys: string[];
       isCallerExcludedStaff: boolean;
+      isCallerExcludedPlayer: boolean;
     }
   >();
   const getUnitsForDate = (
     dateKey: string | null,
     includeStaff: boolean,
+    includePlayers: boolean,
     responseUnit: SpecialEventResponseUnit
   ) => {
-    const k = `${dateKey || "__today__"}:${includeStaff ? "all" : "nostaff"}:${responseUnit}`;
+    const k = `${dateKey || "__today__"}:${includeStaff ? "staff" : "nostaff"}:${
+      includePlayers ? "player" : "noplayer"
+    }:${responseUnit}`;
     const cached = unitsByDateCache.get(k);
     if (cached) return cached;
     const computed = buildTeamResponseUnits({
@@ -356,13 +362,14 @@ export function buildSpecialEventDetailItemsFromRaw(params: {
       dateKey: dateKey || todayKey,
       todayKey,
       includeStaff,
+      includePlayers,
       responseUnit,
     });
     unitsByDateCache.set(k, computed);
     return computed;
   };
 
-  const defaultUnitsBundle = getUnitsForDate(null, true, "household");
+  const defaultUnitsBundle = getUnitsForDate(null, true, true, "household");
   const responsesByEventId = new Map<string, RawSpecialEventResponseRow[]>();
   for (const r of params.responseRows) {
     const list = responsesByEventId.get(r.specialEventId) || [];
@@ -413,6 +420,12 @@ export function buildSpecialEventDetailItemsFromRaw(params: {
           : row.includeStaff === undefined || row.includeStaff === null
           ? true
           : row.includeStaff === true || row.includeStaff === 1;
+      const includePlayers =
+        mode === "survey" && responseUnit === "player"
+          ? true
+          : row.includePlayers === undefined || row.includePlayers === null
+          ? true
+          : row.includePlayers === true || row.includePlayers === 1;
       const allowCompanions =
         mode === "survey"
           ? false
@@ -427,7 +440,12 @@ export function buildSpecialEventDetailItemsFromRaw(params: {
         mode === "survey" ? [] : normalizeCandidateDates(row.candidateDatesJson);
       const questions = normalizeSurveyQuestions(row.questionsJson);
 
-      const unitsBundle = getUnitsForDate(row.eventDate, includeStaff, responseUnit);
+      const unitsBundle = getUnitsForDate(
+        row.eventDate,
+        includeStaff,
+        includePlayers,
+        responseUnit
+      );
       const evResponses = responsesByEventId.get(row.id) || [];
 
       const built = buildSpecialEventHouseholdsAndSummary({
@@ -435,7 +453,9 @@ export function buildSpecialEventDetailItemsFromRaw(params: {
         responseRows: evResponses,
         mode,
         includeStaff,
+        includePlayers,
         excludedStaffHouseholdKeys: unitsBundle.excludedStaffHouseholdKeys,
+        excludedPlayerHouseholdKeys: unitsBundle.excludedPlayerHouseholdKeys,
         allowCompanions,
         useFeeCalculation,
         feeTiers,
@@ -502,6 +522,7 @@ export function buildSpecialEventDetailItemsFromRaw(params: {
         description: row.description || "",
         importantNotice: row.importantNotice || "",
         includeStaff,
+        includePlayers,
         allowCompanions,
         useFeeCalculation,
         feeTiers,
@@ -800,6 +821,7 @@ interface UpsertSpecialEventBody {
   description?: string | null;
   importantNotice?: string | null;
   includeStaff?: boolean;
+  includePlayers?: boolean;
   allowCompanions?: boolean;
   useFeeCalculation?: boolean;
   feeTiers?: unknown;
@@ -980,6 +1002,10 @@ liffSpecialEventsRouter.post("/", async (c) => {
       isSurveyOnly && responseUnit === "player"
         ? false
         : body.includeStaff !== false;
+    const includePlayers =
+      isSurveyOnly && responseUnit === "player"
+        ? true
+        : body.includePlayers !== false;
     const allowCompanions = isSurveyOnly ? false : body.allowCompanions !== false;
     const useFeeCalculation = isSurveyOnly ? false : body.useFeeCalculation !== false;
     const feeTiers = isSurveyOnly ? [] : normalizeSpecialEventFeeTiers(body.feeTiers);
@@ -1057,6 +1083,7 @@ liffSpecialEventsRouter.post("/", async (c) => {
       description,
       importantNotice,
       includeStaff,
+      includePlayers,
       allowCompanions,
       useFeeCalculation,
       feeTiersJson: JSON.stringify(feeTiers),
@@ -1306,6 +1333,12 @@ liffSpecialEventsRouter.put("/:specialEventId", async (c) => {
         : body.includeStaff !== undefined
         ? Boolean(body.includeStaff)
         : existing.includeStaff !== false;
+    const includePlayers =
+      isSurveyOnly && responseUnit === "player"
+        ? true
+        : body.includePlayers !== undefined
+        ? Boolean(body.includePlayers)
+        : existing.includePlayers !== false;
     const allowCompanions = isSurveyOnly
       ? false
       : body.allowCompanions !== undefined
@@ -1390,6 +1423,7 @@ liffSpecialEventsRouter.put("/:specialEventId", async (c) => {
         description,
         importantNotice,
         includeStaff,
+        includePlayers,
         allowCompanions,
         useFeeCalculation,
         feeTiersJson: JSON.stringify(feeTiers),
@@ -1712,6 +1746,7 @@ liffSpecialEventsRouter.post("/:specialEventId/respond", async (c) => {
         dateKey: existingEvent.eventDate || todayKey,
         todayKey,
         includeStaff: existingEvent.includeStaff !== false,
+        includePlayers: existingEvent.includePlayers !== false,
         responseUnit: existingResponseUnit,
       });
 
@@ -1734,7 +1769,11 @@ liffSpecialEventsRouter.post("/:specialEventId/respond", async (c) => {
       existingEvent.responseUnit,
       existingModeForGuard
     );
-    const memberEntries = normalizeMemberAttendanceEntries(body.memberEntries);
+    const rawMemberEntries = normalizeMemberAttendanceEntries(body.memberEntries);
+    const effectiveIncludePlayers =
+      existingModeForGuard === "survey" && existingUnitForGuard === "player"
+        ? true
+        : existingEvent.includePlayers !== false;
     if (
       existingModeForGuard === "survey" &&
       existingUnitForGuard === "player" &&
@@ -1751,17 +1790,36 @@ liffSpecialEventsRouter.post("/:specialEventId/respond", async (c) => {
     if (
       existingEvent.includeStaff === false &&
       (householdKey.startsWith("hh_self_") ||
-        (memberEntries.length > 0 &&
-          memberEntries.every((e) => e.roleGroup === "staff")))
+        (rawMemberEntries.length > 0 &&
+          rawMemberEntries.every((e) => e.roleGroup === "staff")))
     ) {
       return c.json(
         {
           success: false,
-          error: "この行事・アンケートは選手・保護者ご家庭のみが対象です",
+          error: effectiveIncludePlayers
+            ? "この行事・アンケートは選手・保護者ご家庭のみが対象です"
+            : "この行事・アンケートは保護者のみが対象です",
         },
         400
       );
     }
+    if (
+      !effectiveIncludePlayers &&
+      (householdKey.startsWith("ind_p_") ||
+        (rawMemberEntries.length > 0 &&
+          rawMemberEntries.every((e) => e.entityType === "player")))
+    ) {
+      return c.json(
+        {
+          success: false,
+          error: "この行事・アンケートは選手を対象外としています",
+        },
+        400
+      );
+    }
+    const memberEntries = effectiveIncludePlayers
+      ? rawMemberEntries
+      : rawMemberEntries.filter((e) => e.entityType !== "player");
     const companions =
       existingModeForGuard !== "survey" && existingEvent.allowCompanions
         ? normalizeCompanionsList(body.companions)

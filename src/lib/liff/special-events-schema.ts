@@ -81,6 +81,88 @@ export function getSpecialEventResponseUnitMeta(
   return found ?? SPECIAL_EVENT_RESPONSE_UNITS[0];
 }
 
+export interface SpecialEventTargetAudienceMeta {
+  icon: string;
+  compactBadgeLabel: string | null;
+  fullLabel: string;
+  dashboardLabel: string;
+  nonTargetBadgeLabel: string;
+  tone:
+    | "all"
+    | "player_only"
+    | "family_only"
+    | "parents_and_staff"
+    | "parents_only";
+}
+
+/**
+ * 回答単位・スタッフ有無・選手有無から統一された対象者ラベル・バッジ表記を返す。
+ */
+export function formatSpecialEventTargetAudienceSummary(params: {
+  mode: SpecialEventMode;
+  responseUnit?: SpecialEventResponseUnit;
+  includeStaff?: boolean;
+  includePlayers?: boolean;
+}): SpecialEventTargetAudienceMeta {
+  const isPlayerUnitSurvey =
+    params.mode === "survey" && params.responseUnit === "player";
+  if (isPlayerUnitSurvey) {
+    return {
+      icon: "⚾",
+      compactBadgeLabel: "⚾ 選手対象",
+      fullLabel: "在籍選手（選手ごと）",
+      dashboardLabel: "⚾ 在籍選手のみ",
+      nonTargetBadgeLabel: "⚾ 選手対象",
+      tone: "player_only",
+    };
+  }
+
+  const includeStaff = params.includeStaff !== false;
+  const includePlayers = params.includePlayers !== false;
+
+  if (!includePlayers && !includeStaff) {
+    return {
+      icon: "👪",
+      compactBadgeLabel: "👪 保護者のみ",
+      fullLabel: "保護者のみ（選手・スタッフ除く）",
+      dashboardLabel: "👪 保護者のみ",
+      nonTargetBadgeLabel: "👪 保護者対象",
+      tone: "parents_only",
+    };
+  }
+
+  if (!includePlayers && includeStaff) {
+    return {
+      icon: "👪",
+      compactBadgeLabel: "👪 選手除く",
+      fullLabel: "保護者・スタッフ（選手除く）",
+      dashboardLabel: "👪 保護者・スタッフ（選手除く）",
+      nonTargetBadgeLabel: "👪 保護者・スタッフ対象",
+      tone: "parents_and_staff",
+    };
+  }
+
+  if (includePlayers && !includeStaff) {
+    return {
+      icon: "🏠",
+      compactBadgeLabel: "🏠 ご家庭のみ",
+      fullLabel: "選手・保護者ご家庭のみ（スタッフ除く）",
+      dashboardLabel: "🏠 選手・保護者ご家庭のみ",
+      nonTargetBadgeLabel: "🏠 選手・保護者対象",
+      tone: "family_only",
+    };
+  }
+
+  return {
+    icon: "🧢",
+    compactBadgeLabel: null,
+    fullLabel: "選手・保護者・スタッフ",
+    dashboardLabel: "🧢 選手・保護者・スタッフ",
+    nonTargetBadgeLabel: "対象外",
+    tone: "all",
+  };
+}
+
 export interface SpecialEventCategoryMeta {
   id: SpecialEventCategory;
   label: string;
@@ -653,6 +735,7 @@ export interface SpecialEventQuickTemplate {
   startTime: string;
   endTime: string;
   includeStaff: boolean;
+  includePlayers?: boolean;
   allowCompanions: boolean;
   useFeeCalculation: boolean;
   feeTiers: SpecialEventFeeTier[];
@@ -1064,6 +1147,7 @@ export interface SpecialEventDetailItem {
   description: string;
   importantNotice: string;
   includeStaff: boolean;
+  includePlayers?: boolean;
   allowCompanions: boolean;
   useFeeCalculation: boolean;
   feeTiers: SpecialEventFeeTier[];
@@ -1177,6 +1261,7 @@ export interface HubSpecialEventSummary {
   deadlineDateLabel: string | null;
   importantNotice: string;
   includeStaff?: boolean;
+  includePlayers?: boolean;
   isMyHouseholdTarget?: boolean;
   questionCount?: number;
   totalHeadcount: number;
@@ -2219,6 +2304,7 @@ function classifyAdultRoleGroup(
  * 重複のない「世帯（〇〇家）または個人スタッフ」単位のリストを構築する（Union-Find）。
  * ご兄弟で複数名在籍しているご家庭も自動的に1つの「〇〇家」に統合される。
  * `includeStaff: false` の場合は単独スタッフ世帯（`sortCategory === "staff"`）を集計対象から除外する。
+ * `includePlayers: false` の場合は各世帯メンバーから選手（`entityType === "player"`）を除外し、保護者が紐付かない選手単独世帯も対象外とする。
  * 並び順は登録よみがな（`nameKana`）および苗字読み補完による「あいうえお順（五十音順）」とする。
  */
 export function buildTeamHouseholdUnits(params: {
@@ -2230,13 +2316,18 @@ export function buildTeamHouseholdUnits(params: {
   dateKey?: string | null;
   todayKey?: string;
   includeStaff?: boolean;
+  includePlayers?: boolean;
 }): {
   units: TeamHouseholdUnit[];
   myHouseholdKey: string | null;
   excludedStaffHouseholdKeys: string[];
+  excludedPlayerHouseholdKeys: string[];
   isCallerExcludedStaff: boolean;
+  isCallerExcludedPlayer: boolean;
+  isCallerDirectPlayer: boolean;
 } {
   const includeStaff = params.includeStaff !== false;
+  const includePlayers = params.includePlayers !== false;
   const activePlayers = params.players.filter(
     (p) => p.isActive !== false && p.isActive !== 0
   );
@@ -2329,6 +2420,7 @@ export function buildTeamHouseholdUnits(params: {
 
   const allUnits: TeamHouseholdUnit[] = [];
   const entityToHouseholdKey = new Map<string, string>();
+  const playerOnlyHouseholdKeys: string[] = [];
 
   for (const comp of componentMap.values()) {
     if (comp.playerIds.length > 0) {
@@ -2357,16 +2449,18 @@ export function buildTeamHouseholdUnits(params: {
       const members: HouseholdRosterMember[] = [];
       for (const p of compPlayers) {
         const isLeave = onLeavePlayerIdSet.has(p.id);
-        members.push({
-          entityType: "player",
-          entityId: p.id,
-          name: (p.name || "選手").trim(),
-          uniformNumber: p.uniformNumber || undefined,
-          roleGroup: "player",
-          defaultFeeTierId: "player",
-          isOnLeave: isLeave,
-        });
         entityToHouseholdKey.set(`player:${p.id}`, householdKey);
+        if (includePlayers) {
+          members.push({
+            entityType: "player",
+            entityId: p.id,
+            name: (p.name || "選手").trim(),
+            uniformNumber: p.uniformNumber || undefined,
+            roleGroup: "player",
+            defaultFeeTierId: "player",
+            isOnLeave: isLeave,
+          });
+        }
       }
 
       // 母 ➔ 父 ➔ スタッフの順で整列
@@ -2392,6 +2486,11 @@ export function buildTeamHouseholdUnits(params: {
       const isAllOnLeave = compPlayers.every((p) =>
         onLeavePlayerIdSet.has(p.id)
       );
+
+      if (!includePlayers && members.length === 0) {
+        playerOnlyHouseholdKeys.push(householdKey);
+        continue;
+      }
 
       allUnits.push({
         householdKey,
@@ -2438,6 +2537,7 @@ export function buildTeamHouseholdUnits(params: {
 
   // ログインユーザーの所属世帯を特定
   let matchedMyHouseholdKey: string | null = null;
+  let isCallerDirectPlayer = false;
   const candidateSet = new Set(
     (params.candidateUserIds || []).map((u) => u.trim()).filter(Boolean)
   );
@@ -2458,6 +2558,7 @@ export function buildTeamHouseholdUnits(params: {
           const found = entityToHouseholdKey.get(`player:${p.id}`);
           if (found) {
             matchedMyHouseholdKey = found;
+            isCallerDirectPlayer = true;
             break;
           }
         }
@@ -2482,6 +2583,7 @@ export function buildTeamHouseholdUnits(params: {
           const found = entityToHouseholdKey.get(`player:${p.id}`);
           if (found) {
             matchedMyHouseholdKey = found;
+            isCallerDirectPlayer = true;
             break;
           }
         }
@@ -2493,24 +2595,36 @@ export function buildTeamHouseholdUnits(params: {
     .filter((u) => u.sortCategory === "staff")
     .map((u) => u.householdKey);
   const staffKeySet = new Set(staffHouseholdKeys);
+  const playerOnlyKeySet = new Set(playerOnlyHouseholdKeys);
 
   let units = includeStaff
     ? allUnits
     : allUnits.filter((u) => u.sortCategory !== "staff");
   let myHouseholdKey = matchedMyHouseholdKey;
   let isCallerExcludedStaff = false;
+  let isCallerExcludedPlayer = false;
 
   if (!includeStaff && matchedMyHouseholdKey && staffKeySet.has(matchedMyHouseholdKey)) {
     myHouseholdKey = null;
     isCallerExcludedStaff = true;
   }
 
+  if (
+    !includePlayers &&
+    (isCallerDirectPlayer ||
+      (matchedMyHouseholdKey && playerOnlyKeySet.has(matchedMyHouseholdKey)))
+  ) {
+    myHouseholdKey = null;
+    isCallerExcludedPlayer = true;
+  }
+
   // 名簿未登録だが承認済みログインユーザーがいる場合のセルフ世帯フォールバック
-  // （※スタッフ除外設定かつ既に家族世帯が存在する場合は、外部管理者等が未回答母数に混入しないよう追加しない）
+  // （※スタッフ除外・選手除外に該当するユーザーや、スタッフ除外設定かつ既に家族世帯が存在する場合は追加しない）
   const primaryUid = Array.from(candidateSet)[0] || "";
   if (
     !myHouseholdKey &&
     !isCallerExcludedStaff &&
+    !isCallerExcludedPlayer &&
     primaryUid &&
     (includeStaff || units.length === 0)
   ) {
@@ -2540,7 +2654,10 @@ export function buildTeamHouseholdUnits(params: {
     units,
     myHouseholdKey,
     excludedStaffHouseholdKeys: includeStaff ? [] : staffHouseholdKeys,
+    excludedPlayerHouseholdKeys: includePlayers ? [] : playerOnlyHouseholdKeys,
     isCallerExcludedStaff,
+    isCallerExcludedPlayer,
+    isCallerDirectPlayer,
   };
 }
 
@@ -2560,28 +2677,39 @@ export function buildTeamResponseUnits(params: {
   dateKey?: string | null;
   todayKey?: string;
   includeStaff?: boolean;
+  includePlayers?: boolean;
   responseUnit?: SpecialEventResponseUnit;
 }): {
   units: TeamHouseholdUnit[];
   myHouseholdKey: string | null;
   myEditableHouseholdKeys: string[];
   excludedStaffHouseholdKeys: string[];
+  excludedPlayerHouseholdKeys: string[];
   isCallerExcludedStaff: boolean;
+  isCallerExcludedPlayer: boolean;
 } {
   const responseUnit = params.responseUnit || "household";
   if (responseUnit === "household") {
     const res = buildTeamHouseholdUnits(params);
     return {
-      ...res,
+      units: res.units,
+      myHouseholdKey: res.myHouseholdKey,
       myEditableHouseholdKeys: res.myHouseholdKey ? [res.myHouseholdKey] : [],
+      excludedStaffHouseholdKeys: res.excludedStaffHouseholdKeys,
+      excludedPlayerHouseholdKeys: res.excludedPlayerHouseholdKeys,
+      isCallerExcludedStaff: res.isCallerExcludedStaff,
+      isCallerExcludedPlayer: res.isCallerExcludedPlayer,
     };
   }
 
   const includeStaff =
     responseUnit === "player" ? false : params.includeStaff !== false;
+  const includePlayers =
+    responseUnit === "player" ? true : params.includePlayers !== false;
   const fullBundle = buildTeamHouseholdUnits({
     ...params,
     includeStaff: true,
+    includePlayers: true,
   });
 
   const playerKanaMap = new Map<string, string | null | undefined>();
@@ -2604,12 +2732,16 @@ export function buildTeamResponseUnits(params: {
 
   const units: TeamHouseholdUnit[] = [];
   const excludedStaffHouseholdKeys: string[] = [];
+  const excludedPlayerHouseholdKeys: string[] = [];
   const myClusterUnitKeys: string[] = [];
   let myDirectUnitKey: string | null = null;
   let isCallerExcludedStaff = false;
+  const isCallerExcludedPlayer =
+    !includePlayers && fullBundle.isCallerDirectPlayer;
 
   for (const hh of fullBundle.units) {
     const isMyCluster =
+      !isCallerExcludedPlayer &&
       Boolean(fullBundle.myHouseholdKey) &&
       hh.householdKey === fullBundle.myHouseholdKey;
 
@@ -2631,6 +2763,10 @@ export function buildTeamResponseUnits(params: {
 
     for (const m of hh.members) {
       if (responseUnit === "player" && m.entityType !== "player") {
+        continue;
+      }
+      if (!includePlayers && m.entityType === "player") {
+        excludedPlayerHouseholdKeys.push(`ind_p_${m.entityId}`);
         continue;
       }
       if (m.entityType === "self") {
@@ -2710,9 +2846,13 @@ export function buildTeamResponseUnits(params: {
     myHouseholdKey,
     myEditableHouseholdKeys,
     excludedStaffHouseholdKeys,
+    excludedPlayerHouseholdKeys,
     isCallerExcludedStaff:
       isCallerExcludedStaff ||
-      (Boolean(fullBundle.myHouseholdKey) && myEditableHouseholdKeys.length === 0),
+      (!isCallerExcludedPlayer &&
+        Boolean(fullBundle.myHouseholdKey) &&
+        myEditableHouseholdKeys.length === 0),
+    isCallerExcludedPlayer,
   };
 }
 
@@ -2749,12 +2889,20 @@ export function computeHouseholdResponseView(params: {
   unit: TeamHouseholdUnit;
   responseRow: RawSpecialEventResponseRow | null;
   mode: SpecialEventMode;
+  includePlayers?: boolean;
   allowCompanions: boolean;
   useFeeCalculation: boolean;
   feeTiers: readonly SpecialEventFeeTier[];
 }): HouseholdResponseView {
-  const { unit, responseRow, mode, allowCompanions, useFeeCalculation, feeTiers } =
-    params;
+  const {
+    unit,
+    responseRow,
+    mode,
+    includePlayers = true,
+    allowCompanions,
+    useFeeCalculation,
+    feeTiers,
+  } = params;
 
   const tierMap = new Map(feeTiers.map((t) => [t.id, t]));
   const savedEntries = responseRow
@@ -2786,7 +2934,9 @@ export function computeHouseholdResponseView(params: {
   );
 
   // 保存時に追加されていたメンバーが万一 unit に無い場合も保持
+  // （ただし `includePlayers: false` 時は選手エントリを再混入させない）
   for (const s of savedEntries) {
+    if (!includePlayers && s.entityType === "player") continue;
     const key = `${s.entityType}:${s.entityId}`;
     const alreadyIn = memberEntries.some(
       (m) => `${m.entityType}:${m.entityId}` === key
@@ -2945,7 +3095,9 @@ export function buildSpecialEventHouseholdsAndSummary(params: {
   responseRows: readonly RawSpecialEventResponseRow[];
   mode: SpecialEventMode;
   includeStaff?: boolean;
+  includePlayers?: boolean;
   excludedStaffHouseholdKeys?: Iterable<string>;
+  excludedPlayerHouseholdKeys?: Iterable<string>;
   allowCompanions: boolean;
   useFeeCalculation: boolean;
   feeTiers: readonly SpecialEventFeeTier[];
@@ -2960,7 +3112,9 @@ export function buildSpecialEventHouseholdsAndSummary(params: {
     responseRows,
     mode,
     includeStaff = true,
+    includePlayers = true,
     excludedStaffHouseholdKeys,
+    excludedPlayerHouseholdKeys,
     allowCompanions,
     useFeeCalculation,
     feeTiers,
@@ -2969,6 +3123,7 @@ export function buildSpecialEventHouseholdsAndSummary(params: {
   } = params;
 
   const excludedStaffKeySet = new Set(excludedStaffHouseholdKeys || []);
+  const excludedPlayerKeySet = new Set(excludedPlayerHouseholdKeys || []);
   const effectiveUnits = includeStaff
     ? units
     : units.filter((u) => u.sortCategory !== "staff");
@@ -3020,6 +3175,7 @@ export function buildSpecialEventHouseholdsAndSummary(params: {
         unit,
         responseRow: matchedRow,
         mode,
+        includePlayers,
         allowCompanions,
         useFeeCalculation,
         feeTiers,
@@ -3028,7 +3184,7 @@ export function buildSpecialEventHouseholdsAndSummary(params: {
   }
 
   // 万一どの現行世帯にもマッチしなかった回答済みレコードも保護して追加
-  // （ただし `includeStaff: false` の場合は単独スタッフ回答を含めない）
+  // （ただし `includeStaff: false` 時は単独スタッフ、`includePlayers: false` 時は選手単独回答を含めない）
   for (const r of responseRows) {
     if (!unusedRowIds.has(r.id)) continue;
     const savedEntries = parsedEntriesByRowId.get(r.id) || [];
@@ -3040,6 +3196,17 @@ export function buildSpecialEventHouseholdsAndSummary(params: {
     if (!includeStaff && isStaffOnlySaved) {
       continue;
     }
+    const isPlayerOnlySaved =
+      excludedPlayerKeySet.has(r.householdKey) ||
+      r.householdKey.startsWith("ind_p_") ||
+      (savedEntries.length > 0 &&
+        savedEntries.every((e) => e.entityType === "player"));
+    if (!includePlayers && isPlayerOnlySaved) {
+      continue;
+    }
+    const filteredSavedEntries = includePlayers
+      ? savedEntries
+      : savedEntries.filter((e) => e.entityType !== "player");
     const fallbackLabel = r.householdLabel || "回答メンバー";
     const fallbackUnit: TeamHouseholdUnit = {
       householdKey: r.householdKey,
@@ -3047,7 +3214,7 @@ export function buildSpecialEventHouseholdsAndSummary(params: {
       sortKana: resolveHouseholdSortKana({ householdLabel: fallbackLabel }),
       sortCategory: isStaffOnlySaved ? "staff" : "family",
       isAllOnLeave: false,
-      members: savedEntries.map((e) => ({
+      members: filteredSavedEntries.map((e) => ({
         entityType: e.entityType,
         entityId: e.entityId,
         name: e.name,
@@ -3060,6 +3227,7 @@ export function buildSpecialEventHouseholdsAndSummary(params: {
         unit: fallbackUnit,
         responseRow: r,
         mode,
+        includePlayers,
         allowCompanions,
         useFeeCalculation,
         feeTiers,
@@ -3435,10 +3603,16 @@ export function buildSpecialEventAnnouncementLineText(params: {
     }
   }
 
+  const targetAudienceMeta = formatSpecialEventTargetAudienceSummary({
+    mode: event.mode,
+    responseUnit: event.responseUnit,
+    includeStaff: event.includeStaff,
+    includePlayers: event.includePlayers,
+  });
   if (event.mode === "survey" && event.responseUnit === "player") {
     lines.push("⚾ 対象: 在籍選手（保護者がお子様分を代理回答できます）");
-  } else if (!event.includeStaff) {
-    lines.push("🏠 対象: 選手・保護者ご家庭（スタッフ除く）");
+  } else if (targetAudienceMeta.tone !== "all") {
+    lines.push(`${targetAudienceMeta.icon} 対象: ${targetAudienceMeta.fullLabel}`);
   }
 
   const announceInterimLabel =
@@ -3474,7 +3648,9 @@ export function buildSpecialEventAnnouncementLineText(params: {
   if (event.allowCompanions && event.mode === "rsvp") {
     lines.push("");
     lines.push(
-      "👨‍👩‍👧‍👦 選手・保護者様に加えて、ご兄弟・幼児などの同伴ご家族も一緒に登録できます！"
+      event.includePlayers === false
+        ? "👨‍👩‍👧‍👦 同伴ご家族も一緒に登録できます！"
+        : "👨‍👩‍👧‍👦 選手・保護者様に加えて、ご兄弟・幼児などの同伴ご家族も一緒に登録できます！"
     );
   }
 
@@ -3599,10 +3775,14 @@ export function buildSpecialEventSummaryLineText(params: {
   const summaryFinalLabel =
     event.deadlineDateLabel || event.deadlineDate || null;
   const appendSummaryDeadlineLine = () => {
-    if (event.mode === "survey" && event.responseUnit === "player") {
-      lines.push("⚾ 対象: 在籍選手（選手ごと）");
-    } else if (!event.includeStaff) {
-      lines.push("🏠 対象: 選手・保護者ご家庭（スタッフ除く）");
+    const targetMeta = formatSpecialEventTargetAudienceSummary({
+      mode: event.mode,
+      responseUnit: event.responseUnit,
+      includeStaff: event.includeStaff,
+      includePlayers: event.includePlayers,
+    });
+    if (targetMeta.tone !== "all") {
+      lines.push(`${targetMeta.icon} 対象: ${targetMeta.fullLabel}`);
     }
     if (summaryInterimLabel && summaryFinalLabel) {
       lines.push(
@@ -4715,6 +4895,7 @@ export function toHubSpecialEventSummary(
     deadlineDateLabel: ev.deadlineDateLabel,
     importantNotice: ev.importantNotice || "",
     includeStaff: ev.includeStaff,
+    includePlayers: ev.includePlayers !== false,
     isMyHouseholdTarget: ev.isMyHouseholdTarget,
     questionCount: ev.questions.length,
     totalHeadcount: canViewResults ? ev.summary.totalHeadcount : 0,

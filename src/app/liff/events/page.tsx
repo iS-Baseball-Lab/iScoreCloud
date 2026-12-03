@@ -65,6 +65,7 @@ import {
   buildSpecialEventTimeRangeLabel,
   compareHouseholdsByAiueo,
   formatDateKeyToJaLabel,
+  formatSpecialEventTargetAudienceSummary,
   getSpecialEventCategoryMeta,
   getSpecialEventResponseUnitMeta,
   getSpecialEventResultsVisibilityMeta,
@@ -138,10 +139,12 @@ function buildSpecialEventsUrl(teamId: string, userName: string): string {
 
 function buildDemoUnitsForMode(
   responseUnit: SpecialEventResponseUnit,
-  includeStaff: boolean
+  includeStaff: boolean,
+  includePlayers = true
 ): {
   units: TeamHouseholdUnit[];
   excludedStaffKeys: string[];
+  excludedPlayerKeys: string[];
   myEditableKeys: string[];
 } {
   const demoFullHouseholds = buildDemoSpecialEventsBundle().events[0].households;
@@ -161,18 +164,38 @@ function buildDemoUnitsForMode(
   }));
 
   if (responseUnit === "household") {
+    const filteredHouseholds = includePlayers
+      ? baseHouseholds
+      : baseHouseholds
+          .map((hh) => ({
+            ...hh,
+            members: hh.members.filter((m) => m.entityType !== "player"),
+          }))
+          .filter((hh) => hh.members.length > 0);
+    const excludedPlayerKeys = includePlayers
+      ? []
+      : baseHouseholds
+          .filter((hh) => hh.members.every((m) => m.entityType === "player"))
+          .map((hh) => hh.householdKey);
     return {
-      units: baseHouseholds,
+      units: filteredHouseholds,
       excludedStaffKeys: baseHouseholds
         .filter((u) => u.sortCategory === "staff")
         .map((u) => u.householdKey),
-      myEditableKeys: ["hh_p_demo_1"],
+      excludedPlayerKeys,
+      myEditableKeys: filteredHouseholds.some(
+        (u) => u.householdKey === "hh_p_demo_1"
+      )
+        ? ["hh_p_demo_1"]
+        : [],
     };
   }
 
   const effIncludeStaff = responseUnit === "player" ? false : includeStaff;
+  const effIncludePlayers = responseUnit === "player" ? true : includePlayers;
   const units: TeamHouseholdUnit[] = [];
   const excludedStaffKeys: string[] = [];
+  const excludedPlayerKeys: string[] = [];
   const myEditableKeys: string[] = [];
 
   for (const hh of baseHouseholds) {
@@ -187,6 +210,10 @@ function buildDemoUnitsForMode(
     }
     for (const m of hh.members) {
       if (responseUnit === "player" && m.entityType !== "player") continue;
+      if (!effIncludePlayers && m.entityType === "player") {
+        excludedPlayerKeys.push(`ind_p_${m.entityId}`);
+        continue;
+      }
       const key =
         m.entityType === "player" ? `ind_p_${m.entityId}` : `ind_m_${m.entityId}`;
       units.push({
@@ -203,7 +230,7 @@ function buildDemoUnitsForMode(
     }
   }
   units.sort(compareHouseholdsByAiueo);
-  return { units, excludedStaffKeys, myEditableKeys };
+  return { units, excludedStaffKeys, excludedPlayerKeys, myEditableKeys };
 }
 
 function rebuildClientEventFromHouseholds(
@@ -251,6 +278,7 @@ function rebuildClientEventFromHouseholds(
     responseRows: [...existingRows, nextResponseRow],
     mode: ev.mode,
     includeStaff: ev.includeStaff,
+    includePlayers: ev.includePlayers !== false,
     allowCompanions: ev.allowCompanions,
     useFeeCalculation: ev.useFeeCalculation,
     feeTiers: ev.feeTiers,
@@ -749,7 +777,8 @@ function LiffSpecialEventsContent() {
           (buildGoogleMapsEmbedFromUrl(resolvedLocUrl) || undefined);
         const demoUnitsInfo = buildDemoUnitsForMode(
           payload.responseUnit,
-          payload.includeStaff
+          payload.includeStaff,
+          payload.includePlayers
         );
 
         if (isEditing && editingEvent) {
@@ -778,7 +807,9 @@ function LiffSpecialEventsContent() {
                 responseRows: existingRows,
                 mode: payload.mode,
                 includeStaff: payload.includeStaff,
+                includePlayers: payload.includePlayers,
                 excludedStaffHouseholdKeys: demoUnitsInfo.excludedStaffKeys,
+                excludedPlayerHouseholdKeys: demoUnitsInfo.excludedPlayerKeys,
                 allowCompanions: payload.allowCompanions,
                 useFeeCalculation: payload.useFeeCalculation,
                 feeTiers: payload.feeTiers,
@@ -866,7 +897,9 @@ function LiffSpecialEventsContent() {
             responseRows: [],
             mode: payload.mode,
             includeStaff: payload.includeStaff,
+            includePlayers: payload.includePlayers,
             excludedStaffHouseholdKeys: demoUnitsInfo.excludedStaffKeys,
+            excludedPlayerHouseholdKeys: demoUnitsInfo.excludedPlayerKeys,
             allowCompanions: payload.allowCompanions,
             useFeeCalculation: payload.useFeeCalculation,
             feeTiers: payload.feeTiers,
@@ -1269,6 +1302,7 @@ function LiffSpecialEventsContent() {
     interimDeadlineDate: string | null;
     deadlineDate: string | null;
     includeStaff: boolean;
+    includePlayers: boolean;
   }) => {
     if (!finalizingEvent) return;
     setIsSavingEvent(true);
@@ -1296,6 +1330,7 @@ function LiffSpecialEventsContent() {
             interimDeadlineDate: params.interimDeadlineDate,
             deadlineDate: params.deadlineDate,
             includeStaff: params.includeStaff,
+            includePlayers: params.includePlayers,
           }),
         }
       );
@@ -1318,35 +1353,23 @@ function LiffSpecialEventsContent() {
         const resolvedEmbedUrl =
           json.embedMapUrl ??
           (buildGoogleMapsEmbedFromUrl(resolvedLocUrl) || undefined);
-        const demoFullHouseholds =
-          buildDemoSpecialEventsBundle().events[0].households;
-        const baseUnits: TeamHouseholdUnit[] = demoFullHouseholds.map((hh) => ({
-          householdKey: hh.householdKey,
-          householdLabel: hh.householdLabel,
-          sortKana: hh.sortKana,
-          sortCategory: hh.sortCategory,
-          isAllOnLeave: hh.isAllOnLeave,
-          members: hh.memberEntries.map((m) => ({
-            entityType: m.entityType,
-            entityId: m.entityId,
-            name: m.name,
-            roleGroup: m.roleGroup,
-            defaultFeeTierId: m.entityType === "player" ? "player" : "adult",
-          })),
-        }));
-        const excludedStaffKeys = baseUnits
-          .filter((u) => u.sortCategory === "staff")
-          .map((u) => u.householdKey);
+        const demoUnitsInfo = buildDemoUnitsForMode(
+          "household",
+          params.includeStaff,
+          params.includePlayers
+        );
 
         setEvents((prev) =>
           prev.map((ev) => {
             if (ev.id !== finalizingEvent.id) return ev;
             const built = buildSpecialEventHouseholdsAndSummary({
-              units: baseUnits,
+              units: demoUnitsInfo.units,
               responseRows: [],
               mode: "rsvp",
               includeStaff: params.includeStaff,
-              excludedStaffHouseholdKeys: excludedStaffKeys,
+              includePlayers: params.includePlayers,
+              excludedStaffHouseholdKeys: demoUnitsInfo.excludedStaffKeys,
+              excludedPlayerHouseholdKeys: demoUnitsInfo.excludedPlayerKeys,
               allowCompanions: ev.allowCompanions,
               useFeeCalculation: ev.useFeeCalculation,
               feeTiers: ev.feeTiers,
@@ -1382,6 +1405,7 @@ function LiffSpecialEventsContent() {
               deadlineDate: params.deadlineDate,
               deadlineDateLabel: formatDateKeyToJaLabel(params.deadlineDate),
               includeStaff: params.includeStaff,
+              includePlayers: params.includePlayers,
               responseUnit: "household",
               households: built.households,
               summary: built.summary,
@@ -1505,11 +1529,33 @@ function LiffSpecialEventsContent() {
                   🗳️ 日程調整
                 </span>
               )}
-              {!isSurvey && !ev.includeStaff && (
-                <span className="px-2 py-0.5 rounded-md bg-sky-500/20 border border-sky-400/40 text-[10px] font-black text-sky-200">
-                  🏠 ご家庭のみ
-                </span>
-              )}
+              {(() => {
+                const targetMeta = formatSpecialEventTargetAudienceSummary({
+                  mode: ev.mode,
+                  responseUnit: ev.responseUnit,
+                  includeStaff: ev.includeStaff,
+                  includePlayers: ev.includePlayers,
+                });
+                if (
+                  !targetMeta.compactBadgeLabel ||
+                  (isSurvey && ev.responseUnit === "player")
+                ) {
+                  return null;
+                }
+                return (
+                  <span
+                    className={cn(
+                      "px-2 py-0.5 rounded-md border text-[10px] font-black",
+                      targetMeta.tone === "parents_only" ||
+                        targetMeta.tone === "parents_and_staff"
+                        ? "bg-indigo-500/20 border-indigo-400/40 text-indigo-200"
+                        : "bg-sky-500/20 border-sky-400/40 text-sky-200"
+                    )}
+                  >
+                    {targetMeta.compactBadgeLabel}
+                  </span>
+                );
+              })()}
               {ev.resultsVisibility !== "all" && (
                 <span
                   className={cn(
@@ -1581,15 +1627,20 @@ function LiffSpecialEventsContent() {
                       }`
                   : "回答済（欠席）"}
               </span>
-            ) : isSurvey && ev.responseUnit === "player" ? (
-              <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black border bg-slate-800 text-slate-300 border-slate-700">
-                ⚾ 選手対象
-              </span>
-            ) : !ev.includeStaff ? (
-              <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black border bg-slate-800 text-slate-300 border-slate-700">
-                🏠 選手・保護者対象
-              </span>
-            ) : null}
+            ) : (() => {
+              const targetMeta = formatSpecialEventTargetAudienceSummary({
+                mode: ev.mode,
+                responseUnit: ev.responseUnit,
+                includeStaff: ev.includeStaff,
+                includePlayers: ev.includePlayers,
+              });
+              if (targetMeta.tone === "all") return null;
+              return (
+                <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black border bg-slate-800 text-slate-300 border-slate-700">
+                  {targetMeta.nonTargetBadgeLabel}
+                </span>
+              );
+            })()}
           </div>
 
           <div className="flex items-start justify-between gap-2">
@@ -1793,22 +1844,31 @@ function LiffSpecialEventsContent() {
 
           {/* 対象範囲・2段階回答期限（中間・最終日）＆ 会費チップ */}
           <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
-            <span
-              className={cn(
-                "px-2.5 py-1 rounded-lg border font-black",
-                isSurvey && ev.responseUnit === "player"
-                  ? "bg-primary/10 text-primary border-primary/30"
-                  : ev.includeStaff
-                  ? "bg-teal-500/10 text-teal-800 dark:text-teal-300 border-teal-500/30"
-                  : "bg-sky-500/12 text-sky-800 dark:text-sky-300 border border-sky-500/30"
-              )}
-            >
-              {isSurvey && ev.responseUnit === "player"
-                ? "⚾ 対象: 在籍選手（選手ごと）"
-                : ev.includeStaff
-                ? "🧢 対象: 選手・保護者・スタッフ"
-                : "🏠 対象: 選手・保護者ご家庭のみ（スタッフ除く）"}
-            </span>
+            {(() => {
+              const targetMeta = formatSpecialEventTargetAudienceSummary({
+                mode: ev.mode,
+                responseUnit: ev.responseUnit,
+                includeStaff: ev.includeStaff,
+                includePlayers: ev.includePlayers,
+              });
+              return (
+                <span
+                  className={cn(
+                    "px-2.5 py-1 rounded-lg border font-black",
+                    targetMeta.tone === "player_only"
+                      ? "bg-primary/10 text-primary border-primary/30"
+                      : targetMeta.tone === "parents_only" ||
+                        targetMeta.tone === "parents_and_staff"
+                      ? "bg-indigo-500/12 text-indigo-800 dark:text-indigo-300 border-indigo-500/30"
+                      : targetMeta.tone === "family_only"
+                      ? "bg-sky-500/12 text-sky-800 dark:text-sky-300 border-sky-500/30"
+                      : "bg-teal-500/10 text-teal-800 dark:text-teal-300 border-teal-500/30"
+                  )}
+                >
+                  {targetMeta.icon} 対象: {targetMeta.fullLabel}
+                </span>
+              );
+            })()}
             {ev.interimDeadlineDateLabel && (
               <span
                 className={cn(

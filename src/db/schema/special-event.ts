@@ -34,6 +34,9 @@ export const teamSpecialEvents = sqliteTable(
     includeStaff: integer("include_staff", { mode: "boolean" })
       .notNull()
       .default(true), // 🧢 スタッフ（監督・専任コーチ等）を集計対象に含めるか
+    includePlayers: integer("include_players", { mode: "boolean" })
+      .notNull()
+      .default(true), // ⚾ 選手（部員）を集計・出欠対象に含めるか
     allowCompanions: integer("allow_companions", { mode: "boolean" })
       .notNull()
       .default(true),

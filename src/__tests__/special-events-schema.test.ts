@@ -14,6 +14,7 @@ import {
   formatSpecialEventCompactDeadline,
   formatSpecialEventMiniCalendarLabels,
   formatSpecialEventNextDeadlineLabel,
+  formatSpecialEventTargetAudienceSummary,
   formatSpecialEventTickerDeadlineSuffix,
   groupSpecialEventsForDisplay,
   normalizeCandidateDates,
@@ -1615,5 +1616,142 @@ describe("special-events-schema", () => {
     const csv = buildSpecialEventCsvContent(detailMock);
     expect(csv).toContain("あり（エビ・カニ抜き希望）");
     expect(csv).not.toContain("古いメモ");
+  });
+
+  it("excludes players from household members, player-only households, logged-in players, individual units, and saved totals when includePlayers is false", () => {
+    const players = [
+      { id: "p_yamada", name: "山田 翔太", nameKana: "やまだ しょうた", userId: "u_player_yamada" },
+      { id: "p_solo", name: "田中 健太", nameKana: "たなか けんた", userId: "u_player_solo" },
+    ];
+    const teamMembers = [
+      { id: "m_yamada_mom", name: "山田 花子", nameKana: "やまだ はなこ", memberType: "parent", role: "member", userId: "u_mom" },
+      { id: "m_yamada_dad", name: "山田 太郎", nameKana: "やまだ たろう", memberType: "parent", role: "member", userId: "u_dad" },
+      { id: "m_coach", name: "佐藤 監督", nameKana: "さとう かんとく", memberType: "staff", role: "coach", userId: "u_coach" },
+    ];
+    const relations = [
+      { parentId: "m_yamada_mom", childId: "p_yamada" },
+      { parentId: "m_yamada_dad", childId: "p_yamada" },
+    ];
+
+    // 1. 世帯ごと + 選手除外 + スタッフ含む: 山田家は保護者2名のみ残り、保護者未登録の田中選手世帯は除外
+    const hhRes = buildTeamHouseholdUnits({
+      players,
+      teamMembers,
+      relations,
+      candidateUserIds: ["u_mom"],
+      includeStaff: true,
+      includePlayers: false,
+    });
+    expect(hhRes.units.map((u) => u.householdKey)).toEqual([
+      "hh_m_m_coach",
+      "hh_p_p_yamada",
+    ]);
+    const yamadaHh = hhRes.units.find((u) => u.householdKey === "hh_p_p_yamada")!;
+    expect(yamadaHh.members.map((m) => m.name)).toEqual(["山田 花子", "山田 太郎"]);
+    expect(yamadaHh.members.some((m) => m.entityType === "player")).toBe(false);
+    expect(hhRes.myHouseholdKey).toBe("hh_p_p_yamada");
+    expect(hhRes.excludedPlayerHouseholdKeys).toEqual(["hh_p_p_solo"]);
+
+    // 2. 選手本人アカウントでログインした場合、選手除外時は対象外になる
+    const playerCallerRes = buildTeamHouseholdUnits({
+      players,
+      teamMembers,
+      relations,
+      candidateUserIds: ["u_player_yamada"],
+      includeStaff: true,
+      includePlayers: false,
+    });
+    expect(playerCallerRes.myHouseholdKey).toBeNull();
+    expect(playerCallerRes.isCallerExcludedPlayer).toBe(true);
+
+    // 3. 個人ごと + 選手除外 + スタッフ除外: 保護者のみ（山田花子・山田太郎）
+    const indParentsOnly = buildTeamResponseUnits({
+      players,
+      teamMembers,
+      relations,
+      candidateUserIds: ["u_mom"],
+      includeStaff: false,
+      includePlayers: false,
+      responseUnit: "individual",
+    });
+    expect(indParentsOnly.units.map((u) => u.householdKey)).toEqual([
+      "ind_m_m_yamada_dad",
+      "ind_m_m_yamada_mom",
+    ]);
+    expect(indParentsOnly.myEditableHouseholdKeys).toEqual([
+      "ind_m_m_yamada_mom",
+      "ind_m_m_yamada_dad",
+    ]);
+    expect(indParentsOnly.excludedPlayerHouseholdKeys).toEqual([
+      "ind_p_p_solo",
+      "ind_p_p_yamada",
+    ]);
+
+    // 4. 事後に選手除外へ切り替えても、過去保存済みの選手エントリは人数・会費集計から除外され保護者の回答は維持
+    const oldSavedRow: RawSpecialEventResponseRow = {
+      id: "resp_1",
+      specialEventId: "ev_party",
+      householdKey: "hh_p_p_yamada",
+      householdLabel: "山田 家",
+      memberEntriesJson: JSON.stringify([
+        { entityType: "player", entityId: "p_yamada", name: "山田 翔太", roleGroup: "player", status: "present", feeTierId: "player" },
+        { entityType: "member", entityId: "m_yamada_mom", name: "山田 花子", roleGroup: "mother", status: "present", feeTierId: "adult" },
+        { entityType: "member", entityId: "m_yamada_dad", name: "山田 太郎", roleGroup: "father", status: "absent", feeTierId: "adult" },
+      ]),
+      companionsJson: "[]",
+      dateVotesJson: "[]",
+      surveyAnswersJson: "{}",
+      comment: "",
+      feePaid: false,
+      updatedByUserId: "u_mom",
+      updatedByName: "山田 花子",
+      updatedAt: "2026-12-01T00:00:00Z",
+    };
+    const rebuilt = buildSpecialEventHouseholdsAndSummary({
+      units: hhRes.units,
+      responseRows: [oldSavedRow],
+      mode: "rsvp",
+      includeStaff: true,
+      includePlayers: false,
+      excludedPlayerHouseholdKeys: hhRes.excludedPlayerHouseholdKeys,
+      allowCompanions: false,
+      useFeeCalculation: true,
+      feeTiers: DEFAULT_SPECIAL_EVENT_FEE_TIERS,
+      candidateDates: [],
+      questions: [],
+    });
+    const rebuiltYamada = rebuilt.households.find(
+      (h) => h.householdKey === "hh_p_p_yamada"
+    )!;
+    expect(rebuiltYamada.memberEntries.map((m) => m.name)).toEqual([
+      "山田 花子",
+      "山田 太郎",
+    ]);
+    expect(rebuiltYamada.totalHeadcount).toBe(1);
+    expect(rebuilt.summary.totalHeadcount).toBe(1);
+
+    // 5. 対象者ラベルヘルパーの4パターン確認
+    expect(
+      formatSpecialEventTargetAudienceSummary({
+        mode: "rsvp",
+        includeStaff: false,
+        includePlayers: false,
+      })
+    ).toMatchObject({
+      compactBadgeLabel: "👪 保護者のみ",
+      fullLabel: "保護者のみ（選手・スタッフ除く）",
+      tone: "parents_only",
+    });
+    expect(
+      formatSpecialEventTargetAudienceSummary({
+        mode: "rsvp",
+        includeStaff: true,
+        includePlayers: false,
+      })
+    ).toMatchObject({
+      compactBadgeLabel: "👪 選手除く",
+      fullLabel: "保護者・スタッフ（選手除く）",
+      tone: "parents_and_staff",
+    });
   });
 });

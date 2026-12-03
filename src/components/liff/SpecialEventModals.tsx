@@ -67,6 +67,7 @@ import {
   buildSpecialEventTimeRangeLabel,
   compareHouseholdsByAiueo,
   formatDateKeyToJaLabel,
+  formatSpecialEventTargetAudienceSummary,
   formatSurveyQuestionAnswerDisplay,
   getSpecialEventCategoryMeta,
   getSpecialEventResponseUnitMeta,
@@ -178,6 +179,7 @@ export interface UpsertSpecialEventPayload {
   description: string;
   importantNotice: string;
   includeStaff: boolean;
+  includePlayers: boolean;
   allowCompanions: boolean;
   useFeeCalculation: boolean;
   feeTiers: SpecialEventFeeTier[];
@@ -580,6 +582,7 @@ export function CreateOrEditSpecialEventModal({
     "description" | "importantNotice" | null
   >(null);
   const [includeStaff, setIncludeStaff] = useState(true);
+  const [includePlayers, setIncludePlayers] = useState(true);
   const [allowCompanions, setAllowCompanions] = useState(true);
   const [useFeeCalculation, setUseFeeCalculation] = useState(true);
   const [feeTiers, setFeeTiers] = useState<SpecialEventFeeTier[]>(() =>
@@ -645,6 +648,7 @@ export function CreateOrEditSpecialEventModal({
       setDescription(editingEvent.description || "");
       setImportantNotice(editingEvent.importantNotice || "");
       setIncludeStaff(editingEvent.includeStaff !== false);
+      setIncludePlayers(editingEvent.includePlayers !== false);
       setAllowCompanions(editingEvent.allowCompanions);
       setUseFeeCalculation(editingEvent.useFeeCalculation);
       setFeeTiers(
@@ -700,6 +704,7 @@ export function CreateOrEditSpecialEventModal({
       setDescription("");
       setImportantNotice("");
       setIncludeStaff(tpl.includeStaff);
+      setIncludePlayers(tpl.includePlayers !== false);
       setAllowCompanions(tpl.allowCompanions);
       setUseFeeCalculation(tpl.useFeeCalculation);
       setFeeTiers(
@@ -801,6 +806,16 @@ export function CreateOrEditSpecialEventModal({
     );
   };
 
+  const handleSelectIncludePlayers = (nextVal: boolean) => {
+    setIncludePlayers(nextVal);
+    setFeeTiers((prev) =>
+      prev.map((t) => {
+        if (t.id !== "player") return t;
+        return { ...t, enabled: nextVal };
+      })
+    );
+  };
+
   const applyTemplate = (tplId: string) => {
     const tpl = SPECIAL_EVENT_TEMPLATES.find((t) => t.id === tplId);
     if (!tpl) return;
@@ -813,6 +828,7 @@ export function CreateOrEditSpecialEventModal({
     setStartTime(tpl.startTime);
     setEndTime(tpl.endTime);
     setIncludeStaff(tpl.includeStaff);
+    setIncludePlayers(tpl.includePlayers !== false);
     setAllowCompanions(tpl.allowCompanions);
     setUseFeeCalculation(tpl.useFeeCalculation);
     setFeeTiers(
@@ -977,6 +993,8 @@ export function CreateOrEditSpecialEventModal({
       : "household";
     const effectiveIncludeStaff =
       isSurveyMode && effectiveUnit === "player" ? false : includeStaff;
+    const effectiveIncludePlayers =
+      isSurveyMode && effectiveUnit === "player" ? true : includePlayers;
 
     const ok = await onSave(
       {
@@ -998,6 +1016,7 @@ export function CreateOrEditSpecialEventModal({
         description: description.trim(),
         importantNotice: importantNotice.trim(),
         includeStaff: effectiveIncludeStaff,
+        includePlayers: effectiveIncludePlayers,
         allowCompanions: isSurveyMode ? false : allowCompanions,
         useFeeCalculation: isSurveyMode ? false : useFeeCalculation,
         feeTiers: isSurveyMode ? [] : feeTiers,
@@ -1293,46 +1312,112 @@ export function CreateOrEditSpecialEventModal({
             </div>
           )}
 
-          {/* 2C. スタッフを含めるかの選択（選手ごとモード時は非表示） */}
-          {(!isSurveyMode || responseUnit !== "player") && (
-            <div className="space-y-1.5">
-              <label className="text-xs font-black text-foreground block">
-                集計対象メンバー（スタッフを含めるか）
-              </label>
-              <div className="grid grid-cols-2 gap-2 p-1 rounded-2xl bg-muted border border-border">
-                <button
-                  type="button"
-                  onClick={() => handleSelectIncludeStaff(true)}
-                  className={cn(
-                    "py-2 px-2.5 rounded-xl text-xs transition-all cursor-pointer flex flex-col items-center gap-0.5",
-                    includeStaff
-                      ? "bg-card text-foreground font-black border border-teal-500 shadow-xs"
-                      : "text-muted-foreground font-bold border border-transparent"
-                  )}
-                >
-                  <span>🧢 スタッフも含める</span>
-                  <span className="text-[9.5px] opacity-80">
-                    選手・保護者 ＋ 監督・スタッフ
+          {/* 2C. 集計対象メンバー（選手・スタッフをそれぞれ含める／除外する） */}
+          {(!isSurveyMode || responseUnit !== "player") && (() => {
+            const targetPreview = formatSpecialEventTargetAudienceSummary({
+              mode,
+              responseUnit,
+              includeStaff,
+              includePlayers,
+            });
+            return (
+              <div className="space-y-2 rounded-2xl border border-border bg-muted/25 p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs font-black text-foreground">
+                    集計対象メンバー
+                  </label>
+                  <span
+                    className={cn(
+                      "px-2 py-0.5 rounded-full text-[10px] font-black border shrink-0",
+                      targetPreview.tone === "all"
+                        ? "bg-teal-500/12 text-teal-800 dark:text-teal-300 border-teal-500/30"
+                        : targetPreview.tone === "parents_only"
+                        ? "bg-indigo-500/12 text-indigo-800 dark:text-indigo-300 border-indigo-500/30"
+                        : "bg-sky-500/12 text-sky-800 dark:text-sky-300 border-sky-500/30"
+                    )}
+                  >
+                    {targetPreview.icon} {targetPreview.fullLabel}
                   </span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleSelectIncludeStaff(false)}
-                  className={cn(
-                    "py-2 px-2.5 rounded-xl text-xs transition-all cursor-pointer flex flex-col items-center gap-0.5",
-                    !includeStaff
-                      ? "bg-card text-foreground font-black border border-sky-500 shadow-xs"
-                      : "text-muted-foreground font-bold border border-transparent"
-                  )}
-                >
-                  <span>🏠 スタッフを含めない</span>
-                  <span className="text-[9.5px] opacity-80">
-                    選手・保護者ご家庭のみ対象
-                  </span>
-                </button>
+                </div>
+
+                {/* 選手（部員）を含める / 除外する */}
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <span className="text-[11px] font-black text-foreground block">
+                      ⚾ 選手（部員）
+                    </span>
+                    <span className="text-[9.5px] font-bold text-muted-foreground block">
+                      父母会・大人向け行事では「除外する」を選択
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1 p-0.5 rounded-xl bg-muted border border-border shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => handleSelectIncludePlayers(true)}
+                      className={cn(
+                        "h-7 px-2.5 rounded-lg text-[11px] transition-all cursor-pointer",
+                        includePlayers
+                          ? "bg-card text-foreground font-black border border-teal-500 shadow-2xs"
+                          : "text-muted-foreground font-bold border border-transparent"
+                      )}
+                    >
+                      含める
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleSelectIncludePlayers(false)}
+                      className={cn(
+                        "h-7 px-2.5 rounded-lg text-[11px] transition-all cursor-pointer",
+                        !includePlayers
+                          ? "bg-card text-foreground font-black border border-indigo-500 shadow-2xs"
+                          : "text-muted-foreground font-bold border border-transparent"
+                      )}
+                    >
+                      除外する
+                    </button>
+                  </div>
+                </div>
+
+                {/* スタッフ（監督・指導者）を含める / 除外する */}
+                <div className="flex items-center justify-between gap-2 pt-2 border-t border-border/70">
+                  <div className="min-w-0">
+                    <span className="text-[11px] font-black text-foreground block">
+                      🧢 スタッフ（監督・指導者）
+                    </span>
+                    <span className="text-[9.5px] font-bold text-muted-foreground block">
+                      ご家庭のみ対象にしたい場合は「除外する」を選択
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1 p-0.5 rounded-xl bg-muted border border-border shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => handleSelectIncludeStaff(true)}
+                      className={cn(
+                        "h-7 px-2.5 rounded-lg text-[11px] transition-all cursor-pointer",
+                        includeStaff
+                          ? "bg-card text-foreground font-black border border-teal-500 shadow-2xs"
+                          : "text-muted-foreground font-bold border border-transparent"
+                      )}
+                    >
+                      含める
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleSelectIncludeStaff(false)}
+                      className={cn(
+                        "h-7 px-2.5 rounded-lg text-[11px] transition-all cursor-pointer",
+                        !includeStaff
+                          ? "bg-card text-foreground font-black border border-sky-500 shadow-2xs"
+                          : "text-muted-foreground font-bold border border-transparent"
+                      )}
+                    >
+                      除外する
+                    </button>
+                  </div>
+                </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           {/* 2D. 🔒 結果・集計・まとめの参照権限（プライバシー・セキュリティ設定） */}
           <div className="space-y-2 rounded-2xl border border-border bg-muted/25 p-3">
@@ -4426,9 +4511,12 @@ export function SpecialEventResponsesSummaryModal({
               {isSurveyMode
                 ? `📊 アンケート集計（${unitMeta.icon} ${unitMeta.shortLabel}）`
                 : `📊 幹事・集計ダッシュボード（${
-                    event.includeStaff
-                      ? "🧢 スタッフ含む"
-                      : "🏠 選手・保護者ご家庭のみ"
+                    formatSpecialEventTargetAudienceSummary({
+                      mode: event.mode,
+                      responseUnit: event.responseUnit,
+                      includeStaff: event.includeStaff,
+                      includePlayers: event.includePlayers,
+                    }).dashboardLabel
                   }）`}
             </span>
             <h2 className="text-sm font-black text-white truncate">
@@ -5178,6 +5266,7 @@ interface FinalizeCandidateDateModalProps {
     interimDeadlineDate: string | null;
     deadlineDate: string | null;
     includeStaff: boolean;
+    includePlayers: boolean;
   }) => Promise<void>;
 }
 
@@ -5198,6 +5287,7 @@ export function FinalizeCandidateDateModal({
   const [interimDeadlineDate, setInterimDeadlineDate] = useState("");
   const [deadlineDate, setDeadlineDate] = useState("");
   const [includeStaff, setIncludeStaff] = useState(true);
+  const [includePlayers, setIncludePlayers] = useState(true);
 
   useEffect(() => {
     setMounted(true);
@@ -5220,6 +5310,7 @@ export function FinalizeCandidateDateModal({
     setInterimDeadlineDate(event.interimDeadlineDate || "");
     setDeadlineDate(event.deadlineDate || "");
     setIncludeStaff(event.includeStaff !== false);
+    setIncludePlayers(event.includePlayers !== false);
   }, [event, isOpen]);
 
   if (!mounted || !isOpen || !event) return null;
@@ -5430,35 +5521,71 @@ export function FinalizeCandidateDateModal({
             />
           </div>
 
-          <div className="space-y-1">
+          <div className="space-y-2 rounded-xl border border-border bg-muted/25 p-2.5">
             <label className="text-[11px] font-black text-foreground block">
               本出欠の対象メンバー
             </label>
-            <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-muted border border-border">
-              <button
-                type="button"
-                onClick={() => setIncludeStaff(true)}
-                className={cn(
-                  "py-1.5 px-2 rounded-lg text-[11px] transition-all cursor-pointer",
-                  includeStaff
-                    ? "bg-card text-foreground font-black border border-teal-500 shadow-2xs"
-                    : "text-muted-foreground font-bold border border-transparent"
-                )}
-              >
-                🧢 スタッフも含める
-              </button>
-              <button
-                type="button"
-                onClick={() => setIncludeStaff(false)}
-                className={cn(
-                  "py-1.5 px-2 rounded-lg text-[11px] transition-all cursor-pointer",
-                  !includeStaff
-                    ? "bg-card text-foreground font-black border border-sky-500 shadow-2xs"
-                    : "text-muted-foreground font-bold border border-transparent"
-                )}
-              >
-                🏠 スタッフを含めない
-              </button>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-black text-foreground">
+                ⚾ 選手（部員）
+              </span>
+              <div className="grid grid-cols-2 gap-1 p-0.5 rounded-xl bg-muted border border-border shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setIncludePlayers(true)}
+                  className={cn(
+                    "py-1 px-2.5 rounded-lg text-[11px] transition-all cursor-pointer",
+                    includePlayers
+                      ? "bg-card text-foreground font-black border border-teal-500 shadow-2xs"
+                      : "text-muted-foreground font-bold border border-transparent"
+                  )}
+                >
+                  含める
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIncludePlayers(false)}
+                  className={cn(
+                    "py-1 px-2.5 rounded-lg text-[11px] transition-all cursor-pointer",
+                    !includePlayers
+                      ? "bg-card text-foreground font-black border border-indigo-500 shadow-2xs"
+                      : "text-muted-foreground font-bold border border-transparent"
+                  )}
+                >
+                  除外する
+                </button>
+              </div>
+            </div>
+            <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-border/70">
+              <span className="text-[11px] font-black text-foreground">
+                🧢 スタッフ（監督・指導者）
+              </span>
+              <div className="grid grid-cols-2 gap-1 p-0.5 rounded-xl bg-muted border border-border shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setIncludeStaff(true)}
+                  className={cn(
+                    "py-1 px-2.5 rounded-lg text-[11px] transition-all cursor-pointer",
+                    includeStaff
+                      ? "bg-card text-foreground font-black border border-teal-500 shadow-2xs"
+                      : "text-muted-foreground font-bold border border-transparent"
+                  )}
+                >
+                  含める
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIncludeStaff(false)}
+                  className={cn(
+                    "py-1 px-2.5 rounded-lg text-[11px] transition-all cursor-pointer",
+                    !includeStaff
+                      ? "bg-card text-foreground font-black border border-sky-500 shadow-2xs"
+                      : "text-muted-foreground font-bold border border-transparent"
+                  )}
+                >
+                  除外する
+                </button>
+              </div>
             </div>
           </div>
 
@@ -5564,6 +5691,7 @@ export function FinalizeCandidateDateModal({
                 interimDeadlineDate: interimDeadlineDate || null,
                 deadlineDate: deadlineDate || null,
                 includeStaff,
+                includePlayers,
               });
             }}
             className="flex-1 h-11 rounded-xl bg-primary hover:bg-primary/90 disabled:opacity-50 text-primary-foreground text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer"
