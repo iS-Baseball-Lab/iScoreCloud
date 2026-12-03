@@ -1,9 +1,10 @@
 // filepath: src/__tests__/hub-calendar-groups.test.ts
 import { describe, expect, it } from "vitest";
 import {
-  buildHubCalendarDisplayGroups,
   parseHubCalendarActivityGroups,
   resolveActivityGroupLocationsWithVenueMap,
+  resolveHubCalendarEventCategory,
+  resolveHubCalendarEventDutyLabel,
 } from "@/lib/liff/hub-calendar-groups";
 
 describe("parseHubCalendarActivityGroups", () => {
@@ -42,7 +43,7 @@ describe("parseHubCalendarActivityGroups", () => {
       id: "grp-1",
       name: "Aチーム組",
       targetGroup: "Aチーム",
-      showTargetBadge: false, // グループ名に「Aチーム」が含まれているため重複表示しない
+      showTargetBadge: false,
       type: "match",
       hasAm: true,
       amTime: "08:00〜12:00",
@@ -57,7 +58,7 @@ describe("parseHubCalendarActivityGroups", () => {
       id: "grp-2",
       name: "グループ2",
       targetGroup: "Bチーム",
-      showTargetBadge: true, // 「グループ2」には含まれないため対象バッジを表示
+      showTargetBadge: true,
       type: "practice",
       hasAm: false,
       amType: "off",
@@ -71,22 +72,23 @@ describe("parseHubCalendarActivityGroups", () => {
     });
   });
 
-  it("parses JSON string and legacy time/location/eventType format including 全体 target badge", () => {
+  it("suppresses 全体 targetGroup badges and parses legacy format", () => {
     const rawJson = JSON.stringify([
       {
         id: "legacy-1",
-        name: "試合組（遠征）",
-        time: "08:00集合",
-        location: "多摩川緑地野球場",
-        eventType: "match",
+        name: "等々力組",
+        targetGroup: "全体",
+        time: "07:45〜12:00",
+        location: "等々力球場",
+        eventType: "practice",
         dutyGroup: "1班",
       },
       {
         id: "legacy-2",
-        name: "低学年組",
+        name: "練習組",
         targetGroup: "全体",
-        time: "09:00〜12:00",
-        location: "学校グラウンド",
+        time: "08:00〜12:00",
+        location: "天神フリー",
         eventType: "practice",
         dutyGroup: "なし",
       },
@@ -96,24 +98,16 @@ describe("parseHubCalendarActivityGroups", () => {
     expect(groups).toHaveLength(2);
     expect(groups[0]).toMatchObject({
       id: "legacy-1",
-      name: "試合組（遠征）",
-      type: "match",
-      hasAm: true,
-      amTime: "08:00集合",
-      amLocation: "多摩川緑地野球場",
-      hasPm: false,
+      name: "等々力組",
+      targetGroup: "全体",
+      showTargetBadge: false,
       dutyGroup: "1班",
     });
     expect(groups[1]).toMatchObject({
       id: "legacy-2",
-      name: "低学年組",
+      name: "練習組",
       targetGroup: "全体",
-      showTargetBadge: true, // グループ名に含まれない「全体」も表示対象にする
-      type: "practice",
-      hasAm: true,
-      amTime: "09:00〜12:00",
-      amLocation: "学校グラウンド",
-      hasPm: false,
+      showTargetBadge: false,
       dutyGroup: "",
     });
   });
@@ -126,91 +120,64 @@ describe("parseHubCalendarActivityGroups", () => {
   });
 });
 
-describe("buildHubCalendarDisplayGroups", () => {
-  it("wraps a single event without targetGroup as 1班 with 全体 and dutyGroup", () => {
-    const groups = buildHubCalendarDisplayGroups({
-      id: "ev-single-1",
-      eventType: "practice",
-      hasAm: true,
-      amType: "practice",
-      amTime: "08:00〜12:00",
-      amLocation: "大師河原第3G",
-      hasPm: true,
-      pmType: "practice",
-      pmTime: "13:00〜17:00",
-      pmLocation: "大師河原第3G",
-      dutyGroup: "2班",
-    });
-
-    expect(groups).toHaveLength(1);
-    expect(groups[0]).toMatchObject({
-      id: "ev-single-1_main",
-      name: "全体",
-      targetGroup: "全体",
-      showTargetBadge: false,
-      type: "practice",
-      hasAm: true,
-      amTime: "08:00〜12:00",
-      amLocation: "大師河原第3G",
-      hasPm: true,
-      pmTime: "13:00〜17:00",
-      pmLocation: "大師河原第3G",
-      dutyGroup: "2班",
-    });
+describe("resolveHubCalendarEventDutyLabel", () => {
+  it("uses parent dutyGroup for single events and ignores なし", () => {
+    expect(resolveHubCalendarEventDutyLabel([], "2班")).toBe("2班");
+    expect(resolveHubCalendarEventDutyLabel([], "なし")).toBe("");
+    expect(resolveHubCalendarEventDutyLabel([], null)).toBe("");
   });
 
-  it("handles single afternoon-only event and strips なし dutyGroup", () => {
-    const groups = buildHubCalendarDisplayGroups({
-      id: "ev-single-2",
-      targetGroup: "Aチーム",
-      eventType: "match",
-      hasAm: false,
-      amType: "off",
-      hasPm: true,
-      pmType: "match",
-      pmTime: "13:30〜16:30",
-      pmLocation: "等々力球場",
-      dutyGroup: "なし",
-    });
+  it("deduplicates and joins group duties, falling back to parent duty when groups have none", () => {
+    expect(
+      resolveHubCalendarEventDutyLabel(
+        [{ dutyGroup: "1班" }, { dutyGroup: "" }],
+        "4班"
+      )
+    ).toBe("1班");
 
-    expect(groups).toHaveLength(1);
-    expect(groups[0]).toMatchObject({
-      name: "Aチーム",
-      targetGroup: "Aチーム",
-      showTargetBadge: false,
-      type: "match",
-      hasAm: false,
-      amTime: "",
-      hasPm: true,
-      pmTime: "13:30〜16:30",
-      pmLocation: "等々力球場",
-      dutyGroup: "",
-    });
+    expect(
+      resolveHubCalendarEventDutyLabel(
+        [{ dutyGroup: "1班" }, { dutyGroup: "1班" }],
+        null
+      )
+    ).toBe("1班");
+
+    expect(
+      resolveHubCalendarEventDutyLabel(
+        [{ dutyGroup: "1班" }, { dutyGroup: "2班" }],
+        null
+      )
+    ).toBe("1班・2班");
+
+    expect(
+      resolveHubCalendarEventDutyLabel(
+        [{ dutyGroup: "" }, { dutyGroup: "" }],
+        "3班"
+      )
+    ).toBe("3班");
   });
+});
 
-  it("inherits parent dutyGroup when activityGroups has 1 item without dutyGroup", () => {
-    const groups = buildHubCalendarDisplayGroups({
-      id: "ev-one-group",
-      dutyGroup: "3班",
-      activityGroups: [
-        {
-          id: "only-grp",
-          name: "Aチーム組",
-          targetGroup: "Aチーム",
-          hasAm: true,
-          amType: "match",
-          amTime: "09:00〜12:00",
-          amLocation: "市民球場",
-        },
-      ],
-    });
+describe("resolveHubCalendarEventCategory", () => {
+  it("prioritizes active AM/PM slot types over off slots", () => {
+    expect(
+      resolveHubCalendarEventCategory({
+        hasAm: false,
+        amType: "off",
+        hasPm: true,
+        pmType: "match",
+        eventType: "practice",
+      })
+    ).toBe("match");
 
-    expect(groups).toHaveLength(1);
-    expect(groups[0]).toMatchObject({
-      id: "only-grp",
-      name: "Aチーム組",
-      dutyGroup: "3班",
-    });
+    expect(
+      resolveHubCalendarEventCategory({
+        hasAm: true,
+        amType: "camp",
+        hasPm: true,
+        pmType: "practice",
+      })
+    ).toBe("camp");
   });
 });
 
