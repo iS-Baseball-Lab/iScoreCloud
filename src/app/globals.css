@@ -3,7 +3,11 @@
 /* =======================================================
    ⚾️ 1. TAILWIND IMPORTS & CONFIG
    ======================================================= */
-@import "tailwindcss";
+@import "tailwindcss" source("../");
+@source not "../__tests__";
+@source not "../api";
+@source not "../db";
+@source not "../worker.ts";
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 

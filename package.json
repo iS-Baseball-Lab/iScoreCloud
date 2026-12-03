@@ -64,7 +64,7 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
-    "build": "next build && node scripts/fix-next-export-segments.mjs",
+    "build": "next build && node scripts/fix-next-export-segments.mjs && node scripts/inline-public-css.mjs",
     "start": "next start",
     "lint": "next lint",
     "test": "vitest run",
