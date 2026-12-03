@@ -149,6 +149,9 @@ const TARGET_BADGES = [
   "アプリDL・新パスワード不要",
 ] as const;
 
+const HERO_PHOTO_MELT_MASK =
+  "linear-gradient(to bottom, rgba(0,0,0,1) 0%, rgba(0,0,0,0.96) 56%, rgba(0,0,0,0.55) 82%, rgba(0,0,0,0.16) 94%, rgba(0,0,0,0) 100%)";
+
 export default function LandingPage() {
   const [config, setConfig] = useState<LineMiniAppConfig>(() =>
     getCachedLineMiniAppConfig()
@@ -192,119 +195,145 @@ export default function LandingPage() {
 
   return (
     <PublicWebLayoutShell>
-      {/* 1. センターヒーロー：サービス紹介 ＋ LINEミニアプリ起動 ＆ 2次元コード */}
-      <section className="max-w-4xl mx-auto px-4 sm:px-6 pt-10 pb-14 sm:pt-16 sm:pb-20 text-center space-y-8 sm:space-y-10">
-        <div className="space-y-4 sm:space-y-5">
-          <p className="text-xs font-black tracking-[0.22em] uppercase text-primary">
-            BASEBALL SCOREBOOK &amp; TEAM MANAGEMENT
-          </p>
-
-          <h1 className="text-3xl sm:text-5xl font-black tracking-tight leading-[1.18] text-foreground">
-            野球の記録も、チーム運営も。
-            <span className="block mt-1.5 text-primary">
-              LINEひとつで、美しく完結。
-            </span>
-          </h1>
-
-          <p className="text-sm sm:text-base font-medium leading-relaxed text-muted-foreground max-w-2xl mx-auto">
-            学童野球から中学・草野球チームまで支えるオールインワン運営プラットフォーム「iScoreCloud」。
-            伝統の早稲田式スコア清書・AI読取・LINE試合速報から、出欠・遠征配車・選手名鑑・写真共有まで、いつものLINEミニアプリですぐに始められます。
-          </p>
-
-          <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-            {TARGET_BADGES.map((label) => (
-              <span
-                key={label}
-                className="px-3 py-1 rounded-full bg-card border border-border text-[11px] sm:text-xs font-black text-foreground shadow-2xs"
-              >
-                {label}
-              </span>
-            ))}
-          </div>
+      {/* 1. センターヒーロー：専用ナイター球場背景 × A-3 ダークネイビー帯 ＋ LINEミニアプリ起動 ＆ 2次元コード */}
+      <section className="relative overflow-hidden bg-[#0b1120]">
+        {/* 専用ナイター球場フォトレイヤー（下方向へ段階透過で自然に背景へ溶け込ませる） */}
+        <div
+          aria-hidden="true"
+          className="absolute inset-0 pointer-events-none select-none overflow-hidden"
+        >
+          <img
+            src="/hero-bg-stadium.webp"
+            alt=""
+            width={1376}
+            height={768}
+            decoding="async"
+            fetchPriority="high"
+            style={{
+              WebkitMaskImage: HERO_PHOTO_MELT_MASK,
+              maskImage: HERO_PHOTO_MELT_MASK,
+            }}
+            className="w-full h-full object-cover object-[center_42%] opacity-90"
+          />
+          <div className="absolute inset-0 bg-[#0b1120]/30" />
         </div>
 
-        {/* 中央メインカード：LINEミニアプリ起動ボタン ＋ 2次元コード（A-3 ソリッド規格 × 公式ワードマーク準拠） */}
-        <div className="max-w-md mx-auto rounded-2xl border border-border bg-card shadow-sm overflow-hidden text-left">
-          <div className="bg-[#0f172a] text-slate-50 border-b-[3px] border-[#06C755] px-6 py-4 flex items-center justify-between gap-5">
-            <LineMiniAppWordmarkImg variant="white" heightPx={18} />
-            <span className="px-2.5 py-0.5 rounded-md bg-slate-800 border border-slate-700 text-[10px] font-black text-slate-200 shrink-0">
-              無料・DL不要
-            </span>
+        <div className="relative z-10 max-w-4xl mx-auto px-4 sm:px-6 pt-10 pb-14 sm:pt-16 sm:pb-20 text-center space-y-8 sm:space-y-10">
+          <div className="space-y-4 sm:space-y-5">
+            <p className="text-xs font-black tracking-[0.22em] uppercase text-sky-400">
+              BASEBALL SCOREBOOK &amp; TEAM MANAGEMENT
+            </p>
+
+            <h1 className="text-3xl sm:text-5xl font-black tracking-tight leading-[1.18] text-white">
+              野球の記録も、チーム運営も。
+              <span className="block mt-1.5 text-sky-400">
+                LINEひとつで、美しく完結。
+              </span>
+            </h1>
+
+            <p className="text-sm sm:text-base font-medium leading-relaxed text-slate-200 max-w-2xl mx-auto">
+              学童野球から中学・草野球チームまで支えるオールインワン運営プラットフォーム「iScoreCloud」。
+              伝統の早稲田式スコア清書・AI読取・LINE試合速報から、出欠・遠征配車・選手名鑑・写真共有まで、いつものLINEミニアプリですぐに始められます。
+            </p>
+
+            <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+              {TARGET_BADGES.map((label) => (
+                <span
+                  key={label}
+                  className="px-3 py-1 rounded-full bg-[#0f172a] border border-slate-700 text-[11px] sm:text-xs font-black text-slate-100 shadow-2xs"
+                >
+                  {label}
+                </span>
+              ))}
+            </div>
           </div>
 
-          <div className="p-6 sm:p-7 flex flex-col items-center text-center space-y-6">
-            {/* 1. LINEリンクボタン */}
-            <div className="w-full space-y-2">
-              <a
-                href={lineLaunchUrl}
-                id="launch-line-miniapp-btn"
-                className="w-full h-14 px-6 rounded-2xl bg-[#06C755] hover:bg-[#05b34c] text-white font-black text-base flex items-center justify-center gap-2 shadow-sm active:scale-[0.98] transition-all"
-              >
-                <span>LINEミニアプリを開く</span>
-                <ArrowUpRight className="w-4 h-4 shrink-0" />
-              </a>
-              <p className="text-[11px] font-bold text-muted-foreground">
-                スマートフォンからはボタンタップでそのままLINEが起動します
-              </p>
-            </div>
-
-            {/* 区切り線 */}
-            <div className="w-full flex items-center gap-3">
-              <div className="h-px flex-1 bg-border" />
-              <span className="text-[11px] font-black tracking-wider text-muted-foreground">
-                PCからは2次元コードで開く
+          {/* 中央メインカード：LINEミニアプリ起動ボタン ＋ 2次元コード（A-3 ソリッド規格 × 公式ワードマーク準拠） */}
+          <div className="max-w-md mx-auto rounded-2xl border border-slate-700/80 dark:border-border bg-card shadow-xl overflow-hidden text-left">
+            <div className="bg-[#0f172a] text-slate-50 border-b-[3px] border-[#06C755] px-6 py-4 flex items-center justify-between gap-5">
+              <LineMiniAppWordmarkImg variant="white" heightPx={18} />
+              <span className="px-2.5 py-0.5 rounded-md bg-slate-800 border border-slate-700 text-[10px] font-black text-slate-200 shrink-0">
+                無料・DL不要
               </span>
-              <div className="h-px flex-1 bg-border" />
             </div>
 
-            {/* 2. 中央2次元コード表示（外部API通信ゼロ・アプリ内SVG即時生成） */}
-            <div className="flex flex-col items-center space-y-3 w-full">
-              <div className="rounded-2xl border-2 border-slate-200 dark:border-slate-700 bg-white p-3 shadow-xs flex items-center justify-center w-48 h-48">
-                {!configResolved ? (
-                  <div className="w-full h-full rounded-xl bg-slate-100 animate-pulse" />
-                ) : (
-                  <QrCodeSvg
-                    value={targets.qrTargetUrl}
-                    size={164}
-                    alt="iScoreCloud LINEミニアプリ 2次元コード"
-                    className="w-[164px] h-[164px]"
-                  />
-                )}
+            <div className="p-6 sm:p-7 flex flex-col items-center text-center space-y-6">
+              {/* 1. LINEリンクボタン */}
+              <div className="w-full space-y-2">
+                <a
+                  href={lineLaunchUrl}
+                  id="launch-line-miniapp-btn"
+                  className="w-full h-14 px-6 rounded-2xl bg-[#06C755] hover:bg-[#05b34c] text-white font-black text-base flex items-center justify-center gap-2 shadow-sm active:scale-[0.98] transition-all"
+                >
+                  <span>LINEミニアプリを開く</span>
+                  <ArrowUpRight className="w-4 h-4 shrink-0" />
+                </a>
+                <p className="text-[11px] font-bold text-muted-foreground">
+                  スマートフォンからはボタンタップでそのままLINEが起動します
+                </p>
               </div>
 
-              <p className="text-xs font-bold text-muted-foreground leading-relaxed">
-                スマホのカメラ または LINEのQRコードリーダーで
-                <br />
-                読み取るとLINEミニアプリが起動します
-              </p>
+              {/* 区切り線 */}
+              <div className="w-full flex items-center gap-3">
+                <div className="h-px flex-1 bg-border" />
+                <span className="text-[11px] font-black tracking-wider text-muted-foreground">
+                  PCからは2次元コードで開く
+                </span>
+                <div className="h-px flex-1 bg-border" />
+              </div>
 
-              <button
-                type="button"
-                id="copy-miniapp-url-btn"
-                onClick={handleCopyUrl}
-                className="h-9 px-3.5 rounded-xl border border-border bg-muted hover:bg-muted/80 text-foreground font-bold text-xs inline-flex items-center gap-1.5 transition-colors cursor-pointer"
-              >
-                {isCopied ? (
-                  <>
-                    <Check className="w-3.5 h-3.5 text-[#06C755]" />
-                    <span>URLをコピーしました</span>
-                  </>
-                ) : (
-                  <>
-                    <Copy className="w-3.5 h-3.5 text-muted-foreground" />
-                    <span>ミニアプリのリンクをコピー</span>
-                  </>
-                )}
-              </button>
+              {/* 2. 中央2次元コード表示（外部API通信ゼロ・アプリ内SVG即時生成） */}
+              <div className="flex flex-col items-center space-y-3 w-full">
+                <div className="rounded-2xl border-2 border-slate-200 dark:border-slate-700 bg-white p-3 shadow-xs flex items-center justify-center w-48 h-48">
+                  {!configResolved ? (
+                    <div className="w-full h-full rounded-xl bg-slate-100 animate-pulse" />
+                  ) : (
+                    <QrCodeSvg
+                      value={targets.qrTargetUrl}
+                      size={164}
+                      alt="iScoreCloud LINEミニアプリ 2次元コード"
+                      className="w-[164px] h-[164px]"
+                    />
+                  )}
+                </div>
+
+                <p className="text-xs font-bold text-muted-foreground leading-relaxed">
+                  スマホのカメラ または LINEのQRコードリーダーで
+                  <br />
+                  読み取るとLINEミニアプリが起動します
+                </p>
+
+                <button
+                  type="button"
+                  id="copy-miniapp-url-btn"
+                  onClick={handleCopyUrl}
+                  className="h-9 px-3.5 rounded-xl border border-border bg-muted hover:bg-muted/80 text-foreground font-bold text-xs inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  {isCopied ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 text-[#06C755]" />
+                      <span>URLをコピーしました</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5 text-muted-foreground" />
+                      <span>ミニアプリのリンクをコピー</span>
+                    </>
+                  )}
+                </button>
+              </div>
             </div>
           </div>
         </div>
+
+        {/* A-3 規格に統一した下端 3px プライマリーカラー区切りバー */}
+        <div aria-hidden="true" className="relative z-10 h-[3px] w-full bg-primary" />
       </section>
 
       {/* 2. 4つの主要領域セクション（最新機能網羅） */}
       <section
         id="features"
-        className="border-t border-border bg-background py-12 sm:py-20"
+        className="bg-background py-12 sm:py-20"
       >
         <div className="max-w-5xl mx-auto px-4 sm:px-6 space-y-8 sm:space-y-10">
           <div className="text-center space-y-2.5">
