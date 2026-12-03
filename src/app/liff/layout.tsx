@@ -1,12 +1,26 @@
 // filepath: src/app/liff/layout.tsx
 import React from "react";
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { LiffProvider } from "@/components/liff/LiffProvider";
 import { LiffMainShell } from "@/components/liff/LiffMainShell";
 
+const LIFF_TITLE = "iScoreCloud LINEミニアプリ";
+const LIFF_DESCRIPTION =
+  "LINEで出欠回答・配車表・予定確認・試合動画がサクサク確認できる草野球・学童野球チーム向けミニアプリ「iScoreCloud LINEミニアプリ」";
+
 export const metadata: Metadata = {
-  title: "iScoreCloud LINEミニアプリ",
-  description: "LINEで出欠回答・配車表・予定確認・試合動画がサクサク確認できる草野球・学童野球チーム向けミニアプリ「iScoreCloud LINEミニアプリ」",
+  title: {
+    absolute: LIFF_TITLE,
+  },
+  description: LIFF_DESCRIPTION,
+  robots: {
+    index: false,
+    follow: false,
+    googleBot: {
+      index: false,
+      follow: false,
+    },
+  },
   icons: {
     icon: [
       { url: "/favicon.ico?v=3", sizes: "any" },
@@ -20,24 +34,37 @@ export const metadata: Metadata = {
     ],
   },
   openGraph: {
-    title: "iScoreCloud LINEミニアプリ",
-    description: "LINEで出欠回答・配車表・予定確認・試合動画がサクサク確認できる草野球・学童野球チーム向けミニアプリ",
-    siteName: "iScoreCloud LINEミニアプリ",
+    title: LIFF_TITLE,
+    description:
+      "LINEで出欠回答・配車表・予定確認・試合動画がサクサク確認できる草野球・学童野球チーム向けミニアプリ",
+    siteName: LIFF_TITLE,
+    locale: "ja_JP",
     type: "website",
     images: [
       {
         url: "/channel-icon-640x640.png?v=3",
         width: 640,
         height: 640,
-        alt: "iScoreCloud LINEミニアプリ",
+        alt: LIFF_TITLE,
       },
     ],
   },
   twitter: {
     card: "summary",
-    title: "iScoreCloud LINEミニアプリ",
+    title: LIFF_TITLE,
+    description:
+      "LINEで出欠回答・配車表・予定確認・試合動画がサクサク確認できる草野球・学童野球チーム向けミニアプリ",
     images: ["/channel-icon-640x640.png?v=3"],
   },
+};
+
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  maximumScale: 1,
+  userScalable: false,
+  viewportFit: "cover",
+  themeColor: "#0f172a",
 };
 
 export default function LiffLayout({

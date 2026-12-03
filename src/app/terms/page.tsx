@@ -1,15 +1,67 @@
 // filepath: src/app/terms/page.tsx
-"use client";
-
 import React from "react";
+import type { Metadata } from "next";
 import Link from "next/link";
 import { ArrowLeft, Scale } from "lucide-react";
 import { PublicWebLayoutShell } from "@/components/common/PublicWebShell";
 import { TermsDocumentContent } from "@/components/legal/LegalDocumentContents";
+import {
+  buildBreadcrumbJsonLd,
+  OG_IMAGE_ALT,
+  OG_IMAGE_HEIGHT,
+  OG_IMAGE_PATH,
+  OG_IMAGE_WIDTH,
+  serializeJsonLd,
+  SITE_NAME,
+  SITE_URL,
+} from "@/lib/seo";
+
+const PAGE_TITLE = "サービス利用規約";
+const PAGE_DESCRIPTION =
+  "iScoreCloud（LINEミニアプリ・Webサービス）のご利用条件、禁止事項、免責事項およびチームデータの取扱いに関する利用規約です。";
+
+export const metadata: Metadata = {
+  title: PAGE_TITLE,
+  description: PAGE_DESCRIPTION,
+  alternates: {
+    canonical: "/terms",
+  },
+  openGraph: {
+    title: `${PAGE_TITLE} | ${SITE_NAME}`,
+    description: PAGE_DESCRIPTION,
+    url: `${SITE_URL}/terms`,
+    siteName: SITE_NAME,
+    locale: "ja_JP",
+    type: "article",
+    images: [
+      {
+        url: OG_IMAGE_PATH,
+        width: OG_IMAGE_WIDTH,
+        height: OG_IMAGE_HEIGHT,
+        alt: OG_IMAGE_ALT,
+      },
+    ],
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: `${PAGE_TITLE} | ${SITE_NAME}`,
+    description: PAGE_DESCRIPTION,
+    images: [OG_IMAGE_PATH],
+  },
+};
 
 export default function WebTermsPage() {
+  const breadcrumbJsonLd = buildBreadcrumbJsonLd([
+    { name: "トップページ", path: "/" },
+    { name: PAGE_TITLE, path: "/terms" },
+  ]);
+
   return (
     <PublicWebLayoutShell>
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: serializeJsonLd(breadcrumbJsonLd) }}
+      />
       <div className="max-w-3xl mx-auto px-4 sm:px-6 py-8 sm:py-12 space-y-5">
         <div className="flex items-center justify-between gap-3 flex-wrap">
           <Link

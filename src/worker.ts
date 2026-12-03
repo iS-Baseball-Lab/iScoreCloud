@@ -328,7 +328,19 @@ export default {
     if (contentType.includes('text/html') || url.pathname.endsWith('.txt')) {
       const headers = new Headers(assetRes.headers)
       applySecurityHeaders(headers, isHttps)
-      headers.set('Cache-Control', 'no-cache, no-store, must-revalidate')
+      const isPublicStaticHtml =
+        contentType.includes('text/html') &&
+        (url.pathname === '/' ||
+          url.pathname === '/terms' ||
+          url.pathname === '/privacy')
+      const isRobotsTxt = url.pathname === '/robots.txt'
+      if (isRobotsTxt) {
+        headers.set('Cache-Control', 'public, max-age=3600, stale-while-revalidate=86400')
+      } else if (isPublicStaticHtml) {
+        headers.set('Cache-Control', 'public, max-age=0, must-revalidate')
+      } else {
+        headers.set('Cache-Control', 'no-cache, no-store, must-revalidate')
+      }
       return new Response(assetRes.body, {
         status: assetRes.status,
         statusText: assetRes.statusText,

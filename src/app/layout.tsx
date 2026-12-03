@@ -7,13 +7,42 @@ import { Toaster } from "sonner";
 import { ThemeProvider } from "@/components/providers/theme-provider";
 import { DensityProvider } from "@/components/providers/density-provider";
 
+import {
+  DEFAULT_DESCRIPTION,
+  DEFAULT_TITLE,
+  OG_IMAGE_ALT,
+  OG_IMAGE_HEIGHT,
+  OG_IMAGE_PATH,
+  OG_IMAGE_WIDTH,
+  PUBLISHER_NAME,
+  SITE_NAME,
+  SITE_URL,
+} from "@/lib/seo";
+
 const inter = Inter({ subsets: ["latin"], variable: "--font-sans" });
 
 export const metadata: Metadata = {
-  metadataBase: new URL("https://iscorecloud.com"),
-  title: "iScoreCloud | LINEで完結する野球スコアブック＆チーム運営",
-  description:
-    "スマホ片手のベンチ入力から伝統的な早稲田式スコアブックの清書出力、出欠・配車・1球速報まで。いつものLINEミニアプリで完結する草野球・学童野球チーム向けプラットフォーム。",
+  metadataBase: new URL(SITE_URL),
+  title: {
+    default: DEFAULT_TITLE,
+    template: `%s | ${SITE_NAME}`,
+  },
+  description: DEFAULT_DESCRIPTION,
+  applicationName: SITE_NAME,
+  authors: [{ name: PUBLISHER_NAME, url: SITE_URL }],
+  creator: PUBLISHER_NAME,
+  publisher: PUBLISHER_NAME,
+  robots: {
+    index: true,
+    follow: true,
+    googleBot: {
+      index: true,
+      follow: true,
+      "max-image-preview": "large",
+      "max-snippet": -1,
+      "max-video-preview": -1,
+    },
+  },
   icons: {
     icon: [
       { url: "/favicon.ico?v=3", sizes: "any" },
@@ -27,24 +56,26 @@ export const metadata: Metadata = {
     ],
   },
   openGraph: {
-    title: "iScoreCloud | LINEで完結する野球スコアブック＆チーム運営",
-    description:
-      "LINEで出欠回答・配車表・予定確認・試合動画・早稲田式清書スコアブックが完結する野球チーム運営アプリ",
-    siteName: "iScoreCloud",
+    title: DEFAULT_TITLE,
+    description: DEFAULT_DESCRIPTION,
+    url: SITE_URL,
+    siteName: SITE_NAME,
+    locale: "ja_JP",
     type: "website",
     images: [
       {
-        url: "/channel-icon-640x640.png?v=3",
-        width: 640,
-        height: 640,
-        alt: "iScoreCloud LINEミニアプリ",
+        url: OG_IMAGE_PATH,
+        width: OG_IMAGE_WIDTH,
+        height: OG_IMAGE_HEIGHT,
+        alt: OG_IMAGE_ALT,
       },
     ],
   },
   twitter: {
-    card: "summary",
-    title: "iScoreCloud | LINEで完結する野球スコアブック＆チーム運営",
-    images: ["/channel-icon-640x640.png?v=3"],
+    card: "summary_large_image",
+    title: DEFAULT_TITLE,
+    description: DEFAULT_DESCRIPTION,
+    images: [OG_IMAGE_PATH],
   },
   manifest: "/manifest.json",
 };
@@ -52,9 +83,8 @@ export const metadata: Metadata = {
 export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
-  maximumScale: 1,
-  userScalable: false,
   viewportFit: "cover",
+  themeColor: "#0f172a",
 };
 
 export default function RootLayout({

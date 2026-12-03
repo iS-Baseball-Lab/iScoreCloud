@@ -274,6 +274,18 @@ export function PublicWebFooter() {
                     <span>導入ステップ</span>
                   </Link>
                 </li>
+                <li>
+                  <Link
+                    href="/#faq"
+                    className="hover:text-white transition-colors inline-flex items-center gap-1.5"
+                  >
+                    <span
+                      aria-hidden="true"
+                      className="w-1.5 h-1.5 rounded-full bg-slate-600"
+                    />
+                    <span>よくある質問</span>
+                  </Link>
+                </li>
               </ul>
             </div>
 

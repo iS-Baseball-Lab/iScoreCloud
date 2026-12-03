@@ -6,6 +6,26 @@
   Strict-Transport-Security: max-age=31536000; includeSubDomains
   Content-Security-Policy: frame-ancestors 'self' https://*.line.me https://*.line-apps.com
 
+/
+  ! Cache-Control
+  Cache-Control: public, max-age=0, must-revalidate
+
+/terms
+  ! Cache-Control
+  Cache-Control: public, max-age=0, must-revalidate
+
+/privacy
+  ! Cache-Control
+  Cache-Control: public, max-age=0, must-revalidate
+
+/robots.txt
+  ! Cache-Control
+  Cache-Control: public, max-age=3600, stale-while-revalidate=86400
+
+/sitemap.xml
+  ! Cache-Control
+  Cache-Control: public, max-age=3600, stale-while-revalidate=86400
+
 /*.webp
   ! Cache-Control
   Cache-Control: public, max-age=86400, stale-while-revalidate=604800

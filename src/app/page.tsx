@@ -1,35 +1,70 @@
 // filepath: src/app/page.tsx
-"use client";
-
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React from "react";
+import type { Metadata } from "next";
 import {
-  ArrowUpRight,
   BarChart3,
   CalendarCheck2,
-  Check,
   CheckCircle2,
-  Copy,
+  ChevronDown,
   FileSpreadsheet,
   Globe,
+  HelpCircle,
   ShieldCheck,
   Smartphone,
   Sparkles,
   UserPlus,
 } from "lucide-react";
-import { toast } from "sonner";
+import { LineMiniAppLaunchCard } from "@/components/common/LineMiniAppLaunchCard";
 import {
-  buildLineMiniAppTargets,
-  getCachedLineMiniAppConfig,
-  resolveLineMiniAppConfig,
-  type LineMiniAppConfig,
-} from "@/lib/line-miniapp";
-import {
-  LineMiniAppWordmarkImg,
   PublicBrandLogoImg,
   PublicWebLayoutShell,
 } from "@/components/common/PublicWebShell";
-import { QrCodeSvg } from "@/components/common/QrCodeSvg";
+import {
+  buildLandingJsonLd,
+  DEFAULT_DESCRIPTION,
+  DEFAULT_TITLE,
+  LANDING_FAQ_ITEMS,
+  OG_IMAGE_ALT,
+  OG_IMAGE_HEIGHT,
+  OG_IMAGE_PATH,
+  OG_IMAGE_WIDTH,
+  serializeJsonLd,
+  SITE_NAME,
+  SITE_URL,
+} from "@/lib/seo";
 import { cn } from "@/lib/utils";
+
+export const metadata: Metadata = {
+  title: {
+    absolute: DEFAULT_TITLE,
+  },
+  description: DEFAULT_DESCRIPTION,
+  alternates: {
+    canonical: "/",
+  },
+  openGraph: {
+    title: DEFAULT_TITLE,
+    description: DEFAULT_DESCRIPTION,
+    url: SITE_URL,
+    siteName: SITE_NAME,
+    locale: "ja_JP",
+    type: "website",
+    images: [
+      {
+        url: OG_IMAGE_PATH,
+        width: OG_IMAGE_WIDTH,
+        height: OG_IMAGE_HEIGHT,
+        alt: OG_IMAGE_ALT,
+      },
+    ],
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: DEFAULT_TITLE,
+    description: DEFAULT_DESCRIPTION,
+    images: [OG_IMAGE_PATH],
+  },
+};
 
 interface FeatureDomainItem {
   number: string;
@@ -153,48 +188,15 @@ const HERO_PHOTO_MELT_MASK =
   "linear-gradient(to bottom, rgba(0,0,0,1) 0%, rgba(0,0,0,0.96) 56%, rgba(0,0,0,0.55) 82%, rgba(0,0,0,0.16) 94%, rgba(0,0,0,0) 100%)";
 
 export default function LandingPage() {
-  const [config, setConfig] = useState<LineMiniAppConfig>(() =>
-    getCachedLineMiniAppConfig()
-  );
-  const [configResolved, setConfigResolved] = useState<boolean>(() => {
-    const cached = getCachedLineMiniAppConfig();
-    return Boolean(cached.liffId || cached.miniAppUrl);
-  });
-  const [isCopied, setIsCopied] = useState(false);
-
-  useEffect(() => {
-    let active = true;
-    void resolveLineMiniAppConfig().then((resolved) => {
-      if (!active) return;
-      setConfig(resolved);
-      setConfigResolved(true);
-    });
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  const targets = useMemo(
-    () => buildLineMiniAppTargets({ config }),
-    [config]
-  );
-
-  // LINEミニアプリ起動URL（LIFF ID / ミニアプリURL優先）
-  const lineLaunchUrl = targets.externalLineUrl || targets.qrTargetUrl;
-
-  const handleCopyUrl = useCallback(async () => {
-    try {
-      await navigator.clipboard.writeText(lineLaunchUrl);
-      setIsCopied(true);
-      toast.success("LINEミニアプリのURLをコピーしました");
-      setTimeout(() => setIsCopied(false), 2000);
-    } catch {
-      toast.error("URLのコピーに失敗しました");
-    }
-  }, [lineLaunchUrl]);
+  const landingJsonLd = buildLandingJsonLd();
 
   return (
     <PublicWebLayoutShell>
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: serializeJsonLd(landingJsonLd) }}
+      />
+
       {/* 1. センターヒーロー：専用ナイター球場背景 × A-3 ダークネイビー帯 ＋ LINEミニアプリ起動 ＆ 2次元コード */}
       <section className="relative overflow-hidden bg-[#0b1120]">
         {/* 専用ナイター球場フォトレイヤー（下方向へ段階透過で自然に背景へ溶け込ませる） */}
@@ -249,92 +251,18 @@ export default function LandingPage() {
           </div>
 
           {/* 中央メインカード：LINEミニアプリ起動ボタン ＋ 2次元コード（A-3 ソリッド規格 × 公式ワードマーク準拠） */}
-          <div className="max-w-md mx-auto rounded-2xl border border-slate-700/80 dark:border-border bg-card shadow-xl overflow-hidden text-left">
-            <div className="bg-[#0f172a] text-slate-50 border-b-[3px] border-[#06C755] px-6 py-4 flex items-center justify-between gap-5">
-              <LineMiniAppWordmarkImg variant="white" heightPx={18} />
-              <span className="px-2.5 py-0.5 rounded-md bg-slate-800 border border-slate-700 text-[10px] font-black text-slate-200 shrink-0">
-                無料・DL不要
-              </span>
-            </div>
-
-            <div className="p-6 sm:p-7 flex flex-col items-center text-center space-y-6">
-              {/* 1. LINEリンクボタン */}
-              <div className="w-full space-y-2">
-                <a
-                  href={lineLaunchUrl}
-                  id="launch-line-miniapp-btn"
-                  className="w-full h-14 px-6 rounded-2xl bg-[#06C755] hover:bg-[#05b34c] text-white font-black text-base flex items-center justify-center gap-2 shadow-sm active:scale-[0.98] transition-all"
-                >
-                  <span>LINEミニアプリを開く</span>
-                  <ArrowUpRight className="w-4 h-4 shrink-0" />
-                </a>
-                <p className="text-[11px] font-bold text-muted-foreground">
-                  スマートフォンからはボタンタップでそのままLINEが起動します
-                </p>
-              </div>
-
-              {/* 区切り線 */}
-              <div className="w-full flex items-center gap-3">
-                <div className="h-px flex-1 bg-border" />
-                <span className="text-[11px] font-black tracking-wider text-muted-foreground">
-                  PCからは2次元コードで開く
-                </span>
-                <div className="h-px flex-1 bg-border" />
-              </div>
-
-              {/* 2. 中央2次元コード表示（外部API通信ゼロ・アプリ内SVG即時生成） */}
-              <div className="flex flex-col items-center space-y-3 w-full">
-                <div className="rounded-2xl border-2 border-slate-200 dark:border-slate-700 bg-white p-3 shadow-xs flex items-center justify-center w-48 h-48">
-                  {!configResolved ? (
-                    <div className="w-full h-full rounded-xl bg-slate-100 animate-pulse" />
-                  ) : (
-                    <QrCodeSvg
-                      value={targets.qrTargetUrl}
-                      size={164}
-                      alt="iScoreCloud LINEミニアプリ 2次元コード"
-                      className="w-[164px] h-[164px]"
-                    />
-                  )}
-                </div>
-
-                <p className="text-xs font-bold text-muted-foreground leading-relaxed">
-                  スマホのカメラ または LINEのQRコードリーダーで
-                  <br />
-                  読み取るとLINEミニアプリが起動します
-                </p>
-
-                <button
-                  type="button"
-                  id="copy-miniapp-url-btn"
-                  onClick={handleCopyUrl}
-                  className="h-9 px-3.5 rounded-xl border border-border bg-muted hover:bg-muted/80 text-foreground font-bold text-xs inline-flex items-center gap-1.5 transition-colors cursor-pointer"
-                >
-                  {isCopied ? (
-                    <>
-                      <Check className="w-3.5 h-3.5 text-[#06C755]" />
-                      <span>URLをコピーしました</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="w-3.5 h-3.5 text-muted-foreground" />
-                      <span>ミニアプリのリンクをコピー</span>
-                    </>
-                  )}
-                </button>
-              </div>
-            </div>
-          </div>
+          <LineMiniAppLaunchCard />
         </div>
 
         {/* A-3 規格に統一した下端 3px プライマリーカラー区切りバー */}
-        <div aria-hidden="true" className="relative z-10 h-[3px] w-full bg-primary" />
+        <div
+          aria-hidden="true"
+          className="relative z-10 h-[3px] w-full bg-primary"
+        />
       </section>
 
       {/* 2. 4つの主要領域セクション（最新機能網羅） */}
-      <section
-        id="features"
-        className="bg-background py-12 sm:py-20"
-      >
+      <section id="features" className="bg-background py-12 sm:py-20">
         <div className="max-w-5xl mx-auto px-4 sm:px-6 space-y-8 sm:space-y-10">
           <div className="text-center space-y-2.5">
             <p className="text-xs font-black tracking-[0.2em] uppercase text-primary">
@@ -512,6 +440,88 @@ export default function LandingPage() {
                 </div>
               </div>
             ))}
+          </div>
+        </div>
+      </section>
+
+      {/* 4. よくある質問（FAQ：A-3 ソリッド規格 × FAQPage 構造化データ完全同期） */}
+      <section
+        id="faq"
+        className="border-t border-border bg-background py-12 sm:py-16"
+      >
+        <div className="max-w-4xl mx-auto px-4 sm:px-6 space-y-8">
+          <div className="text-center space-y-2">
+            <p className="text-xs font-black tracking-[0.2em] uppercase text-primary">
+              FREQUENTLY ASKED QUESTIONS
+            </p>
+            <h2 className="text-xl sm:text-2xl font-black tracking-tight text-foreground">
+              よくある質問
+            </h2>
+            <p className="text-xs sm:text-sm font-bold text-muted-foreground max-w-2xl mx-auto">
+              学童野球・中学・草野球チームの導入やスコアブック機能、プライバシー保護についてよくいただくご質問をまとめました。
+            </p>
+          </div>
+
+          <div className="rounded-2xl border border-border bg-card shadow-xs overflow-hidden">
+            <div className="bg-[#0f172a] text-slate-50 border-b-[3px] border-amber-500 px-4 sm:px-5 py-3 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <HelpCircle className="w-4 h-4 text-amber-400 shrink-0" />
+                <span className="text-[11px] font-black tracking-wider uppercase text-slate-200 truncate">
+                  SERVICE &amp; SECURITY Q&amp;A
+                </span>
+              </div>
+              <span className="px-2 py-0.5 rounded-md bg-slate-800 border border-slate-700 font-mono text-[11px] font-black text-slate-200 shrink-0">
+                全{LANDING_FAQ_ITEMS.length}件
+              </span>
+            </div>
+
+            <div className="divide-y divide-border">
+              {LANDING_FAQ_ITEMS.map((item, idx) => (
+                <details
+                  key={item.id}
+                  id={item.id}
+                  open={idx < 2}
+                  className="group bg-card"
+                >
+                  <summary className="list-none cursor-pointer px-4 sm:px-6 py-4 sm:py-4.5 flex items-start justify-between gap-3 hover:bg-muted/50 transition-colors select-none [&::-webkit-details-marker]:hidden">
+                    <div className="flex items-start gap-3 min-w-0">
+                      <span
+                        aria-hidden="true"
+                        className="mt-0.5 w-6 h-6 rounded-lg bg-[#0f172a] text-sky-400 font-mono text-xs font-black flex items-center justify-center shrink-0"
+                      >
+                        Q
+                      </span>
+                      <div className="space-y-1 min-w-0">
+                        <span className="inline-block px-2 py-0.5 rounded-md bg-muted border border-border text-[10px] font-black text-muted-foreground">
+                          {item.category}
+                        </span>
+                        <h3 className="text-sm sm:text-[15px] font-black leading-snug text-foreground">
+                          {item.question}
+                        </h3>
+                      </div>
+                    </div>
+                    <ChevronDown
+                      aria-hidden="true"
+                      className="w-4 h-4 text-muted-foreground shrink-0 mt-1.5 transition-transform duration-200 group-open:rotate-180"
+                    />
+                  </summary>
+
+                  <div className="px-4 sm:px-6 pb-4 sm:pb-5 pt-0.5">
+                    <div className="ml-0 sm:ml-9 rounded-xl border border-border bg-muted/40 px-4 py-3 flex items-start gap-2.5">
+                      <span
+                        aria-hidden="true"
+                        className="mt-0.5 w-5 h-5 rounded-md bg-primary text-primary-foreground font-mono text-[11px] font-black flex items-center justify-center shrink-0"
+                      >
+                        A
+                      </span>
+                      <p className="text-xs sm:text-sm font-medium leading-relaxed text-foreground/90">
+                        {item.answer}
+                      </p>
+                    </div>
+                  </div>
+                </details>
+              ))}
+            </div>
           </div>
         </div>
       </section>
