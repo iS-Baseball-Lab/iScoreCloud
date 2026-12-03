@@ -121,15 +121,9 @@ export function parseHubCalendarActivityGroups(
     const rawTarget = toSafeString(item.targetGroup);
     const targetGroup = rawTarget || null;
     const rawName = toSafeString(item.name);
-    const name =
-      rawName ||
-      (targetGroup && targetGroup !== "全体"
-        ? targetGroup
-        : `グループ${idx + 1}`);
+    const name = rawName || targetGroup || `グループ${idx + 1}`;
 
-    const showTargetBadge = Boolean(
-      targetGroup && targetGroup !== "全体" && !name.includes(targetGroup)
-    );
+    const showTargetBadge = Boolean(targetGroup && !name.includes(targetGroup));
 
     const rawAmType = normalizeSlotType(item.amType);
     const rawPmType = normalizeSlotType(item.pmType);
@@ -208,6 +202,108 @@ export function parseHubCalendarActivityGroups(
   });
 
   return normalized;
+}
+
+export interface HubCalendarSingleEventFallbackInput {
+  id: string;
+  targetGroup?: string | null;
+  eventType?: string | null;
+  hasAm?: boolean;
+  amType?: string | null;
+  amTime?: string | null;
+  amLocation?: string | null;
+  hasPm?: boolean;
+  pmType?: string | null;
+  pmTime?: string | null;
+  pmLocation?: string | null;
+  location?: string | null;
+  dutyGroup?: string | null;
+  activityGroups?: unknown;
+}
+
+/**
+ * 単一予定（1班）も複数グループ予定（2班以上）も同じ構造の配列に正規化する。
+ * - 複数グループ: 各グループをそのまま表示用リストとして返却
+ * - 単一グループ / 単一予定: 1班として対象グループ（「全体」含む）＋当番班＋午前/午後を返却
+ */
+export function buildHubCalendarDisplayGroups(
+  ev: HubCalendarSingleEventFallbackInput
+): ParsedHubCalendarActivityGroup[] {
+  const parsedGroups = parseHubCalendarActivityGroups(ev.activityGroups);
+  const rawParentDuty = toSafeString(ev.dutyGroup);
+  const parentDuty = rawParentDuty && rawParentDuty !== "なし" ? rawParentDuty : "";
+
+  if (parsedGroups.length >= 2) {
+    return parsedGroups;
+  }
+
+  if (parsedGroups.length === 1) {
+    const only = parsedGroups[0];
+    return [
+      {
+        ...only,
+        dutyGroup: only.dutyGroup || parentDuty,
+      },
+    ];
+  }
+
+  const resolvedTarget = toSafeString(ev.targetGroup) || "全体";
+  const rawAmType = normalizeSlotType(ev.amType);
+  const rawPmType = normalizeSlotType(ev.pmType);
+  const rawEventType = normalizeSlotType(ev.eventType);
+  const activeAmType = rawAmType && rawAmType !== "off" ? rawAmType : null;
+  const activePmType = rawPmType && rawPmType !== "off" ? rawPmType : null;
+  const activeEventType =
+    rawEventType && rawEventType !== "off" ? rawEventType : null;
+
+  const isAmExplicitOff = ev.hasAm === false || rawAmType === "off";
+  const isPmExplicitOff = ev.hasPm === false || rawPmType === "off";
+
+  const rawPmTime = toSafeString(ev.pmTime);
+  const rawPmLocation = toSafeString(ev.pmLocation);
+  const hasPm =
+    !isPmExplicitOff &&
+    Boolean(ev.hasPm === true || rawPmTime || rawPmLocation || activePmType);
+  const hasAm = !isAmExplicitOff;
+
+  const resolvedAmType: HubCalendarActivitySlotType = hasAm
+    ? activeAmType || activeEventType || "practice"
+    : "off";
+  const resolvedPmType: HubCalendarActivitySlotType = hasPm
+    ? activePmType || activeEventType || "practice"
+    : "off";
+
+  const type = resolveGroupOverallType(
+    resolvedAmType,
+    resolvedPmType,
+    ev.eventType
+  );
+
+  const fallbackBaseLocation =
+    toSafeString(ev.amLocation) || toSafeString(ev.location) || "グラウンド";
+  const amTime = hasAm ? toSafeString(ev.amTime) || "08:00〜12:00" : "";
+  const amLocation = hasAm ? fallbackBaseLocation : "";
+  const pmTime = hasPm ? rawPmTime || "13:00〜17:00" : "";
+  const pmLocation = hasPm ? rawPmLocation || fallbackBaseLocation : "";
+
+  return [
+    {
+      id: `${ev.id}_main`,
+      name: resolvedTarget,
+      targetGroup: resolvedTarget,
+      showTargetBadge: false,
+      type,
+      hasAm,
+      amType: resolvedAmType,
+      amTime,
+      amLocation,
+      hasPm,
+      pmType: resolvedPmType,
+      pmTime,
+      pmLocation,
+      dutyGroup: parentDuty,
+    },
+  ];
 }
 
 /**
