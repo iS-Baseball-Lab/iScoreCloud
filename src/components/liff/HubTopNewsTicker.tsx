@@ -13,7 +13,6 @@ import Link from "next/link";
 import dynamic from "next/dynamic";
 import {
   ChevronRight,
-  List,
   Megaphone,
   Pencil,
   X,
@@ -26,6 +25,7 @@ import {
   buildHubTickerFeed,
   computeTickerHorizontalPanPlan,
   formatShortMonthDay,
+  resolveCompactTickerBadge,
   type HubTickerBadgeVariant,
   type HubTickerConfig,
   type HubTickerResolvedItem,
@@ -384,25 +384,17 @@ export function HubTopNewsTicker({
 
   if (!activeItem) return null;
 
-  const isUrgentAccent =
-    activeItem.badgeVariant === "urgent" || activeItem.badgeVariant === "live";
+  const compactBadge = resolveCompactTickerBadge(
+    activeItem.badgeText,
+    activeItem.badgeVariant
+  );
 
   const tickerTextStage = (
     <div
       key={`${activeItem.id}:${safeIndex}`}
-      className="flex items-center gap-2 min-w-0 flex-1 animate-liff-ticker-up"
+      className="flex items-center min-w-0 flex-1 animate-liff-ticker-up"
     >
-      {/* 左: 高視認ソリッド種別バッジ（右端の 1/6・編集ボタンと同じ h-6 に統一） */}
-      <span
-        className={cn(
-          "h-6 px-2 rounded-md border text-[10.5px] font-black leading-none tracking-tight inline-flex items-center justify-center shrink-0 select-none",
-          BADGE_VARIANT_STYLES[activeItem.badgeVariant]
-        )}
-      >
-        {activeItem.badgeText}
-      </span>
-
-      {/* 中央: 1行ビューポート（長文時のみ自動でスムーズ横スクロール） */}
+      {/* 1行ビューポート（長文時のみ自動でスムーズ横スクロール） */}
       <div
         ref={viewportRef}
         className="flex-1 min-w-0 overflow-hidden flex items-center"
@@ -419,13 +411,11 @@ export function HubTopNewsTicker({
                 ? `transform ${panDurationMs}ms linear`
                 : "none",
           }}
-          className="inline-block whitespace-nowrap text-xs font-black text-primary-foreground leading-snug tracking-tight will-change-transform"
+          className="inline-block whitespace-nowrap text-[11.5px] font-extrabold text-primary-foreground leading-snug tracking-tight will-change-transform"
         >
           {activeItem.text}
         </span>
       </div>
-
-      <ChevronRight className="w-3.5 h-3.5 text-primary-foreground/80 group-hover:text-primary-foreground shrink-0" />
     </div>
   );
 
@@ -440,29 +430,12 @@ export function HubTopNewsTicker({
         onTouchEnd={handleTouchEnd}
         onTouchCancel={() => setIsTouchPaused(false)}
         className={cn(
-          "w-full overflow-hidden bg-primary text-primary-foreground border-t border-white/25 dark:border-slate-950/25 border-b border-black/15 dark:border-slate-950/60 shadow-xs px-2.5 sm:px-3.5 py-1.5 flex items-center gap-1.5 select-none",
-          isUrgentAccent &&
-            "border-l-[4px] border-l-white dark:border-l-[#0f172a]"
+          "w-full overflow-hidden bg-primary text-primary-foreground border-t border-white/25 dark:border-slate-950/25 border-b border-black/15 dark:border-slate-950/60 shadow-xs px-2 sm:px-3 flex flex-col select-none",
+          items.length > 1 ? "pt-1 pb-[3px] gap-[3px]" : "py-1.5"
         )}
       >
-        {/* メッセージ本体（リンク遷移 または 全文ポップアップ） */}
-        {activeItem.href ? (
-          <Link
-            href={activeItem.href}
-            onPointerDown={() =>
-              warmupLiffEndpointForHref(activeItem.href, teamId || undefined)
-            }
-            onClick={(e) => {
-              if (swipedDuringTouchRef.current) {
-                e.preventDefault();
-                swipedDuringTouchRef.current = false;
-              }
-            }}
-            className="flex items-center min-w-0 flex-1 min-h-6 group outline-hidden cursor-pointer"
-          >
-            {tickerTextStage}
-          </Link>
-        ) : (
+        <div className="flex items-center gap-[7px] min-w-0">
+          {/* 左: 縦2段ミニ正方形タグ（タップで全件一覧・管理者編集ボトムシートを開く） */}
           <button
             type="button"
             onClick={() => {
@@ -470,29 +443,76 @@ export function HubTopNewsTicker({
                 swipedDuringTouchRef.current = false;
                 return;
               }
-              setDetailItem(activeItem);
+              setIsListOpen(true);
             }}
-            className="flex items-center min-w-0 flex-1 min-h-6 text-left group outline-hidden cursor-pointer"
+            aria-label={`流れている案内を一覧表示（${safeIndex + 1}/${items.length}件）`}
+            title="現在の案内・チーム状況をすべて見る"
+            className={cn(
+              "w-[34px] h-[27px] rounded-md border shrink-0 flex flex-col items-center justify-center gap-[1px] select-none cursor-pointer active:scale-95 transition-transform",
+              BADGE_VARIANT_STYLES[activeItem.badgeVariant]
+            )}
           >
-            {tickerTextStage}
+            <span className="text-[11px] leading-none">{compactBadge.icon}</span>
+            <span className="text-[8.5px] font-black leading-none tracking-tight">
+              {compactBadge.label}
+            </span>
           </button>
-        )}
 
-        {/* 右端アクション: 一覧ピル（編集は一覧/詳細モーダルから開けるためバー内の編集ボタンは配置せずメッセージ領域を最大化） */}
-        {(items.length > 1 || canManage) && (
-          <div className="flex items-center shrink-0">
+          {/* 右: メッセージ本体全幅（リンク遷移 または 全文ポップアップ） */}
+          {activeItem.href ? (
+            <Link
+              href={activeItem.href}
+              onPointerDown={() =>
+                warmupLiffEndpointForHref(activeItem.href, teamId || undefined)
+              }
+              onClick={(e) => {
+                if (swipedDuringTouchRef.current) {
+                  e.preventDefault();
+                  swipedDuringTouchRef.current = false;
+                }
+              }}
+              className="flex items-center min-w-0 flex-1 min-h-[27px] group outline-hidden cursor-pointer"
+            >
+              {tickerTextStage}
+            </Link>
+          ) : (
             <button
               type="button"
-              onClick={() => setIsListOpen(true)}
-              aria-label="流れている案内を一覧表示"
-              title="現在の案内・チーム状況をすべて見る"
-              className="h-6 px-1.5 rounded-md bg-white hover:bg-slate-100 text-slate-900 border border-black/15 dark:bg-[#0f172a] dark:hover:bg-slate-900 dark:text-slate-100 dark:border-slate-800 shadow-2xs text-[10px] font-black tabular-nums inline-flex items-center gap-1 cursor-pointer active:scale-95 transition-transform"
+              onClick={() => {
+                if (swipedDuringTouchRef.current) {
+                  swipedDuringTouchRef.current = false;
+                  return;
+                }
+                setDetailItem(activeItem);
+              }}
+              className="flex items-center min-w-0 flex-1 min-h-[27px] text-left group outline-hidden cursor-pointer"
             >
-              <List className="w-3 h-3 text-slate-600 dark:text-slate-300" />
-              <span>
-                {safeIndex + 1}/{items.length}
-              </span>
+              {tickerTextStage}
             </button>
+          )}
+        </div>
+
+        {/* 下端: 件数セグメントインジケーター（右端ボタンをなくしメッセージ領域を最大化） */}
+        {items.length > 1 && (
+          <div
+            role="presentation"
+            aria-hidden="true"
+            className="flex items-center gap-[3px] w-full px-0.5"
+          >
+            {items.map((item, idx) => {
+              const isActive = idx === safeIndex;
+              return (
+                <span
+                  key={item.id}
+                  className={cn(
+                    "flex-1 h-[2.5px] rounded-[1px] transition-colors",
+                    isActive
+                      ? "bg-white dark:bg-[#0f172a]"
+                      : "bg-white/30 dark:bg-[#0f172a]/30"
+                  )}
+                />
+              );
+            })}
           </div>
         )}
       </section>

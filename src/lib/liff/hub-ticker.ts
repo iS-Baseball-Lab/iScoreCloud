@@ -1221,7 +1221,7 @@ export function buildHubTickerFeed(
       badgeText: "📣 チーム案内",
       badgeVariant: "info",
       text: canManage
-        ? "予定・試合・出欠状況がここに自動で流れます（右の「編集」から連絡文もピン留めできます）"
+        ? "予定・試合・出欠状況がここに自動で流れます（左のタグから連絡文のピン留めもできます）"
         : "チームの最新スケジュール・出欠・試合速報がここにリアルタイム表示されます",
       href: "/liff/schedule",
     });
@@ -1274,3 +1274,85 @@ export function computeTickerHorizontalPanPlan(
   };
 }
 
+export interface CompactTickerBadge {
+  icon: string;
+  label: string;
+}
+
+const COMPACT_VARIANT_FALLBACK: Record<
+  HubTickerBadgeVariant,
+  CompactTickerBadge
+> = {
+  urgent: { icon: "🚨", label: "緊急" },
+  live: { icon: "🔴", label: "速報" },
+  warning: { icon: "⚠️", label: "注意" },
+  schedule: { icon: "📅", label: "予定" },
+  result: { icon: "🎉", label: "結果" },
+  media: { icon: "▶️", label: "動画" },
+  admin: { icon: "🛡️", label: "承認" },
+  info: { icon: "📣", label: "案内" },
+};
+
+const COMPACT_LABEL_RULES: ReadonlyArray<{
+  includes: string;
+  label: string;
+}> = [
+  { includes: "アンケート", label: "回答" },
+  { includes: "出欠未回答", label: "出欠" },
+  { includes: "出欠依頼", label: "出欠" },
+  { includes: "行事未回答", label: "行事" },
+  { includes: "行事注意", label: "注意" },
+  { includes: "回覧板", label: "回覧" },
+  { includes: "重要連絡", label: "重要" },
+  { includes: "注意事項", label: "注意" },
+  { includes: "球場規定", label: "球場" },
+  { includes: "試合速報", label: "速報" },
+  { includes: "速報配信", label: "速報" },
+  { includes: "遠征移動", label: "移動" },
+  { includes: "担当確認", label: "担当" },
+  { includes: "次回予定", label: "予定" },
+  { includes: "役割募集", label: "役割" },
+  { includes: "試合結果", label: "結果" },
+  { includes: "試合動画", label: "動画" },
+  { includes: "新着写真", label: "写真" },
+  { includes: "承認待ち", label: "承認" },
+  { includes: "スローガン", label: "標語" },
+  { includes: "チーム連絡", label: "連絡" },
+  { includes: "チーム案内", label: "案内" },
+  { includes: "雨天変更", label: "雨天" },
+  { includes: "時間変更", label: "時間" },
+  { includes: "来場注意", label: "駐車" },
+  { includes: "勝利報告", label: "勝利" },
+];
+
+/**
+ * フル表記の種別バッジ（例: "📋 アンケート未回答"）を、
+ * バー左端の縦2段ミニ正方形タグ用の「絵文字 + 2文字ラベル」へ変換する。
+ */
+export function resolveCompactTickerBadge(
+  badgeText: string,
+  badgeVariant: HubTickerBadgeVariant
+): CompactTickerBadge {
+  const trimmed = (badgeText || "").trim();
+  const fallback = COMPACT_VARIANT_FALLBACK[badgeVariant];
+
+  const emojiMatch = trimmed.match(
+    /^([\p{Extended_Pictographic}\u25A0-\u27BF]\uFE0F?(?:\u200D[\p{Extended_Pictographic}\u25A0-\u27BF]\uFE0F?)*)\s*(.*)$/u
+  );
+  const icon = emojiMatch?.[1] || fallback.icon;
+  const textBody = (emojiMatch ? emojiMatch[2] : trimmed).trim();
+
+  for (const rule of COMPACT_LABEL_RULES) {
+    if (textBody.includes(rule.includes) || trimmed.includes(rule.includes)) {
+      return { icon, label: rule.label };
+    }
+  }
+
+  const compactChars = Array.from(
+    textBody.replace(/[\s・:：\-_/]/g, "")
+  ).slice(0, 2);
+  return {
+    icon,
+    label: compactChars.length > 0 ? compactChars.join("") : fallback.label,
+  };
+}

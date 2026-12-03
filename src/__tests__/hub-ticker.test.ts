@@ -7,6 +7,7 @@ import {
   computeTickerHorizontalPanPlan,
   isHubManualTickerExpired,
   parseHubTickerConfigJson,
+  resolveCompactTickerBadge,
   resolveQuickExpiryDate,
   serializeHubTickerConfigJson,
   type HubTickerServerContext,
@@ -404,6 +405,29 @@ describe("hub-ticker schema & feed builder", () => {
       "「ユニフォームサイズ希望調査」のアンケート回答を受付中です"
     );
     expect(surveyItem?.text).toContain("11/25(水)");
+  });
+
+  it("maps full badge text into compact icon + 2-char label for the 2-row mini tag", () => {
+    expect(resolveCompactTickerBadge("📋 アンケート未回答", "warning")).toEqual({
+      icon: "📋",
+      label: "回答",
+    });
+    expect(resolveCompactTickerBadge("▶️ 試合動画", "media")).toEqual({
+      icon: "▶️",
+      label: "動画",
+    });
+    expect(resolveCompactTickerBadge("🚨 雨天変更", "urgent")).toEqual({
+      icon: "🚨",
+      label: "雨天",
+    });
+    expect(resolveCompactTickerBadge("チーム連絡", "info")).toEqual({
+      icon: "📣",
+      label: "連絡",
+    });
+    expect(resolveCompactTickerBadge("⭐ 特別合宿", "info")).toEqual({
+      icon: "⭐",
+      label: "特別",
+    });
   });
 });
 
