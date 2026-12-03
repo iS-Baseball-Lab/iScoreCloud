@@ -55,10 +55,20 @@ import {
 export interface HubActivityGroupItem {
   id: string;
   name: string;
+  targetGroup?: string | null;
+  hasAm?: boolean;
+  amType?: string | null;
+  amTime?: string | null;
+  amLocation?: string | null;
+  hasPm?: boolean;
+  pmType?: string | null;
+  pmTime?: string | null;
+  pmLocation?: string | null;
   time?: string;
   location?: string;
   eventType?: string;
   dutyGroup?: string;
+  carInfo?: string;
 }
 
 export interface HubEventInputItem {

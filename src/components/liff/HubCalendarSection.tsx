@@ -11,6 +11,7 @@ import {
   PartyPopper,
   AlertTriangle,
   Check,
+  Layers,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { warmupLiffEndpointForHref } from "@/lib/liff/api-cache";
@@ -18,6 +19,12 @@ import { buildCalendarMonthGridDays } from "@/lib/liff/calendar-month-bg";
 import { getJapaneseHolidayNameFromDateStr } from "@/lib/liff/japanese-holidays";
 import { CalendarMonthPhotoMelt } from "@/components/liff/CalendarMonthPhotoMelt";
 import { CalendarSwipeSurface } from "@/components/liff/CalendarSwipeSurface";
+import {
+  parseHubCalendarActivityGroups,
+  type HubCalendarActivityGroupInput,
+  type HubCalendarGroupEventType,
+  type ParsedHubCalendarActivityGroup,
+} from "@/lib/liff/hub-calendar-groups";
 import {
   buildDemoSpecialEventsBundle,
   formatSpecialEventMiniCalendarLabels,
@@ -98,12 +105,44 @@ function isPlaceholderLocation(loc?: string | null): boolean {
   return /^(確認中|未定|調整中|会場調整中|場所未定|グラウンド)$/.test(trimmed);
 }
 
+function getCalendarGroupTypeMeta(type: HubCalendarGroupEventType): {
+  label: string;
+  className: string;
+} {
+  if (type === "match") {
+    return {
+      label: "試合",
+      className: "bg-primary text-primary-foreground",
+    };
+  }
+  if (type === "camp") {
+    return {
+      label: "合宿",
+      className:
+        "bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/35",
+    };
+  }
+  if (type === "meeting") {
+    return {
+      label: "MTG",
+      className:
+        "bg-indigo-500/12 text-indigo-800 dark:text-indigo-300 border border-indigo-500/30",
+    };
+  }
+  return {
+    label: "練習",
+    className:
+      "bg-teal-500/12 text-teal-800 dark:text-teal-300 border border-teal-500/30",
+  };
+}
+
 export interface HubCalendarEventInput {
   id: string;
   title?: string;
   dateStr?: string;
   startAt?: string;
   pmStartAt?: string | null;
+  hasAm?: boolean;
   hasPm?: boolean;
   eventType?: string;
   amType?: string;
@@ -121,6 +160,7 @@ export interface HubCalendarEventInput {
   memo?: string;
   importantNotice?: string;
   carInfo?: string;
+  activityGroups?: HubCalendarActivityGroupInput[] | string | null;
 }
 
 interface HubCalendarSectionProps {
@@ -139,11 +179,13 @@ interface ParsedCalendarItem {
   specialShortLabel?: string;
   href: string;
   targetGroup: string | null;
+  hasAm: boolean;
   amTime: string;
   amLocation: string;
   pmTime: string;
   pmLocation: string;
   hasPm: boolean;
+  activityGroups: ParsedHubCalendarActivityGroup[];
   duty?: string;
   needsLunch?: boolean;
   needsSnack?: boolean;
@@ -190,7 +232,7 @@ export function HubCalendarSection({
 
   const weekDays = ["日", "月", "火", "水", "木", "金", "土"];
 
-  // チームの全予定リスト（午前・午後データ＋確定済みの特別行事含む）
+  // チームの全予定リスト（午前・午後データ＋複数活動グループ＋確定済みの特別行事含む）
   const allParsedEvents = useMemo<ParsedCalendarItem[]>(() => {
     const baseEvents: ParsedCalendarItem[] =
       eventsList && eventsList.length > 0
@@ -203,16 +245,33 @@ export function HubCalendarSection({
             const wStr = ["日", "月", "火", "水", "木", "金", "土"][d.getDay()];
             const dateLabel = `${d.getMonth() + 1}/${d.getDate()}(${wStr})`;
 
-            const hasPm =
-              ev.hasPm !== undefined
-                ? ev.hasPm
-                : Boolean(ev.pmStartAt || ev.pmLocation || ev.pmTime);
+            const parsedGroups = parseHubCalendarActivityGroups(
+              ev.activityGroups
+            );
+            const singleGroup =
+              parsedGroups.length === 1 ? parsedGroups[0] : null;
+
+            const hasPm = singleGroup
+              ? singleGroup.hasPm
+              : ev.hasPm !== undefined
+              ? ev.hasPm
+              : ev.pmType !== "off" &&
+                Boolean(ev.pmStartAt || ev.pmLocation || ev.pmTime);
+            const hasAm = singleGroup
+              ? singleGroup.hasAm
+              : ev.hasAm !== undefined
+              ? ev.hasAm
+              : ev.amType !== "off";
             const isMatch =
               ev.eventType === "match" ||
               ev.amType === "match" ||
-              ev.pmType === "match";
+              ev.pmType === "match" ||
+              parsedGroups.some((g) => g.type === "match");
             const targetGroup =
-              ev.targetGroup || ev.title?.match(/\[(.*?)\]/)?.[1] || null;
+              singleGroup?.targetGroup ||
+              ev.targetGroup ||
+              ev.title?.match(/\[(.*?)\]/)?.[1] ||
+              null;
 
             return {
               id: ev.id,
@@ -222,13 +281,29 @@ export function HubCalendarSection({
               type: isMatch ? "match" : "practice",
               href: "/liff/schedule",
               targetGroup,
-              amTime: ev.amTime || "08:00〜12:00",
-              amLocation: ev.amLocation || ev.location || "グラウンド",
-              pmTime: hasPm ? ev.pmTime || "13:00〜17:00" : "",
-              pmLocation: hasPm
+              hasAm,
+              amTime: singleGroup
+                ? singleGroup.amTime
+                : hasAm
+                ? ev.amTime || "08:00〜12:00"
+                : "",
+              amLocation: singleGroup
+                ? singleGroup.amLocation
+                : hasAm
+                ? ev.amLocation || ev.location || "グラウンド"
+                : "",
+              pmTime: singleGroup
+                ? singleGroup.pmTime
+                : hasPm
+                ? ev.pmTime || "13:00〜17:00"
+                : "",
+              pmLocation: singleGroup
+                ? singleGroup.pmLocation
+                : hasPm
                 ? ev.pmLocation || ev.amLocation || ev.location || ""
                 : "",
               hasPm,
+              activityGroups: parsedGroups.length >= 2 ? parsedGroups : [],
               duty: ev.dutyGroup && ev.dutyGroup !== "なし" ? ev.dutyGroup : "",
               needsLunch:
                 ev.needsLunch === true ||
@@ -255,11 +330,13 @@ export function HubCalendarSection({
               type: "match",
               href: "/liff/schedule",
               targetGroup: "Aチーム",
+              hasAm: true,
               amTime: "08:00〜12:00",
               amLocation: "市民第1球場",
               pmTime: "",
               pmLocation: "",
               hasPm: false,
+              activityGroups: [],
               duty: "1班",
               needsLunch: true,
               needsSnack: true,
@@ -275,11 +352,13 @@ export function HubCalendarSection({
               type: "practice",
               href: "/liff/schedule",
               targetGroup: "全体",
+              hasAm: true,
               amTime: "08:00〜12:00",
               amLocation: "大師河原第3G",
               pmTime: "13:00〜17:00",
               pmLocation: "大師河原第3G",
               hasPm: true,
+              activityGroups: [],
               duty: "2班",
               needsLunch: true,
               needsSnack: false,
@@ -288,17 +367,44 @@ export function HubCalendarSection({
             },
             {
               id: "demo-future",
-              title: "練習試合 vs ブルースターズ",
+              title: "練習試合 ＆ チーム別活動",
               date: "9/5(土)",
               dateStr: "2026-09-05",
               type: "match",
               href: "/liff/schedule",
               targetGroup: "Aチーム",
+              hasAm: true,
               amTime: "09:00〜13:00",
               amLocation: "等々力球場",
               pmTime: "14:00〜17:00",
               pmLocation: "等々力第2G",
               hasPm: true,
+              activityGroups: parseHubCalendarActivityGroups([
+                {
+                  id: "demo-future-grp-1",
+                  name: "Aチーム組",
+                  targetGroup: "Aチーム",
+                  hasAm: true,
+                  amType: "match",
+                  amTime: "09:00〜13:00",
+                  amLocation: "等々力球場",
+                  hasPm: true,
+                  pmType: "practice",
+                  pmTime: "14:00〜17:00",
+                  pmLocation: "等々力第2G",
+                },
+                {
+                  id: "demo-future-grp-2",
+                  name: "Bチーム組",
+                  targetGroup: "Bチーム",
+                  hasAm: true,
+                  amType: "practice",
+                  amTime: "09:00〜12:00",
+                  amLocation: "学校グラウンド",
+                  hasPm: false,
+                  pmType: "off",
+                },
+              ]),
               duty: "3班",
             },
           ]
@@ -331,11 +437,13 @@ export function HubCalendarSection({
           specialShortLabel: cat.shortLabel,
           href: `/liff/events?id=${encodeURIComponent(sp.id)}`,
           targetGroup: null,
+          hasAm: true,
           amTime: sp.timeRangeLabel,
           amLocation: sp.location || "会場調整中",
           pmTime: "",
           pmLocation: "",
           hasPm: false,
+          activityGroups: [],
           importantNotice: sp.importantNotice || "",
           specialHeadcount: sp.totalHeadcount,
         };
@@ -418,7 +526,7 @@ export function HubCalendarSection({
     };
   };
 
-  // 案B：2段ミニ日付ブロック × 午前/午後3列グリッド整列の活動予定行レンダラー
+  // 案B：2段ミニ日付ブロック × 午前/午後3列グリッド整列（複数グループ対応）の活動予定行レンダラー
   const renderCalendarEventRow = (
     ev: ParsedCalendarItem,
     variant: "today" | "selected" | "upcoming"
@@ -426,6 +534,7 @@ export function HubCalendarSection({
     const dateInfo = parseMiniDateBadgeInfo(ev.dateStr, ev.date);
     const isTodayRow = variant === "today";
     const isSelectedRow = variant === "selected";
+    const isMultiGroup = ev.type !== "special" && ev.activityGroups.length >= 2;
     const amLocationText = (ev.amLocation || "").trim() || "確認中";
     const pmLocationText = (ev.pmLocation || ev.amLocation || "").trim() || "確認中";
     const noticeText = (ev.importantNotice || "").trim().replace(/\s+/g, " ");
@@ -509,83 +618,198 @@ export function HubCalendarSection({
             </div>
           </div>
 
-          {/* 中央：タイトル ＆ 午前/午後3列グリッド整列ボックス */}
+          {/* 中央：タイトル ＆ 午前/午後3列グリッド整列ボックス（複数グループ時は班別一覧） */}
           <div className="min-w-0 flex-1 space-y-1.5">
             <div className="flex items-center gap-1.5 min-w-0">
-              <span
-                className={cn(
-                  "px-1.5 py-[1px] rounded text-[10px] font-black leading-tight shrink-0",
-                  ev.type === "match"
-                    ? "bg-primary text-primary-foreground"
-                    : ev.type === "special"
-                    ? "bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/35"
-                    : "bg-teal-500/12 text-teal-800 dark:text-teal-300 border border-teal-500/30"
-                )}
-              >
-                {ev.type === "match"
-                  ? "試合"
-                  : ev.type === "special"
-                  ? ev.specialShortLabel || "行事"
-                  : "練習"}
-              </span>
-              {ev.targetGroup && ev.targetGroup !== "全体" && (
-                <span className="px-1.5 py-[1px] rounded bg-primary/10 text-primary border border-primary/25 text-[9.5px] font-black leading-tight shrink-0">
-                  {ev.targetGroup}
+              {isMultiGroup ? (
+                <span className="inline-flex items-center gap-0.5 px-1.5 py-[1px] rounded text-[10px] font-black leading-tight shrink-0 bg-sky-500/12 text-sky-800 dark:text-sky-300 border border-sky-500/35 tabular-nums">
+                  <Layers className="w-2.5 h-2.5 shrink-0" />
+                  <span>{ev.activityGroups.length}班</span>
                 </span>
+              ) : (
+                <>
+                  <span
+                    className={cn(
+                      "px-1.5 py-[1px] rounded text-[10px] font-black leading-tight shrink-0",
+                      ev.type === "match"
+                        ? "bg-primary text-primary-foreground"
+                        : ev.type === "special"
+                        ? "bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/35"
+                        : "bg-teal-500/12 text-teal-800 dark:text-teal-300 border border-teal-500/30"
+                    )}
+                  >
+                    {ev.type === "match"
+                      ? "試合"
+                      : ev.type === "special"
+                      ? ev.specialShortLabel || "行事"
+                      : "練習"}
+                  </span>
+                  {ev.targetGroup && ev.targetGroup !== "全体" && (
+                    <span className="px-1.5 py-[1px] rounded bg-primary/10 text-primary border border-primary/25 text-[9.5px] font-black leading-tight shrink-0">
+                      {ev.targetGroup}
+                    </span>
+                  )}
+                </>
               )}
               <h4 className="text-[13px] font-black text-foreground group-hover:text-primary transition-colors truncate">
                 {ev.title}
               </h4>
             </div>
 
-            <div className="rounded-lg bg-muted/45 border border-border/80 px-2.5 py-1.5 space-y-1 text-[11px] font-bold">
-              <div className="grid grid-cols-[28px_82px_1fr] items-center gap-1.5">
-                <span
-                  className={cn(
-                    "font-black text-[10.5px] leading-none",
-                    ev.type === "special"
-                      ? "text-amber-700 dark:text-amber-300"
-                      : "text-sky-700 dark:text-sky-400"
-                  )}
-                >
-                  {ev.type === "special" ? "時間" : "午前"}
-                </span>
-                <span className="text-muted-foreground tabular-nums text-[11px] leading-none truncate">
-                  {ev.amTime}
-                </span>
-                <span
-                  className={cn(
-                    "truncate leading-tight",
-                    isPlaceholderLocation(amLocationText)
-                      ? "text-muted-foreground font-bold"
-                      : "text-foreground font-black"
-                  )}
-                >
-                  {amLocationText}
-                </span>
-              </div>
+            {isMultiGroup ? (
+              <div className="rounded-lg bg-muted/45 border border-border/80 divide-y divide-border/80 overflow-hidden">
+                {ev.activityGroups.map((grp) => {
+                  const grpTypeMeta = getCalendarGroupTypeMeta(grp.type);
+                  const grpAmLoc = (grp.amLocation || "").trim() || "確認中";
+                  const grpPmLoc =
+                    (grp.pmLocation || grp.amLocation || "").trim() || "確認中";
 
-              {ev.hasPm && (
-                <div className="grid grid-cols-[28px_82px_1fr] items-center gap-1.5 pt-1 border-t border-border/70">
-                  <span className="text-indigo-700 dark:text-indigo-400 font-black text-[10.5px] leading-none">
-                    午後
-                  </span>
-                  <span className="text-muted-foreground tabular-nums text-[11px] leading-none truncate">
-                    {ev.pmTime || "13:00〜17:00"}
-                  </span>
-                  <span
+                  return (
+                    <div
+                      key={grp.id}
+                      className="px-2.5 py-1.5 space-y-1 text-[11px] font-bold"
+                    >
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span
+                          className={cn(
+                            "px-1.5 py-[1px] rounded text-[9.5px] font-black leading-tight shrink-0",
+                            grpTypeMeta.className
+                          )}
+                        >
+                          {grpTypeMeta.label}
+                        </span>
+                        <span className="text-[11px] font-black text-foreground truncate">
+                          {grp.name}
+                        </span>
+                        {grp.showTargetBadge && grp.targetGroup && (
+                          <span className="px-1.5 py-[1px] rounded bg-primary/10 text-primary border border-primary/25 text-[9.5px] font-black leading-tight shrink-0">
+                            {grp.targetGroup}
+                          </span>
+                        )}
+                      </div>
+
+                      {grp.hasAm && (
+                        <div className="grid grid-cols-[28px_82px_1fr] items-center gap-1.5">
+                          <span className="text-sky-700 dark:text-sky-400 font-black text-[10.5px] leading-none">
+                            午前
+                          </span>
+                          <span className="text-muted-foreground tabular-nums text-[11px] leading-none truncate">
+                            {grp.amTime}
+                          </span>
+                          <span
+                            className={cn(
+                              "truncate leading-tight",
+                              isPlaceholderLocation(grpAmLoc)
+                                ? "text-muted-foreground font-bold"
+                                : "text-foreground font-black"
+                            )}
+                          >
+                            {grpAmLoc}
+                          </span>
+                        </div>
+                      )}
+
+                      {grp.hasPm && (
+                        <div
+                          className={cn(
+                            "grid grid-cols-[28px_82px_1fr] items-center gap-1.5",
+                            grp.hasAm && "pt-0.5"
+                          )}
+                        >
+                          <span className="text-indigo-700 dark:text-indigo-400 font-black text-[10.5px] leading-none">
+                            午後
+                          </span>
+                          <span className="text-muted-foreground tabular-nums text-[11px] leading-none truncate">
+                            {grp.pmTime || "13:00〜17:00"}
+                          </span>
+                          <span
+                            className={cn(
+                              "truncate leading-tight",
+                              isPlaceholderLocation(grpPmLoc)
+                                ? "text-muted-foreground font-bold"
+                                : "text-foreground font-black"
+                            )}
+                          >
+                            {grpPmLoc}
+                          </span>
+                        </div>
+                      )}
+
+                      {!grp.hasAm && !grp.hasPm && (
+                        <div className="grid grid-cols-[28px_82px_1fr] items-center gap-1.5">
+                          <span className="text-muted-foreground font-black text-[10.5px] leading-none">
+                            時間
+                          </span>
+                          <span className="text-muted-foreground tabular-nums text-[11px] leading-none truncate">
+                            時間調整中
+                          </span>
+                          <span className="text-muted-foreground font-bold truncate leading-tight">
+                            確認中
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="rounded-lg bg-muted/45 border border-border/80 px-2.5 py-1.5 space-y-1 text-[11px] font-bold">
+                {(ev.type === "special" || ev.hasAm || !ev.hasPm) && (
+                  <div className="grid grid-cols-[28px_82px_1fr] items-center gap-1.5">
+                    <span
+                      className={cn(
+                        "font-black text-[10.5px] leading-none",
+                        ev.type === "special"
+                          ? "text-amber-700 dark:text-amber-300"
+                          : "text-sky-700 dark:text-sky-400"
+                      )}
+                    >
+                      {ev.type === "special" ? "時間" : "午前"}
+                    </span>
+                    <span className="text-muted-foreground tabular-nums text-[11px] leading-none truncate">
+                      {ev.amTime || "時間調整中"}
+                    </span>
+                    <span
+                      className={cn(
+                        "truncate leading-tight",
+                        isPlaceholderLocation(amLocationText)
+                          ? "text-muted-foreground font-bold"
+                          : "text-foreground font-black"
+                      )}
+                    >
+                      {amLocationText}
+                    </span>
+                  </div>
+                )}
+
+                {ev.hasPm && (
+                  <div
                     className={cn(
-                      "truncate leading-tight",
-                      isPlaceholderLocation(pmLocationText)
-                        ? "text-muted-foreground font-bold"
-                        : "text-foreground font-black"
+                      "grid grid-cols-[28px_82px_1fr] items-center gap-1.5",
+                      (ev.type === "special" || ev.hasAm) &&
+                        "pt-1 border-t border-border/70"
                     )}
                   >
-                    {pmLocationText}
-                  </span>
-                </div>
-              )}
-            </div>
+                    <span className="text-indigo-700 dark:text-indigo-400 font-black text-[10.5px] leading-none">
+                      午後
+                    </span>
+                    <span className="text-muted-foreground tabular-nums text-[11px] leading-none truncate">
+                      {ev.pmTime || "13:00〜17:00"}
+                    </span>
+                    <span
+                      className={cn(
+                        "truncate leading-tight",
+                        isPlaceholderLocation(pmLocationText)
+                          ? "text-muted-foreground font-bold"
+                          : "text-foreground font-black"
+                      )}
+                    >
+                      {pmLocationText}
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           <ChevronRight className="w-4 h-4 text-muted-foreground group-hover:text-primary group-hover:translate-x-0.5 transition-all shrink-0 mt-3" />

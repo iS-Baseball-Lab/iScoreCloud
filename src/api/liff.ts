@@ -59,6 +59,7 @@ import {
   type HubTickerLiveReportSummary,
   type HubTickerServerContext,
 } from "@/lib/liff/hub-ticker";
+import { resolveActivityGroupLocationsWithVenueMap } from "@/lib/liff/hub-calendar-groups";
 import type {
   OfficialPitcherDecision,
   ScorebookSheetStructure,
@@ -2302,7 +2303,16 @@ app.get("/hub", async (c) => {
             typeof ev.activityGroups === "string"
               ? JSON.parse(ev.activityGroups)
               : ev.activityGroups;
-          if (Array.isArray(parsed)) parsedHubGroups = parsed;
+          if (Array.isArray(parsed)) {
+            const objectGroups = parsed.filter(
+              (item): item is Record<string, unknown> =>
+                Boolean(item && typeof item === "object" && !Array.isArray(item))
+            );
+            parsedHubGroups = resolveActivityGroupLocationsWithVenueMap(
+              objectGroups,
+              venueMap
+            );
+          }
         } catch {}
       }
 
