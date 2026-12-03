@@ -18,9 +18,12 @@ app.get('/:teamId/lineup-templates', async (c) => {
 })
 
 app.post('/:teamId/lineup-templates', async (c) => {
+  const teamId = c.req.param('teamId')
+  if (teamId === 'demo-team') {
+    return c.json({ success: true, isDemo: true, id: `demo-tpl-${Date.now()}` })
+  }
   await ensureMatchLineupColumns(c.env.DB)
   const db = drizzle(c.env.DB)
-  const teamId = c.req.param('teamId')
   const body = await c.req.json<{ name?: string; lineupData?: unknown }>()
   const id = crypto.randomUUID()
   try {
@@ -30,10 +33,13 @@ app.post('/:teamId/lineup-templates', async (c) => {
 })
 
 app.delete('/:teamId/lineup-templates/:id', async (c) => {
-  await ensureMatchLineupColumns(c.env.DB)
-  const db = drizzle(c.env.DB)
   const teamId = c.req.param('teamId')
   const id = c.req.param('id')
+  if (teamId === 'demo-team' || id.startsWith('demo-')) {
+    return c.json({ success: true, isDemo: true })
+  }
+  await ensureMatchLineupColumns(c.env.DB)
+  const db = drizzle(c.env.DB)
   try {
     await db.delete(lineupTemplates).where(and(eq(lineupTemplates.id, id), eq(lineupTemplates.teamId, teamId)))
     return c.json({ success: true })

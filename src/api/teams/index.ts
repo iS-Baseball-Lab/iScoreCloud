@@ -56,7 +56,10 @@ import { ensureAllSchemasOnce } from '@/lib/db-helper'
 import { parsePlayerProfileDetails } from '@/lib/liff/player-profile-schema'
 import { propagateOrgWideMembersToNewSquad } from '@/lib/liff/org-member-sync'
 import { sortMultiOrgTeamsForSwitcher } from '@/lib/liff/squad-sort'
-import { deleteR2UrlsSafely } from '@/lib/r2-cleanup'
+import {
+  deleteR2UrlsSafely,
+  validateScopedImageAssetUrl,
+} from '@/lib/r2-cleanup'
 import { purgeR2EdgeCacheKeys } from '@/lib/r2-edge-cache'
 import {
   invalidateCallerTeamAccessBurstCache,
@@ -538,7 +541,10 @@ app.patch('/:id', async (c) => {
       .get()
     if (!existingTeam) return c.json({ error: 'Team not found' }, 404)
 
-    const replacedR2Urls: Array<string | null | undefined> = []
+    const replacedLegendUrls: Array<string | null | undefined> = []
+    const replacedLogoUrls: Array<string | null | undefined> = []
+    const safeCallerUid = (access.primaryUserId || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48)
+    const callerTeamUploadPrefixes = safeCallerUid ? [`teams/${safeCallerUid}-`] : []
 
     const updatePayload: Partial<typeof teams.$inferInsert> = {};
     if (body.name !== undefined) updatePayload.name = body.name;
@@ -548,12 +554,19 @@ app.patch('/:id', async (c) => {
     if (body.managerName !== undefined) updatePayload.managerName = body.managerName;
     if (body.homeGround !== undefined) updatePayload.homeGround = body.homeGround;
     if (body.scorebookLegendUrl !== undefined) {
-      updatePayload.scorebookLegendUrl = body.scorebookLegendUrl;
+      const legendCheck = validateScopedImageAssetUrl(body.scorebookLegendUrl, {
+        allowedR2KeyPrefixes: [`teams/legend-${teamId}-`, ...callerTeamUploadPrefixes],
+        allowDataImage: true,
+      });
+      if (!legendCheck.ok) {
+        return c.json({ success: false, error: legendCheck.error }, 400);
+      }
+      updatePayload.scorebookLegendUrl = legendCheck.url;
       if (
         existingTeam.scorebookLegendUrl &&
-        existingTeam.scorebookLegendUrl !== body.scorebookLegendUrl
+        existingTeam.scorebookLegendUrl !== legendCheck.url
       ) {
-        replacedR2Urls.push(existingTeam.scorebookLegendUrl);
+        replacedLegendUrls.push(existingTeam.scorebookLegendUrl);
       }
     }
 
@@ -561,6 +574,7 @@ app.patch('/:id', async (c) => {
       await db.update(teams).set(updatePayload).where(eq(teams.id, teamId));
     }
 
+    let resolvedOrgIdForCleanup: string | null = existingTeam.organizationId || null;
     if (body.logoImageUrl !== undefined || body.description !== undefined) {
       let orgId = existingTeam.organizationId;
       let prevLogoUrl: string | null = null;
@@ -582,23 +596,48 @@ app.patch('/:id', async (c) => {
         });
         await db.update(teams).set({ organizationId: orgId }).where(eq(teams.id, teamId));
       }
+      resolvedOrgIdForCleanup = orgId;
 
-      if (
-        body.logoImageUrl !== undefined &&
-        prevLogoUrl &&
-        prevLogoUrl !== body.logoImageUrl
-      ) {
-        replacedR2Urls.push(prevLogoUrl);
+      const safeOrgKey = orgId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+      let validatedLogoUrl: string | null | undefined = undefined;
+      if (body.logoImageUrl !== undefined) {
+        const logoCheck = validateScopedImageAssetUrl(body.logoImageUrl, {
+          allowedR2KeyPrefixes: [
+            `teams/logo-${safeOrgKey}-`,
+            `teams/logo-${orgId}-`,
+            ...callerTeamUploadPrefixes,
+          ],
+          allowDataImage: true,
+        });
+        if (!logoCheck.ok) {
+          return c.json({ success: false, error: logoCheck.error }, 400);
+        }
+        validatedLogoUrl = logoCheck.url;
+        if (prevLogoUrl && prevLogoUrl !== validatedLogoUrl) {
+          replacedLogoUrls.push(prevLogoUrl);
+        }
       }
 
       await db.update(organizations).set({
-        logoImageUrl: body.logoImageUrl !== undefined ? body.logoImageUrl : undefined,
+        logoImageUrl: validatedLogoUrl,
         description: body.description !== undefined ? body.description : undefined
       }).where(eq(organizations.id, orgId))
     }
 
-    if (replacedR2Urls.length > 0) {
-      await deleteR2UrlsSafely(c.env.BUCKET, replacedR2Urls);
+    if (replacedLegendUrls.length > 0) {
+      await deleteR2UrlsSafely(c.env.BUCKET, replacedLegendUrls, {
+        allowedKeyPrefixes: [`teams/legend-${teamId}-`, ...callerTeamUploadPrefixes],
+      });
+    }
+    if (replacedLogoUrls.length > 0 && resolvedOrgIdForCleanup) {
+      const safeOrgKey = resolvedOrgIdForCleanup.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+      await deleteR2UrlsSafely(c.env.BUCKET, replacedLogoUrls, {
+        allowedKeyPrefixes: [
+          `teams/logo-${safeOrgKey}-`,
+          `teams/logo-${resolvedOrgIdForCleanup}-`,
+          ...callerTeamUploadPrefixes,
+        ],
+      });
     }
 
     return c.json({ success: true })

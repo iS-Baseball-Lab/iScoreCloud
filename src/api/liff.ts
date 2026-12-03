@@ -530,60 +530,8 @@ async function autoLinkAndExpandCandidateUserIds(
   return expandCandidateUserIds(db, rawIds);
 }
 
-/**
- * 🔗 既存の Better-Auth `user.id` に対して LINE `U...` アカウントを `account` テーブルへ安全に紐付ける
- */
-async function ensureLineAccountLink(
-  db: ReturnType<typeof drizzle>,
-  primaryUserId: string,
-  lineAccountId: string
-): Promise<void> {
-  const cleanPrimary = primaryUserId.trim();
-  const cleanLine = lineAccountId.trim();
-  if (
-    !cleanPrimary ||
-    !cleanLine ||
-    cleanPrimary === cleanLine ||
-    IGNORED_MOCK_USER_IDS.has(cleanPrimary) ||
-    IGNORED_MOCK_USER_IDS.has(cleanLine) ||
-    !cleanLine.startsWith("U")
-  ) {
-    return;
-  }
-
-  try {
-    const primaryExists = await db
-      .select({ id: user.id })
-      .from(user)
-      .where(eq(user.id, cleanPrimary))
-      .get();
-    if (!primaryExists) return;
-
-    const existingAcc = await db
-      .select({ id: account.id, userId: account.userId })
-      .from(account)
-      .where(and(eq(account.providerId, "line"), eq(account.accountId, cleanLine)))
-      .get();
-
-    if (!existingAcc) {
-      await db.insert(account).values({
-        id: `acc_line_${crypto.randomUUID().replace(/-/g, "").slice(0, 20)}`,
-        accountId: cleanLine,
-        providerId: "line",
-        userId: cleanPrimary,
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      });
-    } else if (existingAcc.userId !== cleanPrimary && existingAcc.userId.startsWith("U")) {
-      await db
-        .update(account)
-        .set({ userId: cleanPrimary, updatedAt: new Date() })
-        .where(eq(account.id, existingAcc.id));
-    }
-  } catch (err) {
-    console.warn("ensureLineAccountLink warning:", err);
-  }
-}
+// 🛡️ セキュリティ不変条件: グローバル認証テーブル `account` への書き込みは Better-Auth 本人認証フロー専用とし、
+// チーム管理者API（メンバー統合等）からの直接 INSERT / UPDATE は一切行わない。
 
 const extractMatchDateKey = (raw: string | null | undefined): string => {
   if (!raw) return "";
@@ -4456,14 +4404,15 @@ app.post("/attendance-matrix/member-order", async (c) => {
     if (!teamId || !memberSortOrder) {
       return c.json({ success: false, error: "teamId and memberSortOrder are required" }, 400);
     }
-    if (teamId !== "demo-team") {
-      const access = await resolveCallerTeamAccess(c);
-      if (
-        !access.isAuthenticated ||
-        (!access.canEditScheduleForTeam(teamId) && !access.canManageTeamId(teamId))
-      ) {
-        return c.json({ success: false, error: "並び順を変更する権限がありません" }, 403);
-      }
+    if (teamId === "demo-team") {
+      return c.json({ success: true, isDemo: true, message: "並び順を保存しました（デモ）" });
+    }
+    const access = await resolveCallerTeamAccess(c);
+    if (
+      !access.isAuthenticated ||
+      (!access.canEditScheduleForTeam(teamId) && !access.canManageTeamId(teamId))
+    ) {
+      return c.json({ success: false, error: "並び順を変更する権限がありません" }, 403);
     }
 
     await db.update(teams)
@@ -4490,25 +4439,27 @@ app.post("/attendance-matrix/event-note", async (c) => {
     if (!eventId) {
       return c.json({ success: false, error: "eventId is required" }, 400);
     }
-    if (!String(eventId).startsWith("demo-")) {
-      const evRow = await db
-        .select({ teamId: events.teamId })
-        .from(events)
-        .where(eq(events.id, eventId))
-        .get();
-      if (!evRow) {
-        return c.json({ success: false, error: "予定が見つかりません" }, 404);
-      }
-      if (evRow.teamId !== "demo-team") {
-        const access = await resolveCallerTeamAccess(c);
-        if (
-          !access.isAuthenticated ||
-          (!access.canEditScheduleForTeam(evRow.teamId) &&
-            !access.canManageTeamId(evRow.teamId))
-        ) {
-          return c.json({ success: false, error: "日別メモを編集する権限がありません" }, 403);
-        }
-      }
+    if (String(eventId).startsWith("demo-")) {
+      return c.json({ success: true, isDemo: true, message: "日別メモを保存しました（デモ）" });
+    }
+    const evRow = await db
+      .select({ teamId: events.teamId })
+      .from(events)
+      .where(eq(events.id, eventId))
+      .get();
+    if (!evRow) {
+      return c.json({ success: false, error: "予定が見つかりません" }, 404);
+    }
+    if (evRow.teamId === "demo-team") {
+      return c.json({ success: true, isDemo: true, message: "日別メモを保存しました（デモ）" });
+    }
+    const access = await resolveCallerTeamAccess(c);
+    if (
+      !access.isAuthenticated ||
+      (!access.canEditScheduleForTeam(evRow.teamId) &&
+        !access.canManageTeamId(evRow.teamId))
+    ) {
+      return c.json({ success: false, error: "日別メモを編集する権限がありません" }, 403);
     }
 
     const patch: Partial<typeof events.$inferInsert> = {};
@@ -4545,14 +4496,15 @@ app.post("/attendance-matrix/status-config", async (c) => {
     if (!teamId || !statusConfig) {
       return c.json({ success: false, error: "teamId and statusConfig are required" }, 400);
     }
-    if (teamId !== "demo-team") {
-      const access = await resolveCallerTeamAccess(c);
-      if (
-        !access.isAuthenticated ||
-        (!access.canEditScheduleForTeam(teamId) && !access.canManageTeamId(teamId))
-      ) {
-        return c.json({ success: false, error: "確認項目を変更する権限がありません" }, 403);
-      }
+    if (teamId === "demo-team") {
+      return c.json({ success: true, isDemo: true, message: "ステータス設定を保存しました（デモ）" });
+    }
+    const access = await resolveCallerTeamAccess(c);
+    if (
+      !access.isAuthenticated ||
+      (!access.canEditScheduleForTeam(teamId) && !access.canManageTeamId(teamId))
+    ) {
+      return c.json({ success: false, error: "確認項目を変更する権限がありません" }, 403);
     }
 
     await db.update(teams)
@@ -4579,14 +4531,15 @@ app.post("/attendance-matrix/sub-labels", async (c) => {
     if (!teamId || !memberSubLabels) {
       return c.json({ success: false, error: "teamId and memberSubLabels are required" }, 400);
     }
-    if (teamId !== "demo-team") {
-      const access = await resolveCallerTeamAccess(c);
-      if (
-        !access.isAuthenticated ||
-        (!access.canEditScheduleForTeam(teamId) && !access.canManageTeamId(teamId))
-      ) {
-        return c.json({ success: false, error: "当番班ラベルを変更する権限がありません" }, 403);
-      }
+    if (teamId === "demo-team") {
+      return c.json({ success: true, isDemo: true, message: "サブラベルを保存しました（デモ）" });
+    }
+    const access = await resolveCallerTeamAccess(c);
+    if (
+      !access.isAuthenticated ||
+      (!access.canEditScheduleForTeam(teamId) && !access.canManageTeamId(teamId))
+    ) {
+      return c.json({ success: false, error: "当番班ラベルを変更する権限がありません" }, 403);
     }
 
     await db.update(teams)
@@ -12292,25 +12245,8 @@ app.post("/admin/members/merge", async (c) => {
     if (!target) return c.json({ success: false, error: "統合先のメンバーが見つかりません" }, 404);
     if (!source) return c.json({ success: false, error: "統合元のメンバーが見つかりません" }, 404);
 
-    // 💡 統合後のユーザーID決定 & LINEアカウント(U...)の account テーブル自動連携
-    let resolvedUserId: string | null = target.userId || source.userId || null;
-    let secondaryLineId: string | null = null;
-
-    if (target.userId && source.userId && target.userId !== source.userId) {
-      if (!target.userId.startsWith("U") && source.userId.startsWith("U")) {
-        resolvedUserId = target.userId;
-        secondaryLineId = source.userId;
-      } else if (target.userId.startsWith("U") && !source.userId.startsWith("U")) {
-        resolvedUserId = source.userId;
-        secondaryLineId = target.userId;
-      } else {
-        resolvedUserId = target.userId;
-      }
-    }
-
-    if (resolvedUserId && secondaryLineId) {
-      await ensureLineAccountLink(db, resolvedUserId, secondaryLineId);
-    }
+    // 🛡️ 統合後のユーザーIDは当該チーム内レコードの統合のみとし、グローバル認証 `account` テーブルへの書き込みは厳禁
+    const resolvedUserId: string | null = target.userId || source.userId || null;
 
     // 1. 🔗 親子関係の統合 (parentChildRelations)
     const sourceRelations = await db.select().from(parentChildRelations)
@@ -12761,7 +12697,39 @@ async function resolveProfileMember(
       matchedByUid[0];
   }
 
-  // 2. memberId 明示指定（管理者が指定した場合、または userId未連携の一般メンバーキャッシュ照合。他人のuserIdレコードや未連携admin/managerへの勝手な紐付けは禁止）
+  // 🛡️ 未連携レコードの自動照合・紐付けは、いかなる管理・編集権限も持たない一般ロール（parent/player/viewer）のみに厳格限定
+  const teamRoleRow = !foundMember
+    ? await db
+        .select({ rolePermissionsJson: teams.rolePermissionsJson })
+        .from(teams)
+        .where(eq(teams.id, teamId))
+        .get()
+    : undefined;
+  const teamRoleDefs = !foundMember
+    ? parseTeamRoleDefinitions(teamRoleRow?.rolePermissionsJson, null)
+    : null;
+  const isNonPrivilegedUnlinkedMember = (
+    m: typeof teamMembers.$inferSelect
+  ): boolean => {
+    if (m.userId || m.status === "pending") return false;
+    const subRoles = parseSubRolesList(m.subRoles);
+    if (canManageTeam(m.role, subRoles)) return false;
+    const perms = evaluateEffectiveRolePermissions(
+      m.role,
+      subRoles,
+      teamRoleDefs
+    );
+    return !(
+      perms.canManageTeam ||
+      perms.canManageOps ||
+      perms.canManagePlayers ||
+      perms.canEditScore ||
+      perms.canEditSchedule ||
+      perms.canEditCarpool
+    );
+  };
+
+  // 2. memberId 明示指定（管理者が指定した場合、または userId未連携の非特権一般メンバーキャッシュ照合）
   if (!foundMember && memberId && memberId.trim() && !memberId.startsWith("demo-")) {
     const byId = await db
       .select()
@@ -12772,15 +12740,14 @@ async function resolveProfileMember(
       .get();
     if (byId) {
       const isOwnLinked = Boolean(byId.userId && candidateIds.includes(byId.userId));
-      const isSafeUnlinked =
-        !byId.userId && !canManageTeam(byId.role, parseSubRolesList(byId.subRoles));
+      const isSafeUnlinked = isNonPrivilegedUnlinkedMember(byId);
       if (isOwnLinked || access.canManageTeamId(teamId) || isSafeUnlinked) {
         foundMember = byId;
       }
     }
   }
 
-  // 3. 名前照合（所属認可済みチーム内の userId 未連携一般メンバー限定。既存アカウントへの account 自動リンクや admin/manager 横取りは厳禁）
+  // 3. 名前照合（所属認可済みチーム内の userId 未連携・非特権一般メンバー限定。coach/scorer/staff/管理枠の横取りは厳禁）
   const searchNames = [
     initialName,
     access.primaryUserName,
@@ -12794,12 +12761,7 @@ async function resolveProfileMember(
       .where(eq(teamMembers.teamId, teamId))
       .all();
 
-    const safeUnlinkedPool = allTeamMembers.filter(
-      (m) =>
-        !m.userId &&
-        m.status !== "pending" &&
-        !canManageTeam(m.role, parseSubRolesList(m.subRoles))
-    );
+    const safeUnlinkedPool = allTeamMembers.filter(isNonPrivilegedUnlinkedMember);
 
     if (initialMemberType === "player") {
       const normTargets = searchNames
@@ -12816,7 +12778,13 @@ async function resolveProfileMember(
         findMatchingAdultMemberByName(safeUnlinkedPool, searchNames) || undefined;
     }
 
-    if (foundMember && createIfMissing && !foundMember.userId && validUserId) {
+    if (
+      foundMember &&
+      createIfMissing &&
+      !foundMember.userId &&
+      validUserId &&
+      isNonPrivilegedUnlinkedMember(foundMember)
+    ) {
       try {
         await db
           .update(teamMembers)

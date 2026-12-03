@@ -28,7 +28,10 @@ import {
   cleanupPreJoinMatchAttendance,
   loadTeamPlayerConditionPeriodsMap,
 } from "@/lib/player-roster-cleanup";
-import { deleteR2UrlsSafely } from "@/lib/r2-cleanup";
+import {
+  deleteR2UrlsSafely,
+  validateScopedImageAssetUrl,
+} from "@/lib/r2-cleanup";
 import { resolveCallerTeamAccess } from "@/lib/team-access";
 import type { WorkerEnv } from "@/types/api";
 
@@ -553,6 +556,22 @@ app.post("/:teamId/players", async (c) => {
     return c.json({ error: "選手名を入力してください" }, 400);
   }
 
+  const safeTeamKey = teamId.replace(/[^a-zA-Z0-9_-]/g, "");
+  const safeCallerUid = (access.primaryUserId || "")
+    .replace(/[^a-zA-Z0-9_-]/g, "")
+    .slice(0, 48);
+  const allowedPlayerImgPrefixes = [
+    `players/${safeTeamKey}/`,
+    ...(safeCallerUid ? [`avatars/${safeCallerUid}-`] : []),
+  ];
+  const imgCheck = validateScopedImageAssetUrl(body.profileImageUrl, {
+    allowedR2KeyPrefixes: allowedPlayerImgPrefixes,
+    allowDataImage: true,
+  });
+  if (!imgCheck.ok) {
+    return c.json({ error: imgCheck.error }, 400);
+  }
+
   const playerId = crypto.randomUUID();
   const { unixSeconds: joinedAtSeconds, dateKey: joinedDateKey } =
     parseDateInputToUnixSeconds(body.joinedAt);
@@ -577,7 +596,7 @@ app.post("/:teamId/players", async (c) => {
         body.primaryPosition ?? null,
         body.throws ?? null,
         body.bats ?? null,
-        body.profileImageUrl ?? null,
+        imgCheck.url,
         body.userId ?? null,
         conditionStatus,
         conditionNote,
@@ -619,6 +638,21 @@ app.patch("/:teamId/players/:playerId", async (c) => {
     conditionStatus?: string;
     conditionNote?: string | null;
   };
+  const safeTeamKey = teamId.replace(/[^a-zA-Z0-9_-]/g, "");
+  const safeCallerUid = (access.primaryUserId || "")
+    .replace(/[^a-zA-Z0-9_-]/g, "")
+    .slice(0, 48);
+  const imgCheck = validateScopedImageAssetUrl(body.profileImageUrl, {
+    allowedR2KeyPrefixes: [
+      `players/${safeTeamKey}/`,
+      ...(safeCallerUid ? [`avatars/${safeCallerUid}-`] : []),
+    ],
+    allowDataImage: true,
+  });
+  if (!imgCheck.ok) {
+    return c.json({ error: imgCheck.error }, 400);
+  }
+
   const rawUniform =
     typeof body.uniformNumber === "string"
       ? body.uniformNumber
@@ -658,7 +692,7 @@ app.patch("/:teamId/players/:playerId", async (c) => {
           body.primaryPosition ?? null,
           body.throws ?? null,
           body.bats ?? null,
-          body.profileImageUrl ?? null,
+          imgCheck.url,
           body.userId !== undefined ? body.userId : null,
           body.isActive !== false ? 1 : 0,
           nextStatus,
@@ -681,7 +715,7 @@ app.patch("/:teamId/players/:playerId", async (c) => {
           body.primaryPosition ?? null,
           body.throws ?? null,
           body.bats ?? null,
-          body.profileImageUrl ?? null,
+          imgCheck.url,
           body.userId !== undefined ? body.userId : null,
           body.isActive !== false ? 1 : 0,
           joinedAtSeconds,
@@ -766,10 +800,12 @@ app.delete("/:teamId/players/:playerId", async (c) => {
     }
 
     const details = parsePlayerProfileDetails(existing.profileDetails);
-    await deleteR2UrlsSafely(c.env.BUCKET, [
-      existing.profileImageUrl,
-      details.actionImageUrl,
-    ]);
+    const safeTeamKey = teamId.replace(/[^a-zA-Z0-9_-]/g, "");
+    await deleteR2UrlsSafely(
+      c.env.BUCKET,
+      [existing.profileImageUrl, details.actionImageUrl],
+      { allowedKeyPrefixes: [`players/${safeTeamKey}/`] }
+    );
 
     const db = drizzle(c.env.DB);
     await Promise.all([

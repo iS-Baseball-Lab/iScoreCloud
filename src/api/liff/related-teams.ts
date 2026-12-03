@@ -590,9 +590,92 @@ function unwrapGoogleUrlQueryIfPresent(rawUrl: string): string {
   return rawUrl;
 }
 
+const MAX_PUBLIC_FETCH_REDIRECT_HOPS = 5;
+
+/**
+ * 🛡️ SSRF 対策: `redirect: "follow"` による検証前内部アクセスを防ぐため、
+ * リダイレクトをホップ毎に手動展開し、すべての遷移先 URL を `isSafePublicFetchUrl` で検証する。
+ */
+async function fetchSafePublicUrlWithManualRedirects(
+  rawStartUrl: string,
+  options: {
+    headers: Record<string, string>;
+    signal: AbortSignal;
+    allowInitialHosts?: ReadonlySet<string>;
+    maxHops?: number;
+  }
+): Promise<{ ok: true; response: Response; finalUrl: string } | { ok: false; error: string }> {
+  const maxHops = options.maxHops ?? MAX_PUBLIC_FETCH_REDIRECT_HOPS;
+  let currentUrl = rawStartUrl.trim();
+
+  for (let hop = 0; hop <= maxHops; hop++) {
+    let parsed: URL;
+    try {
+      parsed = new URL(currentUrl);
+    } catch {
+      return { ok: false, error: "有効なURL形式で入力してください" };
+    }
+
+    const isAllowedInitialHost =
+      hop === 0 &&
+      parsed.protocol === "https:" &&
+      Boolean(options.allowInitialHosts?.has(parsed.hostname.toLowerCase()));
+
+    if (!isAllowedInitialHost) {
+      const check = isSafePublicFetchUrl(currentUrl);
+      if (!check.ok || !check.url) {
+        return {
+          ok: false,
+          error: check.error || "リダイレクト先のURLが安全基準を満たしていません",
+        };
+      }
+      currentUrl = check.url;
+    }
+
+    const res = await fetch(currentUrl, {
+      method: "GET",
+      redirect: "manual",
+      signal: options.signal,
+      headers: options.headers,
+    });
+
+    const isRedirectStatus =
+      res.status === 301 ||
+      res.status === 302 ||
+      res.status === 303 ||
+      res.status === 307 ||
+      res.status === 308;
+
+    if (isRedirectStatus) {
+      const loc = (res.headers.get("location") || "").trim();
+      await res.body?.cancel().catch(() => undefined);
+      if (!loc) {
+        return { ok: false, error: "リダイレクト先が指定されていません" };
+      }
+      if (hop >= maxHops) {
+        return { ok: false, error: "リダイレクト回数が上限を超えました" };
+      }
+      let nextUrl: string;
+      try {
+        nextUrl = unwrapGoogleUrlQueryIfPresent(new URL(loc, currentUrl).toString());
+      } catch {
+        return { ok: false, error: "リダイレクト先のURLが不正です" };
+      }
+      currentUrl = nextUrl;
+      continue;
+    }
+
+    return { ok: true, response: res, finalUrl: currentUrl };
+  }
+
+  return { ok: false, error: "リダイレクト回数が上限を超えました" };
+}
+
+const VERTEX_GROUNDING_REDIRECT_HOSTS = new Set(["vertexaisearch.cloud.google.com"]);
+
 /**
  * Gemini Google Search Grounding の内部リダイレクトURL (`vertexaisearch.cloud.google.com/grounding-api-redirect/...`)
- * から実URLへ展開する（Locationヘッダー読取 ＋ 多段リダイレクト follow フォールバック対応）
+ * から実URLへ展開する（ホップ毎の安全URL検証付き手動リダイレクト追従）
  */
 async function unwrapSingleGroundingUri(rawUri: string): Promise<string | null> {
   const trimmed = unwrapGoogleUrlQueryIfPresent(rawUri.trim());
@@ -608,39 +691,18 @@ async function unwrapSingleGroundingUri(rawUri: string): Promise<string | null> 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 3_000);
   try {
-    const res = await fetch(trimmed, {
-      method: "GET",
-      redirect: "manual",
-      signal: controller.signal,
+    const fetched = await fetchSafePublicUrlWithManualRedirects(trimmed, {
       headers: {
         "User-Agent": VERIFIER_BROWSER_UA,
       },
+      signal: controller.signal,
+      allowInitialHosts: VERTEX_GROUNDING_REDIRECT_HOSTS,
+      maxHops: 4,
     });
-    await res.body?.cancel().catch(() => undefined);
-    const loc = (res.headers.get("location") || "").trim();
-    if (loc) {
-      const resolved = unwrapGoogleUrlQueryIfPresent(
-        new URL(loc, trimmed).toString()
-      );
-      const check = isSafePublicFetchUrl(resolved);
-      if (check.ok && check.url && !isUselessAiTeamUrl(check.url)) {
-        return check.url;
-      }
-    }
+    if (!fetched.ok) return null;
+    await fetched.response.body?.cancel().catch(() => undefined);
 
-    // Location ヘッダーが無い（または中間リダイレクトの）場合は follow で最終到達URLを取得しストリーム即破棄
-    const followRes = await fetch(trimmed, {
-      method: "GET",
-      redirect: "follow",
-      signal: controller.signal,
-      headers: {
-        "User-Agent": VERIFIER_BROWSER_UA,
-      },
-    });
-    await followRes.body?.cancel().catch(() => undefined);
-    const followedUrl = unwrapGoogleUrlQueryIfPresent(
-      (followRes.url || "").trim()
-    );
+    const followedUrl = unwrapGoogleUrlQueryIfPresent(fetched.finalUrl);
     const followCheck = isSafePublicFetchUrl(followedUrl);
     if (
       followCheck.ok &&
@@ -912,9 +974,7 @@ async function verifyLivePublicTeamUrl(
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       // 老舗レンタルサーバー (sakura / fc2 / ikz 等) で 416 エラーを起こさないよう Range ヘッダーは付与しない
-      const res = await fetch(targetUrl, {
-        method: "GET",
-        redirect: "follow",
+      const fetched = await fetchSafePublicUrlWithManualRedirects(targetUrl, {
         signal: controller.signal,
         headers: {
           "User-Agent": VERIFIER_BROWSER_UA,
@@ -923,8 +983,11 @@ async function verifyLivePublicTeamUrl(
           "Accept-Language": "ja,en-US;q=0.9,en;q=0.8",
         },
       });
-
-      const finalUrl = (res.url || targetUrl).trim();
+      if (!fetched.ok) {
+        return { status: "dead" };
+      }
+      const res = fetched.response;
+      const finalUrl = fetched.finalUrl;
       const postRedirectSafe = isSafePublicFetchUrl(finalUrl);
       if (!postRedirectSafe.ok || !postRedirectSafe.url) {
         await res.body?.cancel().catch(() => undefined);
@@ -1278,9 +1341,7 @@ async function fetchPublicLeaguePageDigest(rawUrl: string): Promise<
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 7_500);
   try {
-    const res = await fetch(safeCheck.url, {
-      method: "GET",
-      redirect: "follow",
+    const fetched = await fetchSafePublicUrlWithManualRedirects(safeCheck.url, {
       signal: controller.signal,
       headers: {
         "User-Agent":
@@ -1288,9 +1349,17 @@ async function fetchPublicLeaguePageDigest(rawUrl: string): Promise<
         Accept: "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5",
       },
     });
+    if (!fetched.ok) {
+      return {
+        ok: false,
+        error: fetched.error || "リダイレクト先のURLが安全基準を満たしていません",
+      };
+    }
 
-    const postRedirectCheck = isSafePublicFetchUrl(res.url || safeCheck.url);
+    const res = fetched.response;
+    const postRedirectCheck = isSafePublicFetchUrl(fetched.finalUrl);
     if (!postRedirectCheck.ok || !postRedirectCheck.url) {
+      await res.body?.cancel().catch(() => undefined);
       return {
         ok: false,
         error: "リダイレクト先のURLが安全基準を満たしていません",

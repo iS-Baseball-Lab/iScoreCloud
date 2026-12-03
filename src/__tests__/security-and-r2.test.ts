@@ -1,12 +1,22 @@
 // filepath: src/__tests__/security-and-r2.test.ts
 import { describe, expect, it } from "vitest";
-import { deleteR2UrlsSafely, extractR2KeyFromAppUrl } from "@/lib/r2-cleanup";
+import {
+  deleteR2UrlsSafely,
+  extractR2KeyFromAppUrl,
+  validateScopedImageAssetUrl,
+} from "@/lib/r2-cleanup";
 import {
   buildInternalR2EdgeCacheUrl,
   matchesIfNoneMatch,
   serveR2WithEdgeCache,
 } from "@/lib/r2-edge-cache";
+import {
+  peekJsonBodyFields,
+  sanitizeIncomingApiRequest,
+} from "@/lib/team-access";
 import { sanitizeSafeExternalHref, validateSafeHttpUrl } from "@/lib/utils";
+import type { WorkerEnv } from "@/types/api";
+import type { Context } from "hono";
 
 describe("R2 orphan cleanup & URL XSS security helpers", () => {
   it("extracts valid R2 keys from internal app endpoints while blocking traversal & external URLs", () => {
@@ -56,6 +66,68 @@ describe("R2 orphan cleanup & URL XSS security helpers", () => {
     ]);
   });
 
+  it("enforces allowedKeyPrefixes in deleteR2UrlsSafely to block cross-tenant R2 deletion", async () => {
+    const deletedBatches: Array<string | string[]> = [];
+    const mockBucket = {
+      delete: async (keys: string | string[]) => {
+        deletedBatches.push(keys);
+      },
+    } as unknown as R2Bucket;
+
+    const count = await deleteR2UrlsSafely(
+      mockBucket,
+      [
+        "/api/images/players/teamA/p1.jpg",
+        "/api/images/players/teamB/victim.jpg",
+        "/api/documents/files/teamB/secret.pdf",
+      ],
+      { allowedKeyPrefixes: ["players/teamA/"] }
+    );
+
+    expect(count).toBe(1);
+    expect(deletedBatches).toEqual([["players/teamA/p1.jpg"]]);
+  });
+
+  it("validates scoped image asset URLs and rejects cross-team paths and unsafe schemes", () => {
+    expect(
+      validateScopedImageAssetUrl("/api/images/players/teamA/p1.jpg", {
+        allowedR2KeyPrefixes: ["players/teamA/"],
+      })
+    ).toEqual({ ok: true, url: "/api/images/players/teamA/p1.jpg" });
+
+    expect(
+      validateScopedImageAssetUrl("/api/images/players/teamB/p2.jpg", {
+        allowedR2KeyPrefixes: ["players/teamA/"],
+      }).ok
+    ).toBe(false);
+
+    expect(
+      validateScopedImageAssetUrl("/api/documents/files/teamB/doc.pdf", {
+        allowedR2KeyPrefixes: ["players/teamA/"],
+      }).ok
+    ).toBe(false);
+
+    expect(
+      validateScopedImageAssetUrl("javascript:alert(1)", {
+        allowedR2KeyPrefixes: ["players/teamA/"],
+      }).ok
+    ).toBe(false);
+
+    expect(
+      validateScopedImageAssetUrl("data:text/html,<script>alert(1)</script>", {
+        allowedR2KeyPrefixes: ["players/teamA/"],
+        allowDataImage: true,
+      }).ok
+    ).toBe(false);
+
+    expect(
+      validateScopedImageAssetUrl("data:image/png;base64,iVBORw0KGgo=", {
+        allowedR2KeyPrefixes: ["players/teamA/"],
+        allowDataImage: true,
+      }).ok
+    ).toBe(true);
+  });
+
   it("blocks javascript:/data: XSS schemes while allowing clean http/https URLs", () => {
     expect(validateSafeHttpUrl("javascript:alert(1)").ok).toBe(false);
     expect(
@@ -70,6 +142,37 @@ describe("R2 orphan cleanup & URL XSS security helpers", () => {
     expect(sanitizeSafeExternalHref("https://line.me/R/")).toBe(
       "https://line.me/R/"
     );
+  });
+
+  it("inspects JSON body fields even when Content-Type is spoofed as application/octet-stream on JSON endpoints", async () => {
+    const req = new Request("https://iscorecloud.com/api/matches/create?teamId=demo-team", {
+      method: "POST",
+      headers: { "content-type": "application/octet-stream" },
+      body: JSON.stringify({ teamId: "real-victim-team", opponent: "Test" }),
+    });
+    const fakeCtx = {
+      req: {
+        method: req.method,
+        url: req.url,
+        raw: req,
+        header: (name: string) => req.headers.get(name) ?? undefined,
+      },
+    } as unknown as Context;
+
+    const fields = await peekJsonBodyFields(fakeCtx);
+    expect(fields?.teamId).toBe("real-victim-team");
+  });
+
+  it("strips spoofed userId even when encoded with JSON Unicode escapes in sanitizeIncomingApiRequest", async () => {
+    const req = new Request("https://iscorecloud.com/api/liff/profile", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: '{"\\u0075serId":"victim-uid","teamId":"demo-team"}',
+    });
+    const fakeEnv = { BETTER_AUTH_SECRET: "unit-test-secret" } as unknown as WorkerEnv;
+    const { sanitizedRequest } = await sanitizeIncomingApiRequest(req, fakeEnv);
+    const rewritten = (await sanitizedRequest.json()) as { userId?: string };
+    expect(rewritten.userId).toBe("");
   });
 
   it("handles ETag If-None-Match (strong/weak/comma-separated) and 304 Not Modified with private Cache-Control", async () => {

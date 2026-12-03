@@ -47,10 +47,20 @@ app.post('/create', async (c) => {
     // 💡 徹底的に null 変換するヘルパー (anyを排除しstring等の型を指定)
     const n = (val: string | undefined | null) => (val === "" || val === undefined || val === null ? null : val);
 
-    // 🌟 1. teamId の実在チェック（無関係な他チームへのフォールバックを完全排除）
+    // 🌟 1. teamId の実在チェック＆ハンドラ層の多層認可（ミドルウェアのみに依存しない）
     const requestTeamId = (body.teamId || '').trim();
     if (!requestTeamId || requestTeamId === 'demo-team') {
       return c.json({ success: true, isDemo: true, matchId });
+    }
+
+    const access = await resolveCallerTeamAccess(c);
+    if (
+      !access.isAuthenticated ||
+      (!access.canManagePlayersForTeam(requestTeamId) &&
+        !access.canEditScoreForTeam(requestTeamId) &&
+        !access.canManageTeamId(requestTeamId))
+    ) {
+      return c.json({ success: false, error: '試合作成・編集権限がありません' }, 403);
     }
 
     const existingTeam = await db
@@ -69,18 +79,15 @@ app.post('/create', async (c) => {
     let resolvedVenueId: string | null = null;
     const rawVenueId = n(body.venueId)?.trim() || null;
     if (rawVenueId) {
-      const [access, venueRow] = await Promise.all([
-        resolveCallerTeamAccess(c),
-        db
-          .select({
-            id: venues.id,
-            organizationId: venues.organizationId,
-            teamId: venues.teamId,
-          })
-          .from(venues)
-          .where(eq(venues.id, rawVenueId))
-          .get(),
-      ]);
+      const venueRow = await db
+        .select({
+          id: venues.id,
+          organizationId: venues.organizationId,
+          teamId: venues.teamId,
+        })
+        .from(venues)
+        .where(eq(venues.id, rawVenueId))
+        .get();
       if (!venueRow || !canCallerAccessTenantEntity(venueRow, access)) {
         return c.json({ success: false, error: '指定された球場へのアクセス権限がありません' }, 403);
       }

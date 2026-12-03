@@ -687,12 +687,25 @@ export const handleUpdateMemberInfo = async (c: TeamContext) => {
       return c.json({ error: '権限がありません' }, 403)
     }
 
-    // もし別のログインユーザーと紐付ける場合、すでにそのユーザーがこのチームに二重登録されていないか検証
-    if (userId) {
-      const duplicate = await db.select().from(teamMembers)
-        .where(and(eq(teamMembers.teamId, teamId), eq(teamMembers.userId, userId))).get()
-      if (duplicate && duplicate.id !== memberId) {
-        return c.json({ error: '指定されたユーザーはすでにチームに登録されています。重複登録はできません。' }, 400)
+    // 🛡️ セキュリティ: チーム管理者による任意 userId の直接紐付け（他ユーザー乗っ取り経路）を禁止（紐付け解除 null または SYSTEM_ADMIN のみ許可）
+    let resolvedUserIdPatch: string | null | undefined = undefined
+    if (userId !== undefined) {
+      const cleanUid = typeof userId === 'string' ? userId.trim() : null
+      if (!cleanUid) {
+        resolvedUserIdPatch = null
+      } else if (access.isSystemAdmin) {
+        const duplicate = await db.select().from(teamMembers)
+          .where(and(eq(teamMembers.teamId, teamId), eq(teamMembers.userId, cleanUid))).get()
+        if (duplicate && duplicate.id !== memberId) {
+          return c.json({ error: '指定されたユーザーはすでにチームに登録されています。重複登録はできません。' }, 400)
+        }
+        resolvedUserIdPatch = cleanUid
+      } else {
+        const currentRow = await db.select({ userId: teamMembers.userId }).from(teamMembers)
+          .where(and(eq(teamMembers.id, memberId), eq(teamMembers.teamId, teamId))).get()
+        if (currentRow?.userId !== cleanUid) {
+          return c.json({ error: '他アカウントのIDを直接紐付けることはできません' }, 403)
+        }
       }
     }
 
@@ -703,7 +716,7 @@ export const handleUpdateMemberInfo = async (c: TeamContext) => {
         memberType: memberType || undefined,
         phone: phone !== undefined ? (phone?.trim() || null) : undefined,
         email: email !== undefined ? (email?.trim() || null) : undefined,
-        userId: userId !== undefined ? userId : undefined,
+        userId: resolvedUserIdPatch,
         avatarUrl: avatarUrl !== undefined ? avatarUrl : undefined,
       })
       .where(and(eq(teamMembers.id, memberId), eq(teamMembers.teamId, teamId)))

@@ -795,11 +795,11 @@ export async function sanitizeIncomingApiRequest(
     try {
       const rawText = await request.clone().text();
       const trimmed = rawText.trim();
-      if (trimmed.startsWith("{") && trimmed.includes('"userId"')) {
+      if (trimmed.length <= 262_144 && trimmed.startsWith("{")) {
         const parsed: unknown = JSON.parse(trimmed);
         if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
           const obj = parsed as Record<string, unknown>;
-          if ("userId" in obj) {
+          if (Object.prototype.hasOwnProperty.call(obj, "userId")) {
             const desiredUid = identity.userId || "";
             if (obj.userId !== desiredUid) {
               obj.userId = desiredUid;
@@ -1502,9 +1502,12 @@ export async function verifyScopedRecordOwnership(
   return false;
 }
 
+const BINARY_OR_MULTIPART_UPLOAD_PATH_RE =
+  /(?:\/upload|\/photo|\/photos|\/original|\/logo|\/cover|\/scorebook\/import)$/;
+
 /**
- * Content-Type ヘッダー偽装（`text/plain` 等）による検査バイパスを防ぐため、
- * マルチパート・バイナリ以外のボディで `{` から始まる JSON オブジェクトを常時検査する
+ * Content-Type ヘッダー偽装（`text/plain`・`application/octet-stream` 等）による検査バイパスを防ぐため、
+ * マルチパートおよび実バイナリアップロード専用パス以外では `{` から始まる JSON オブジェクトを常時検査する
  */
 export async function peekJsonBodyFields(
   c: Context
@@ -1514,13 +1517,15 @@ export async function peekJsonBodyFields(
     return null;
   }
   const ct = (c.req.header("content-type") || "").toLowerCase();
+  const pathname = new URL(c.req.url).pathname;
   if (
     ct.includes("multipart/form-data") ||
-    ct.includes("application/octet-stream") ||
-    ct.startsWith("image/") ||
-    ct.startsWith("video/") ||
-    ct.includes("application/pdf") ||
-    ct.includes("application/zip")
+    (BINARY_OR_MULTIPART_UPLOAD_PATH_RE.test(pathname) &&
+      (ct.includes("application/octet-stream") ||
+        ct.startsWith("image/") ||
+        ct.startsWith("video/") ||
+        ct.includes("application/pdf") ||
+        ct.includes("application/zip")))
   ) {
     return null;
   }
@@ -1598,7 +1603,21 @@ export function createLiffTeamIsolationMiddleware(options?: {
     const pathTeamId = segs[2] === "teams" && segs[3] ? segs[3] : "";
     const queryTeamId = (c.req.query("teamId") || "").trim();
     const bodyTeamId = pickStringField(bodyFields, "teamId");
-    const explicitTeamId = pathTeamId || queryTeamId || bodyTeamId;
+    if (
+      (pathTeamId && queryTeamId && pathTeamId !== queryTeamId) ||
+      (pathTeamId && bodyTeamId && pathTeamId !== bodyTeamId) ||
+      (queryTeamId && bodyTeamId && queryTeamId !== bodyTeamId)
+    ) {
+      return c.json(
+        {
+          success: false,
+          error: "チーム指定が一致しません",
+          isForbidden: true,
+        },
+        403
+      );
+    }
+    const explicitTeamId = pathTeamId || bodyTeamId || queryTeamId;
 
     // 1. 管理者コンソール（/api/liff/admin/*）の厳格チェック（teamId 省略バイパスも遮断）
     if (segs[2] === "admin") {
@@ -2143,7 +2162,20 @@ export function createSharedApiTeamIsolationMiddleware(): MiddlewareHandler<{
     const db = drizzle(c.env.DB);
     const queryTeamId = (c.req.query("teamId") || "").trim();
     const bodyTeamId = pickStringField(bodyFields, "teamId");
-    const explicitTeamId = queryTeamId || bodyTeamId;
+    if (queryTeamId && bodyTeamId && queryTeamId !== bodyTeamId) {
+      return c.json({ success: false, error: "権限がありません" }, 403);
+    }
+    const contentLength = Number(c.req.header("content-length") || "0");
+    if (
+      method !== "GET" &&
+      method !== "HEAD" &&
+      queryTeamId === "demo-team" &&
+      !BINARY_OR_MULTIPART_UPLOAD_PATH_RE.test(fullPath) &&
+      contentLength > 1_048_576
+    ) {
+      return c.json({ success: false, error: "Payload Too Large" }, 413);
+    }
+    const explicitTeamId = bodyTeamId || queryTeamId;
 
     // 1. /api/events/:teamId/...
     if (mod === "events") {

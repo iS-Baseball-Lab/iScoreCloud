@@ -86,6 +86,14 @@ app.get('/:teamId', async (c) => {
  */
 app.post('/:teamId', async (c) => {
   const teamId = c.req.param('teamId');
+  if (teamId === 'demo-team') {
+    const body = await c.req.json().catch(() => ({}));
+    return c.json({
+      success: true,
+      isDemo: true,
+      data: { id: `demo-event-${Date.now()}`, teamId: 'demo-team', ...body },
+    });
+  }
   await ensureEventColumns(c.env.DB);
   const db = drizzle(c.env.DB);
 
@@ -143,6 +151,9 @@ app.post('/:teamId', async (c) => {
 app.patch('/:teamId/:eventId', async (c) => {
   const teamId = c.req.param('teamId');
   const eventId = c.req.param('eventId');
+  if (teamId === 'demo-team' || eventId.startsWith('demo-')) {
+    return c.json({ success: true, isDemo: true, data: { id: eventId, teamId } });
+  }
   await ensureEventColumns(c.env.DB);
   const db = drizzle(c.env.DB);
 
@@ -300,6 +311,14 @@ function normalizeEventSchemaStatus(
  */
 app.post('/:teamId/bulk', async (c) => {
   const teamId = c.req.param('teamId');
+  if (teamId === 'demo-team') {
+    return c.json({
+      success: true,
+      isDemo: true,
+      message: '活動日予定を保存しました（デモ）。',
+      data: [],
+    });
+  }
   await ensureEventColumns(c.env.DB);
   const db = drizzle(c.env.DB);
 
@@ -427,6 +446,9 @@ app.post('/:teamId/bulk', async (c) => {
 app.delete('/:teamId/:eventId', async (c) => {
   const teamId = c.req.param('teamId');
   const eventId = c.req.param('eventId');
+  if (teamId === 'demo-team' || eventId.startsWith('demo-')) {
+    return c.json({ success: true, isDemo: true, message: "イベントを削除しました（デモ）。" });
+  }
   const db = drizzle(c.env.DB);
 
   try {

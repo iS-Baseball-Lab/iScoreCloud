@@ -523,18 +523,34 @@ app.post("/", async (c) => {
     await ensureMatchLineupColumns(c.env.DB);
     const db = drizzle(c.env.DB);
     const body = await c.req.json();
-    if (body?.venueId && body?.teamId) {
+    const requestTeamId = typeof body?.teamId === "string" ? body.teamId.trim() : "";
+    if (!requestTeamId) {
+      return c.json({ success: false, error: "teamId が必要です" }, 400);
+    }
+    if (requestTeamId === "demo-team") {
+      return c.json({ success: true, isDemo: true, matchId: crypto.randomUUID() });
+    }
+    const access = await resolveCallerTeamAccess(c);
+    if (
+      !access.isAuthenticated ||
+      (!access.canManagePlayersForTeam(requestTeamId) &&
+        !access.canEditScoreForTeam(requestTeamId) &&
+        !access.canManageTeamId(requestTeamId))
+    ) {
+      return c.json({ success: false, error: "試合作成・編集権限がありません" }, 403);
+    }
+    if (body?.venueId) {
       const venueCheck = await verifyVenueBelongsToMatchTeam(
         c,
         db,
-        String(body.teamId),
+        requestTeamId,
         String(body.venueId)
       );
       if (!venueCheck.ok) {
         return c.json({ success: false, error: venueCheck.error }, venueCheck.status);
       }
     }
-    const matchId = await MatchService.createMatch(db, body);
+    const matchId = await MatchService.createMatch(db, { ...body, teamId: requestTeamId });
     return c.json({ success: true, matchId });
   } catch (error) {
     return c.json({ success: false, error: "Failed to create match" }, 500);

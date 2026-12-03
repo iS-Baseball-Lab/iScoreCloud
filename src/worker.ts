@@ -247,9 +247,18 @@ export default {
       } = await sanitizeIncomingApiRequest(request, env)
       const apiRes = await app.fetch(sanitizedRequest, env, ctx)
 
-      // Better-Auth コールバック（複数 Set-Cookie・302リダイレクト）はヘッダー構造を壊さず生返却
+      // Better-Auth コールバック（複数 Set-Cookie・302リダイレクト）のヘッダー構造を維持しつつセキュリティヘッダーを付与
       if (url.pathname.startsWith('/api/auth/')) {
-        return apiRes
+        const authHeaders = new Headers(apiRes.headers)
+        applySecurityHeaders(authHeaders, isHttps)
+        if (!authHeaders.has('Cache-Control')) {
+          authHeaders.set('Cache-Control', 'no-store, no-cache, must-revalidate')
+        }
+        return new Response(apiRes.body, {
+          status: apiRes.status,
+          statusText: apiRes.statusText,
+          headers: authHeaders,
+        })
       }
 
       const headers = new Headers(apiRes.headers)

@@ -55,6 +55,9 @@ let lastD1: D1Database | null = null;
 function createAuthInstance(d1: D1Database, env?: AuthEnv) {
   const db = drizzle(d1);
   const configuredBaseUrl = (env?.BETTER_AUTH_URL || "").trim();
+  const isLocalAuthBase =
+    !configuredBaseUrl ||
+    /^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?(?:\/|$)/i.test(configuredBaseUrl);
   const trustedOrigins = Array.from(
     new Set(
       [
@@ -62,8 +65,10 @@ function createAuthInstance(d1: D1Database, env?: AuthEnv) {
         "https://iscorecloud.com",
         "https://www.iscorecloud.com",
         "https://liff.line.me",
-        "http://localhost:3000",
-        "http://127.0.0.1:3000",
+        "https://miniapp.line.me",
+        ...(isLocalAuthBase
+          ? ["http://localhost:3000", "http://127.0.0.1:3000"]
+          : []),
       ].filter(Boolean)
     )
   );

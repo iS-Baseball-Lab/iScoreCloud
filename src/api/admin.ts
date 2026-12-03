@@ -1,12 +1,19 @@
 // src/api/admin.ts
 import { Hono } from 'hono'
-import { getAuth } from "@/lib/auth"
+import { ensureAuthSchema, getAuth } from "@/lib/auth"
 import { drizzle } from 'drizzle-orm/d1'
 import { teamMembers } from '@/db/schema'
 import { eq, and } from 'drizzle-orm'
 import type { WorkerEnv, AuthUser } from '@/types/api'
 
 const app = new Hono<{ Bindings: WorkerEnv }>()
+
+const ALLOWED_SYSTEM_ROLES = new Set(['SYSTEM_ADMIN', 'USER', 'GUEST'])
+
+app.use('*', async (c, next) => {
+  await ensureAuthSchema(c.env.DB)
+  await next()
+})
 
 app.get('/users', async (c) => {
   const auth = getAuth(c.env.DB, c.env)
@@ -25,7 +32,11 @@ app.patch('/users/:id/role', async (c) => {
   if ((session?.user as AuthUser)?.role !== 'SYSTEM_ADMIN') return c.json({ error: '権限がありません' }, 403)
 
   const userId = c.req.param('id')
-  const { role } = await c.req.json()
+  const body = await c.req.json<{ role?: string }>().catch(() => ({ role: '' }))
+  const role = typeof body.role === 'string' ? body.role.trim() : ''
+  if (!ALLOWED_SYSTEM_ROLES.has(role)) {
+    return c.json({ error: '無効なシステムロールが指定されました' }, 400)
+  }
   try {
     await c.env.DB.prepare(`UPDATE user SET role = ? WHERE id = ?`).bind(role, userId).run()
     return c.json({ success: true })
@@ -39,6 +50,8 @@ app.delete('/users/:id', async (c) => {
 
   const userId = c.req.param('id')
   try {
+    await c.env.DB.prepare(`DELETE FROM session WHERE userId = ?`).bind(userId).run().catch(() => null)
+    await c.env.DB.prepare(`DELETE FROM account WHERE userId = ?`).bind(userId).run().catch(() => null)
     await c.env.DB.prepare(`DELETE FROM team_members WHERE user_id = ?`).bind(userId).run()
     await c.env.DB.prepare(`DELETE FROM user WHERE id = ?`).bind(userId).run()
     return c.json({ success: true })
