@@ -93,20 +93,22 @@ describe("line-official-account helper", () => {
       })
     ).toBe(false);
 
-    // When LIFF itself already returns true -> short-circuits without server call
+    // When LIFF itself already returns true -> resolves true immediately (server is only notified in background for chat-bot linking)
     const friendLiff = {
       isLoggedIn: () => true,
       getFriendship: vi.fn().mockResolvedValue({ friendFlag: true }),
     } as unknown as Liff;
-    const unusedFetch = vi.fn() as unknown as typeof fetch;
+    const neverResolvingFetch = vi.fn(
+      () => new Promise(() => {})
+    ) as unknown as typeof fetch;
     expect(
       await resolveCombinedOfficialAccountFriendship({
         liff: friendLiff,
         isLoggedIn: true,
-        fetchImpl: unusedFetch,
+        fetchImpl: neverResolvingFetch,
       })
     ).toBe(true);
-    expect(unusedFetch).not.toHaveBeenCalled();
+    expect(neverResolvingFetch).toHaveBeenCalledTimes(1);
   });
 
   it("forwards the current LIFF access token so the server checks the actually signed-in LINE user", async () => {

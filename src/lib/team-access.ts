@@ -900,6 +900,90 @@ export async function expandLinkedUserIds(
   return Array.from(idSet);
 }
 
+/**
+ * 🔗 LINE アクセストークンで検証済みの「現在 LIFF ログイン中の LINE ユーザーID」を、
+ * 同一リクエストで検証済みのアプリ本人ID（Better-Auth セッション / HMAC セッション証明）へ
+ * `account` テーブル（provider_id = "liff"）で恒久的に紐付ける。
+ *
+ * - 公式LINE（Messaging API）の Webhook は LINE ユーザーIDしか知らないため、
+ *   メール/Google ログインや旧 LINE ID でチーム参加したメンバーはこの紐付けが無いと
+ *   「チーム連携がまだ完了していません」と判定されてしまう。
+ * - ⚠️ 両方の ID が暗号学的に検証済みの場合のみ呼び出すこと（未検証ヘッダー由来の ID は厳禁）。
+ * - 既に他ユーザーへ紐付いている LINE ID は乗っ取り防止のため上書きしない。
+ *
+ * @returns 新規に紐付けた場合 `true`
+ */
+export async function linkVerifiedLiffLineUserToCaller(
+  db: ReturnType<typeof drizzle>,
+  params: {
+    verifiedLineUserId: string;
+    primaryUserId: string | null | undefined;
+    primaryUserName?: string | null;
+    candidateUserIds: string[];
+  }
+): Promise<boolean> {
+  const lineUid = sanitizeCallerUserId(params.verifiedLineUserId);
+  const primaryUid = sanitizeCallerUserId(params.primaryUserId);
+  if (!lineUid || !primaryUid || !/^U[0-9a-f]{32}$/i.test(lineUid)) {
+    return false;
+  }
+  if (lineUid === primaryUid || params.candidateUserIds.includes(lineUid)) {
+    return false;
+  }
+
+  try {
+    const existingLink = await db
+      .select({ userId: account.userId })
+      .from(account)
+      .where(eq(account.accountId, lineUid))
+      .get();
+    if (existingLink) {
+      return false;
+    }
+
+    // `account.user_id` の外部キー制約を満たす `user` 行を特定（無ければ本人IDで GUEST 行を補完）
+    const ordered = Array.from(
+      new Set([primaryUid, ...params.candidateUserIds.map(sanitizeCallerUserId)])
+    ).filter(Boolean);
+    const userRows = await db
+      .select({ id: user.id })
+      .from(user)
+      .where(inArray(user.id, ordered))
+      .all();
+    const existingUserIds = new Set(userRows.map((r) => r.id));
+    let targetUserId = ordered.find((id) => existingUserIds.has(id)) || "";
+
+    if (!targetUserId) {
+      const now = new Date();
+      await db.insert(user).values({
+        id: primaryUid,
+        name: (params.primaryUserName || "").trim() || "LINEユーザー",
+        email: `${primaryUid}@line.user`,
+        emailVerified: false,
+        role: "GUEST",
+        createdAt: now,
+        updatedAt: now,
+      });
+      targetUserId = primaryUid;
+    }
+
+    const now = new Date();
+    await db.insert(account).values({
+      id: crypto.randomUUID(),
+      accountId: lineUid,
+      providerId: "liff",
+      userId: targetUserId,
+      createdAt: now,
+      updatedAt: now,
+    });
+    userGetAccessBurstCache.clear();
+    return true;
+  } catch (err) {
+    console.warn("[linkVerifiedLiffLineUserToCaller] failed:", err);
+    return false;
+  }
+}
+
 async function computeCallerTeamAccess(
   c: Context<{ Bindings: WorkerEnv }>
 ): Promise<CallerTeamAccess> {

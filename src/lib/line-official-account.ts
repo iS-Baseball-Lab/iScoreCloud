@@ -250,13 +250,18 @@ export async function resolveCombinedOfficialAccountFriendship(params: {
   }
 
   const liffFlag = await resolveOfficialAccountFriendship(liff);
+  const liffAccessToken = resolveLiffAccessToken(liff);
   if (liffFlag === true) {
+    // 判定自体は即確定しつつ、公式LINEトーク連携（LINE ID ↔ アプリ本人ID 紐付け）のため裏でサーバーへも通知する
+    void fetchServerOfficialAccountFriendship(fetchImpl, liffAccessToken).catch(
+      () => null
+    );
     return true;
   }
 
   const serverFlag = await fetchServerOfficialAccountFriendship(
     fetchImpl,
-    resolveLiffAccessToken(liff)
+    liffAccessToken
   );
   if (serverFlag === true) {
     return true;

@@ -174,6 +174,7 @@ import {
   extractHeaderUserId,
   extractHeaderUserName,
   invalidateCallerTeamAccessBurstCache,
+  linkVerifiedLiffLineUserToCaller,
   parseSubRolesList,
   resolveCallerTeamAccess,
   verifyLineAccessTokenWithLineApi,
@@ -1152,6 +1153,17 @@ app.get("/official-account-friendship", async (c) => {
       success: true,
       isFriend: null,
       source: "unauthenticated",
+    });
+  }
+
+  // 🔗 公式LINEトーク（Webhook は LINE ユーザーIDのみ受信）でチームを認識できるよう、
+  // 検証済み LIFF LINE ID をアプリ本人IDへ紐付ける（メール/Google ログイン・旧 LINE ID 参加者向け）
+  if (verifiedLiffUser?.uid && access.isAuthenticated && access.primaryUserId) {
+    await linkVerifiedLiffLineUserToCaller(drizzle(c.env.DB), {
+      verifiedLineUserId: verifiedLiffUser.uid,
+      primaryUserId: access.primaryUserId,
+      primaryUserName: access.primaryUserName,
+      candidateUserIds: access.candidateUserIds,
     });
   }
 
