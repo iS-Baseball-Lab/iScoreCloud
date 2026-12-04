@@ -185,16 +185,38 @@ export async function resolveOfficialAccountFriendship(
 }
 
 /**
+ * LIFF SDK から現在ログイン中ユーザーのアクセストークンを安全に取得する（取得不可時は空文字）
+ */
+function resolveLiffAccessToken(liff: Liff | null | undefined): string {
+  if (!liff || typeof liff.getAccessToken !== "function") return "";
+  try {
+    if (typeof liff.isLoggedIn === "function" && !liff.isLoggedIn()) return "";
+    const token = liff.getAccessToken();
+    return typeof token === "string" ? token.trim() : "";
+  } catch {
+    return "";
+  }
+}
+
+/**
  * サーバー側 Messaging API (`/api/liff/official-account-friendship`) 経由で
  * 公式アカウントとの友だち状態を確認する
  */
 export async function fetchServerOfficialAccountFriendship(
-  fetchImpl: typeof fetch = fetch
+  fetchImpl: typeof fetch = fetch,
+  liffAccessToken?: string | null
 ): Promise<boolean | null> {
   try {
+    const headers: Record<string, string> = {};
+    const cleanToken = (liffAccessToken || "").trim();
+    if (cleanToken && /^[\x20-\x7E]+$/.test(cleanToken)) {
+      // 保存済みセッション証明より優先して「現在 LIFF ログイン中の LINE ユーザー」で照合させる
+      headers["X-Liff-Access-Token"] = cleanToken;
+    }
     const res = await fetchImpl("/api/liff/official-account-friendship", {
       method: "GET",
       cache: "no-store",
+      headers,
     });
     if (!res.ok) return null;
     const json = (await res.json()) as {
@@ -232,7 +254,10 @@ export async function resolveCombinedOfficialAccountFriendship(params: {
     return true;
   }
 
-  const serverFlag = await fetchServerOfficialAccountFriendship(fetchImpl);
+  const serverFlag = await fetchServerOfficialAccountFriendship(
+    fetchImpl,
+    resolveLiffAccessToken(liff)
+  );
   if (serverFlag === true) {
     return true;
   }

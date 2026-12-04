@@ -176,6 +176,7 @@ import {
   invalidateCallerTeamAccessBurstCache,
   parseSubRolesList,
   resolveCallerTeamAccess,
+  verifyLineAccessTokenWithLineApi,
 } from "@/lib/team-access";
 import {
   buildGoogleMapsEmbedFromUrl,
@@ -1130,11 +1131,23 @@ app.get("/config", (c) => {
  *   同一プロバイダー配下の Messaging API (`GET /v2/bot/profile/{userId}`) で確実に判定できる
  * - 200 OK => 友だち追加済み (`isFriend: true`)
  * - 404 Not Found => 未追加またはブロック中 (`isFriend: false`)
+ * - 🔑 `X-Liff-Access-Token` が付与されている場合は LINE 公式 API で検証した
+ *   「現在 LIFF でログイン中の LINE ユーザーID」を最優先で照合する。
+ *   （保存済みセッション証明や Better-Auth セッションの userId が LINE 以外のログイン・
+ *   統合前の旧アカウント等で、実際に友だち追加した LINE ID と一致しないメンバーの誤判定を防止）
  */
 app.get("/official-account-friendship", async (c) => {
   c.header("Cache-Control", "no-store, no-cache, must-revalidate");
+
+  const liffAccessToken = (c.req.header("x-liff-access-token") || "").trim();
+  const verifiedLiffUser = liffAccessToken
+    ? await verifyLineAccessTokenWithLineApi(liffAccessToken, c.env).catch(
+        () => null
+      )
+    : null;
+
   const access = await resolveCallerTeamAccess(c);
-  if (!access.isAuthenticated) {
+  if (!access.isAuthenticated && !verifiedLiffUser) {
     return c.json({
       success: true,
       isFriend: null,
@@ -1153,9 +1166,13 @@ app.get("/official-account-friendship", async (c) => {
 
   const lineUserIds = Array.from(
     new Set(
-      [access.primaryUserId, ...access.candidateUserIds].filter((id) =>
-        /^U[0-9a-f]{32}$/i.test((id || "").trim())
-      )
+      [
+        verifiedLiffUser?.uid,
+        access.primaryUserId,
+        ...access.candidateUserIds,
+      ]
+        .map((id) => (id || "").trim())
+        .filter((id) => /^U[0-9a-f]{32}$/i.test(id))
     )
   );
 

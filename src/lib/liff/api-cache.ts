@@ -693,7 +693,9 @@ function shouldCacheApiPath(pathname: string): boolean {
     pathname.startsWith("/api/seed") ||
     pathname.startsWith("/api/liff/carpool-convoy") ||
     pathname.startsWith("/api/liff/baseball-board") ||
-    pathname.startsWith("/api/liff/news-generator")
+    pathname.startsWith("/api/liff/news-generator") ||
+    // 友だち追加直後の状態変化を即時反映するため、公式LINE友だち判定は常にライブ取得する
+    pathname.startsWith("/api/liff/official-account-friendship")
   ) {
     return false;
   }

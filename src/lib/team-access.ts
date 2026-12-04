@@ -392,7 +392,7 @@ function resolveExpectedLineClientIds(env: WorkerEnv): Set<string> {
   return ids;
 }
 
-async function verifyLineAccessTokenWithLineApi(
+export async function verifyLineAccessTokenWithLineApi(
   accessToken: string,
   env: WorkerEnv
 ): Promise<{ uid: string; name: string; picture?: string } | null> {

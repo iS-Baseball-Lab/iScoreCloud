@@ -109,6 +109,30 @@ describe("line-official-account helper", () => {
     expect(unusedFetch).not.toHaveBeenCalled();
   });
 
+  it("forwards the current LIFF access token so the server checks the actually signed-in LINE user", async () => {
+    const mockFetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ success: true, isFriend: true }),
+    });
+    const liffFalse = {
+      isLoggedIn: () => true,
+      getAccessToken: () => "liff-access-token-abcdefghijklmnop",
+      getFriendship: vi.fn().mockResolvedValue({ friendFlag: false }),
+    } as unknown as Liff;
+
+    expect(
+      await resolveCombinedOfficialAccountFriendship({
+        liff: liffFalse,
+        isLoggedIn: true,
+        fetchImpl: mockFetch as unknown as typeof fetch,
+      })
+    ).toBe(true);
+    const init = mockFetch.mock.calls[0][1] as RequestInit;
+    expect((init.headers as Record<string, string>)["X-Liff-Access-Token"]).toBe(
+      "liff-access-token-abcdefghijklmnop"
+    );
+  });
+
   it("prevents SSR/hydration/async reload flicker while keeping banner visible for non-friends", () => {
     expect(
       shouldRenderOfficialAccountHomeBanner({
