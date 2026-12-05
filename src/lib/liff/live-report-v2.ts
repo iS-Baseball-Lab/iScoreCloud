@@ -1101,6 +1101,122 @@ export function findActiveDefenderByDirection(
   return formatPlayerReportName(matched.playerName, showSurnameOnly);
 }
 
+export function resolveActiveDefenderSurnamesByPosition(
+  doc: Pick<
+    LiveReportV2Document,
+    | "battingOrder"
+    | "lineup"
+    | "dhStarterPitcher"
+    | "opponentLineup"
+    | "halfInnings"
+  >,
+  inning: number,
+  isBottom: boolean
+): Record<string, string> {
+  const result: Record<string, string> = {};
+  const isMyBatting = isMyTeamBattingHalf(doc.battingOrder, isBottom);
+
+  if (isMyBatting) {
+    for (const slot of doc.opponentLineup || []) {
+      const pos = normalizeReportPositionCode(slot.position);
+      const rawName = (slot.playerName || "").trim();
+      if (/^[1-9]$/.test(pos) && rawName && !result[pos]) {
+        result[pos] = formatPlayerReportName(rawName, true);
+      }
+    }
+    return result;
+  }
+
+  const active = resolveActiveLineupAtInning(doc.lineup, inning, isBottom);
+  for (const slot of active) {
+    const pos = normalizeReportPositionCode(slot.position);
+    const rawName = (slot.playerName || "").trim();
+    if (/^[1-9]$/.test(pos) && rawName && !result[pos]) {
+      result[pos] = formatPlayerReportName(rawName, true);
+    }
+  }
+
+  const activeByOrder = new Map(active.map((s) => [s.order, s]));
+  const applicableSubs: Array<LiveReportLineupSubRecord & { slotOrder: number }> =
+    [];
+  for (const slot of doc.lineup) {
+    for (const sub of slot.substitutions || []) {
+      if (sub.subType === "TR") continue;
+      if (
+        compareHalfInningOrder(sub.inning, sub.isBottom, inning, isBottom) <= 0
+      ) {
+        applicableSubs.push({ ...sub, slotOrder: slot.order });
+      }
+    }
+  }
+  applicableSubs.sort((a, b) =>
+    compareHalfInningOrder(a.inning, a.isBottom, b.inning, b.isBottom)
+  );
+
+  let latestLineupPitcherSub: { inning: number; isBottom: boolean } | null =
+    null;
+  for (const sub of applicableSubs) {
+    const activeSlot = activeByOrder.get(sub.slotOrder);
+    if (!activeSlot) continue;
+    const currentPos = normalizeReportPositionCode(activeSlot.position);
+    const subPos = normalizeReportPositionCode(sub.newPosition);
+    const rawName = (activeSlot.playerName || sub.newName || "").trim();
+    if (/^[1-9]$/.test(currentPos) && currentPos === subPos && rawName) {
+      result[currentPos] = formatPlayerReportName(rawName, true);
+      if (currentPos === "1") {
+        latestLineupPitcherSub = {
+          inning: sub.inning,
+          isBottom: sub.isBottom,
+        };
+      }
+    }
+  }
+
+  if (!result["1"] && doc.dhStarterPitcher) {
+    const dhName = (doc.dhStarterPitcher.playerName || "").trim();
+    if (dhName) {
+      result["1"] = formatPlayerReportName(dhName, true);
+    }
+  }
+
+  const sortedHalves = [...(doc.halfInnings || [])]
+    .filter(
+      (h) =>
+        compareHalfInningOrder(h.inning, h.isBottom, inning, isBottom) <= 0 &&
+        !isMyTeamBattingHalf(doc.battingOrder, h.isBottom)
+    )
+    .sort((a, b) =>
+      compareHalfInningOrder(a.inning, a.isBottom, b.inning, b.isBottom)
+    );
+  for (const half of sortedHalves) {
+    for (const ent of half.entries || []) {
+      if (
+        ent.entryType === "substitution" &&
+        ent.subMeta &&
+        (ent.subMeta.subType === "P" ||
+          normalizeReportPositionCode(ent.subMeta.newPosition) === "1")
+      ) {
+        const nextName = (ent.subMeta.newName || "").trim();
+        if (!nextName) continue;
+        if (
+          !latestLineupPitcherSub ||
+          ent.subMeta.slotOrder === 0 ||
+          compareHalfInningOrder(
+            half.inning,
+            half.isBottom,
+            latestLineupPitcherSub.inning,
+            latestLineupPitcherSub.isBottom
+          ) >= 0
+        ) {
+          result["1"] = formatPlayerReportName(nextName, true);
+        }
+      }
+    }
+  }
+
+  return result;
+}
+
 // =========================================================
 // 4. イニング内状況計算（アウト・残塁・走者氏名・得点・累計スコア）
 // =========================================================

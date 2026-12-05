@@ -69,6 +69,7 @@ import {
   normalizeRunnersList,
   reconcileHalfInningManualRuns,
   replaceHalfInningPlayEntry,
+  resolveActiveDefenderSurnamesByPosition,
   resolveActiveLineupAtInning,
   resolveDisplayedLiveReportText,
   resolveSmartSingleButtonPreview,
@@ -1337,6 +1338,20 @@ export function LiveAtBatPadCard({
     doc.activeIsBottom,
     doc.showSurnameOnly,
   ]);
+
+  const defenderSurnamesByPos = useMemo(
+    () =>
+      resolveActiveDefenderSurnamesByPosition(
+        doc,
+        viewedInning,
+        viewedIsBottom
+      ),
+    [doc, viewedInning, viewedIsBottom]
+  );
+  const hasAnyDefenderSurname = useMemo(
+    () => Object.keys(defenderSurnamesByPos).length > 0,
+    [defenderSurnamesByPos]
+  );
 
   const candidates: SimulatedPlayCandidate[] = useMemo(() => {
     const startOuts = effectiveOutsBefore >= 3 ? 0 : effectiveOutsBefore;
@@ -4310,12 +4325,17 @@ export function LiveAtBatPadCard({
         : selectedDirection === item.dir);
     const showPosNumber =
       Boolean(item.posNumber) && !(isSelected && selectedDirection !== item.dir);
+    const defenderSurname = item.posNumber
+      ? defenderSurnamesByPos[item.posNumber] || ""
+      : "";
 
     return (
       <FlickPadButton
         key={item.dir}
         label={item.dir}
         activeLabel={isSelected ? selectedDirection : null}
+        subLabel={defenderSurname || null}
+        title={defenderSurname ? `${item.dir}（${defenderSurname}）` : undefined}
         isSelected={isSelected}
         popupTitle={item.popupTitle}
         options={DIRECTION_FLICK_OPTIONS[item.dir] || []}
@@ -4336,7 +4356,9 @@ export function LiveAtBatPadCard({
         }
         hintDotClassName={getDirectionHintDotClass(item.zone, isSelected)}
         className={cn(
-          "h-[27px] px-1 rounded-lg border text-xs font-black transition-all cursor-pointer active:scale-95 flex items-center justify-center gap-0.5",
+          hasAnyDefenderSurname
+            ? "h-[34px] px-1 py-0.5 rounded-lg border text-[11px] font-black transition-all cursor-pointer active:scale-95 flex items-center justify-center gap-0.5"
+            : "h-[27px] px-1 rounded-lg border text-xs font-black transition-all cursor-pointer active:scale-95 flex items-center justify-center gap-0.5",
           item.colClassName,
           getDirectionPadToneClass(item.zone, isSelected)
         )}

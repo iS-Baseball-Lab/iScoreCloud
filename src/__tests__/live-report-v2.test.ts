@@ -27,6 +27,7 @@ import {
   mergeSavedMatchLineupIntoDoc,
   reconcileHalfInningManualRuns,
   replaceHalfInningPlayEntry,
+  resolveActiveDefenderSurnamesByPosition,
   resolveDisplayedLiveReportText,
   resolveSmartSingleButtonPreview,
   restoreUndoneEntryInDoc,
@@ -2235,3 +2236,181 @@ describe("Streamlined keypad smart single & foul fly helpers", () => {
     expect(infFoul.customPlayText).toBeNull();
   });
 });
+
+describe("resolveActiveDefenderSurnamesByPosition", () => {
+  it("maps positions 1-9 to defender surnames in own defense half and ignores TR / future subs", () => {
+    const doc = createInitialLiveReportDocument({
+      myTeamName: "川崎中央",
+      opponentName: "横浜ドリームズ",
+      battingOrder: "first", // 自チーム先攻 → 裏(isBottom: true)が自チーム守備
+    });
+    doc.lineup = [
+      { order: 1, position: "8", playerId: "p1", playerName: "石田 太郎", substitutions: [] },
+      { order: 2, position: "9", playerId: "p2", playerName: "小西 健太", substitutions: [] },
+      {
+        order: 3,
+        position: "7",
+        playerId: "p3",
+        playerName: "佐藤 翔",
+        substitutions: [
+          {
+            id: "s-tr",
+            inning: 1,
+            isBottom: false,
+            subType: "TR",
+            oldName: "佐藤 翔",
+            newName: "臨時代走 くん",
+            newPosition: "7",
+            playerId: "p-tr",
+          },
+          {
+            id: "s-def-2",
+            inning: 2,
+            isBottom: true,
+            subType: "DEF",
+            oldName: "佐藤 翔",
+            newName: "森本 翼",
+            newPosition: "7",
+            playerId: "p-sub",
+          },
+          {
+            id: "s-def-4",
+            inning: 4,
+            isBottom: true,
+            subType: "DEF",
+            oldName: "森本 翼",
+            newName: "未来 選手",
+            newPosition: "7",
+            playerId: "p-future",
+          },
+        ],
+      },
+      { order: 4, position: "3", playerId: "p4", playerName: "祖一 大輔", substitutions: [] },
+      { order: 5, position: "2", playerId: "p5", playerName: "高原 蓮", substitutions: [] },
+      { order: 6, position: "5", playerId: "p6", playerName: "當摩 陸", substitutions: [] },
+      { order: 7, position: "6", playerId: "p7", playerName: "田中 陽", substitutions: [] },
+      { order: 8, position: "4", playerId: "p8", playerName: "鈴木 悠", substitutions: [] },
+      {
+        order: 9,
+        position: "1",
+        playerId: "p9",
+        playerName: "山本 颯",
+        substitutions: [
+          {
+            id: "s-p-3",
+            inning: 3,
+            isBottom: true,
+            subType: "P",
+            oldName: "山本 颯",
+            newName: "高橋 誠",
+            newPosition: "1",
+            playerId: "p-rel",
+          },
+        ],
+      },
+    ];
+
+    const inn1Bottom = resolveActiveDefenderSurnamesByPosition(doc, 1, true);
+    expect(inn1Bottom).toEqual({
+      "1": "山本",
+      "2": "高原",
+      "3": "祖一",
+      "4": "鈴木",
+      "5": "當摩",
+      "6": "田中",
+      "7": "佐藤",
+      "8": "石田",
+      "9": "小西",
+    });
+
+    const inn2Bottom = resolveActiveDefenderSurnamesByPosition(doc, 2, true);
+    expect(inn2Bottom["7"]).toBe("森本");
+    expect(inn2Bottom["1"]).toBe("山本");
+
+    const inn3Bottom = resolveActiveDefenderSurnamesByPosition(doc, 3, true);
+    expect(inn3Bottom["7"]).toBe("森本");
+    expect(inn3Bottom["1"]).toBe("高橋");
+  });
+
+  it("handles DH starter pitcher and DH relief pitcher entries for position 1", () => {
+    const doc = createInitialLiveReportDocument({
+      myTeamName: "川崎中央",
+      opponentName: "横浜",
+      battingOrder: "second", // 自チーム後攻 → 表(isBottom: false)が自チーム守備
+    });
+    doc.lineup = [
+      { order: 1, position: "D", playerId: "d1", playerName: "大谷 翔平", substitutions: [] },
+      { order: 2, position: "2", playerId: "d2", playerName: "高原 蓮", substitutions: [] },
+    ];
+    doc.dhStarterPitcher = {
+      playerId: "dh-p1",
+      playerName: "佐々木 朗希",
+    };
+
+    expect(resolveActiveDefenderSurnamesByPosition(doc, 1, false)).toEqual({
+      "1": "佐々木",
+      "2": "高原",
+    });
+
+    doc.halfInnings = [
+      {
+        inning: 3,
+        isBottom: false,
+        manualRunsOverride: null,
+        entries: [
+          {
+            id: "sub-p-dh",
+            entryType: "substitution",
+            battingOrder: 0,
+            batterName: "",
+            playText: "",
+            reactionText: "",
+            outsAfter: 0,
+            runnersAfter: [],
+            runsScored: 0,
+            chainedPlays: [],
+            eventText: "投手交代 佐々木→宮城",
+            subMeta: {
+              subType: "P",
+              slotOrder: 0,
+              oldName: "佐々木 朗希",
+              newName: "宮城 大弥",
+              newPosition: "1",
+              playerId: "dh-p2",
+            },
+          },
+        ],
+      },
+    ];
+
+    expect(resolveActiveDefenderSurnamesByPosition(doc, 3, false)["1"]).toBe(
+      "宮城"
+    );
+  });
+
+  it("uses opponentLineup in attack halves and returns empty map when opponent names are unregistered", () => {
+    const doc = createInitialLiveReportDocument({
+      myTeamName: "川崎中央",
+      opponentName: "横浜",
+      battingOrder: "first", // 表(isBottom: false)が自チーム攻撃
+    });
+    doc.lineup = [
+      { order: 1, position: "8", playerId: "p1", playerName: "石田 太郎", substitutions: [] },
+      { order: 2, position: "1", playerId: "p2", playerName: "山本 颯", substitutions: [] },
+    ];
+
+    // 相手守備未登録時は空（自チームの守備者名は絶対に混入させない）
+    expect(resolveActiveDefenderSurnamesByPosition(doc, 1, false)).toEqual({});
+
+    doc.opponentLineup = [
+      { order: 1, position: "1", playerName: "相手エース 太郎" },
+      { order: 2, position: "6", playerName: "守備名 次郎" },
+      { order: 3, position: "D", playerName: "指名打者 三郎" },
+    ];
+    expect(resolveActiveDefenderSurnamesByPosition(doc, 1, false)).toEqual({
+      "1": "相手エース",
+      "6": "守備名",
+    });
+  });
+});
+

@@ -21,6 +21,8 @@ interface FlickPadButtonProps<T = string> {
   label: string;
   /** サブ選択肢が選ばれているときにボタン表面へ表示するラベル（例: 「左」→「左線」） */
   activeLabel?: string | null;
+  /** ボタン下段に控えめに表示する補助ラベル（例: 守備位置ボタンの選手苗字） */
+  subLabel?: string | null;
   isSelected?: boolean;
   disabled?: boolean;
   title?: string;
@@ -45,6 +47,7 @@ const POPUP_MAX_WIDTH = 280;
 export function FlickPadButton<T = string>({
   label,
   activeLabel,
+  subLabel,
   isSelected = false,
   disabled = false,
   title,
@@ -342,6 +345,7 @@ export function FlickPadButton<T = string>({
     isSelected && activeLabel && activeLabel.trim().length > 0
       ? activeLabel
       : label;
+  const trimmedSubLabel = (subLabel || "").trim();
 
   // ポップアップ座標計算（原則は親指で隠れないボタン上方に表示し、画面上端付近のみ下方に表示）
   let popupStyle: React.CSSProperties | undefined;
@@ -402,8 +406,27 @@ export function FlickPadButton<T = string>({
           className
         )}
       >
-        {leadingIcon}
-        <span className="truncate">{displayLabel}</span>
+        {trimmedSubLabel ? (
+          <span className="flex flex-col items-center justify-center min-w-0 w-full leading-none gap-[2px]">
+            <span className="inline-flex items-center justify-center gap-0.5 max-w-full">
+              {leadingIcon}
+              <span className="truncate">{displayLabel}</span>
+            </span>
+            <span
+              className={cn(
+                "max-w-full truncate text-[9px] font-bold leading-none",
+                isSelected ? "text-white/90" : "opacity-80"
+              )}
+            >
+              {trimmedSubLabel}
+            </span>
+          </span>
+        ) : (
+          <>
+            {leadingIcon}
+            <span className="truncate">{displayLabel}</span>
+          </>
+        )}
         {hasSubOptions && !disabled && !hideFlickHintDot && (
           <span
             aria-hidden="true"
