@@ -14,6 +14,7 @@ import {
   Flame,
   Snowflake,
   Trophy,
+  ShieldCheck,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { LiffSelect } from "@/components/liff/LiffSelect";
@@ -22,6 +23,7 @@ import {
   formatPlayerReportName,
   getCurrentHmText,
   normalizeReportPositionCode,
+  resolveLiveReportGameRules,
 } from "@/lib/liff/live-report-v2";
 import type { LiveReportV2Document } from "@/types/live-report-v2";
 
@@ -100,6 +102,23 @@ export function MatchAndHeaderSetupCard({
             doc.pitchLimitOverride === 100)
         ? String(doc.pitchLimitOverride)
         : "auto";
+
+  const gameRules = resolveLiveReportGameRules(doc);
+  const lineupHasDh =
+    doc.lineup.some((s) => normalizeReportPositionCode(s.position) === "D") ||
+    Boolean(
+      doc.dhStarterPitcher &&
+        (doc.dhStarterPitcher.playerId ||
+          doc.dhStarterPitcher.playerName.trim())
+    );
+  const rulesConflicts: string[] = [
+    ...(!gameRules.dh && lineupHasDh
+      ? ["DHなしですが、スタメンにDH（またはDH制の先発投手）が入っています"]
+      : []),
+    ...(!gameRules.edh && doc.lineup.length > 9
+      ? [`EDHなしですが、打順が${doc.lineup.length}番まであります`]
+      : []),
+  ];
 
   const handleSwapBattingOrder = () => {
     if (readOnly) return;
@@ -324,6 +343,123 @@ export function MatchAndHeaderSetupCard({
                 className="h-8 w-52 max-w-full bg-card shrink-0"
               />
             )}
+          </div>
+
+          {/* 🧢 出場ルール（DH・EDH・リエントリー）— 試合ごとに設定 */}
+          <div className="rounded-xl border border-border bg-card overflow-hidden">
+            <div className="px-3 py-1.5 bg-[#0f172a] text-slate-50 border-b-[2px] border-amber-500 flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1 text-[10.5px] font-black text-white">
+                <ShieldCheck className="w-3 h-3 text-amber-400 shrink-0" />
+                <span>出場ルール（DH・EDH・リエントリー）</span>
+              </span>
+            </div>
+            <div className="p-2.5 space-y-2 bg-card">
+              {(
+                [
+                  {
+                    key: "dh",
+                    label: "DH制",
+                    sub: "指名打者",
+                    options: [
+                      { value: false, label: "なし" },
+                      { value: true, label: "あり" },
+                    ],
+                  },
+                  {
+                    key: "edh",
+                    label: "EDH",
+                    sub: "全員打ち・10番以降",
+                    options: [
+                      { value: false, label: "なし" },
+                      { value: true, label: "あり" },
+                    ],
+                  },
+                  {
+                    key: "reentry",
+                    label: "リエントリー",
+                    sub: "退いた選手の再出場",
+                    options: [
+                      { value: "none", label: "不可" },
+                      { value: "starters_once", label: "先発のみ1回" },
+                      { value: "free", label: "自由" },
+                    ],
+                  },
+                ] as const
+              ).map((row) => {
+                const current = gameRules[row.key];
+                return (
+                  <div
+                    key={row.key}
+                    className="flex items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0 leading-tight">
+                      <p className="text-[11px] font-black text-foreground">
+                        {row.label}
+                      </p>
+                      <p className="text-[9.5px] font-bold text-muted-foreground truncate">
+                        {row.sub}
+                      </p>
+                    </div>
+                    <div className="inline-flex items-center bg-muted p-0.5 rounded-lg border border-border shrink-0">
+                      {row.options.map((opt) => {
+                        const active = current === opt.value;
+                        return (
+                          <button
+                            key={String(opt.value)}
+                            type="button"
+                            disabled={readOnly}
+                            onClick={() =>
+                              onChangeDoc((prev) => ({
+                                ...prev,
+                                gameRules: {
+                                  ...resolveLiveReportGameRules(prev),
+                                  [row.key]: opt.value,
+                                },
+                              }))
+                            }
+                            className={cn(
+                              "px-2.5 py-1 rounded-md text-[10.5px] font-black transition-all",
+                              active
+                                ? "bg-[#0f172a] text-white shadow-2xs"
+                                : "text-muted-foreground",
+                              readOnly
+                                ? "cursor-default"
+                                : "cursor-pointer hover:text-foreground active:scale-95"
+                            )}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+
+              {rulesConflicts.length > 0 && (
+                <div className="px-2.5 py-1.5 rounded-lg border border-amber-400 bg-amber-50 dark:bg-amber-950/40 flex items-start justify-between gap-2">
+                  <div className="min-w-0 space-y-0.5">
+                    {rulesConflicts.map((msg) => (
+                      <p
+                        key={msg}
+                        className="text-[10.5px] font-black text-amber-900 dark:text-amber-200"
+                      >
+                        ⚠️ {msg}
+                      </p>
+                    ))}
+                  </div>
+                  {!readOnly && (
+                    <button
+                      type="button"
+                      onClick={onOpenLineupTab}
+                      className="px-2 py-1 rounded-md bg-card border border-amber-400 text-[10px] font-black text-amber-900 dark:text-amber-200 shrink-0 cursor-pointer active:scale-95"
+                    >
+                      スタメン編成へ
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
 
           {/* 開始・終了時刻ワンタップ打刻 ＆ 速報担当者クイック入力 */}

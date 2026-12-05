@@ -5,6 +5,7 @@ import type {
   LiveReportBaseNum,
   LiveReportChainedPlay,
   LiveReportDhStarterPitcher,
+  LiveReportGameRules,
   LiveReportHalfInning,
   LiveReportLineupSlot,
   LiveReportLineupSubRecord,
@@ -13,6 +14,7 @@ import type {
   LiveReportOutputMode,
   LiveReportPitchType,
   LiveReportPlayEntry,
+  LiveReportReentryRule,
   LiveReportSubType,
   LiveReportV2Document,
 } from "@/types/live-report-v2";
@@ -167,6 +169,172 @@ export function normalizeReportPositionCode(rawPos: string | null | undefined): 
     指: "D",
   };
   return map[p] || (p ? p.slice(0, 1) : "打");
+}
+
+// =========================================================
+// 試合ルール（DH・EDH・リエントリー）
+// =========================================================
+
+export const LIVE_REPORT_REENTRY_RULE_LABELS: Record<LiveReportReentryRule, string> = {
+  none: "リエントリー不可",
+  starters_once: "リエントリー可（先発選手のみ・元の打順に1回）",
+  free: "リエントリー自由",
+};
+
+function isValidReentryRule(v: unknown): v is LiveReportReentryRule {
+  return v === "none" || v === "starters_once" || v === "free";
+}
+
+/**
+ * 試合ルールを解決する。明示設定が無い項目（旧データ）は、既存スタメンの内容から推定して
+ * 既存の速報データの表示・入力を壊さない（DH枠や10番以降の打順がある場合はONとみなす）。
+ */
+export function resolveLiveReportGameRules(
+  doc: Pick<LiveReportV2Document, "gameRules" | "lineup" | "dhStarterPitcher">
+): LiveReportGameRules {
+  const raw = doc.gameRules || {};
+  const inferredDh =
+    doc.lineup.some((s) => normalizeReportPositionCode(s.position) === "D") ||
+    Boolean(
+      doc.dhStarterPitcher &&
+        (doc.dhStarterPitcher.playerId ||
+          (doc.dhStarterPitcher.playerName || "").trim())
+    );
+  const inferredEdh = doc.lineup.length > 9;
+  return {
+    dh: typeof raw.dh === "boolean" ? raw.dh : inferredDh,
+    edh: typeof raw.edh === "boolean" ? raw.edh : inferredEdh,
+    reentry: isValidReentryRule(raw.reentry) ? raw.reentry : "none",
+  };
+}
+
+/** スタメン発表等に添える試合ルール1行（例: 「ルール: DH制・全員打ち(EDH)・リエントリー不可」） */
+export function formatGameRulesLine(
+  doc: Pick<LiveReportV2Document, "gameRules" | "lineup" | "dhStarterPitcher">
+): string {
+  const rules = resolveLiveReportGameRules(doc);
+  const parts = [
+    rules.dh ? "DH制" : "DHなし",
+    ...(rules.edh ? ["全員打ち(EDH)"] : []),
+    LIVE_REPORT_REENTRY_RULE_LABELS[rules.reentry],
+  ];
+  return `ルール: ${parts.join("・")}`;
+}
+
+function normalizeReentryNameKey(name: string | null | undefined): string {
+  return (name || "").replace(/[\s\u3000]+/g, "");
+}
+
+export interface LiveReportReentryCheck {
+  /** この選手がリエントリー（一度退いた選手の再出場）に当たるか */
+  isReentry: boolean;
+  /** ルール上出場可能か */
+  allowed: boolean;
+  /** 不可・注意の理由（UI表示用） */
+  reason?: string;
+}
+
+/**
+ * 交代で入る選手がリエントリーに当たるか、ルール上出場できるかを判定する。
+ * 臨時代走（TR）は正式な交代ではないため出場履歴に含めない。
+ */
+export function evaluateLiveReportReentry(
+  doc: Pick<LiveReportV2Document, "gameRules" | "lineup" | "dhStarterPitcher">,
+  candidate: { playerId?: string | null; name?: string | null },
+  targetSlotOrder: number
+): LiveReportReentryCheck {
+  const candId = (candidate.playerId || "").trim();
+  const candName = normalizeReentryNameKey(candidate.name);
+  if (!candId && !candName) return { isReentry: false, allowed: true };
+
+  const matches = (id: string | null | undefined, name: string | null | undefined) => {
+    const pid = (id || "").trim();
+    if (candId && pid) return candId === pid;
+    const key = normalizeReentryNameKey(name);
+    return Boolean(candName && key && candName === key);
+  };
+
+  // 打順枠ごとの出場履歴（連続する同一選手＝守備位置変更のみ は1回に圧縮）
+  const histories = doc.lineup.map((slot) => {
+    const seq: { id: string | null; name: string; isStarter: boolean }[] = [];
+    if (slot.playerId || (slot.playerName || "").trim()) {
+      seq.push({ id: slot.playerId, name: slot.playerName, isStarter: true });
+    }
+    for (const sub of slot.substitutions) {
+      if (sub.subType === "TR" || !(sub.newName || "").trim()) continue;
+      const last = seq[seq.length - 1];
+      if (last && matchesPair(last, sub.playerId, sub.newName)) continue;
+      seq.push({ id: sub.playerId, name: sub.newName, isStarter: false });
+    }
+    return { order: slot.order, seq };
+  });
+
+  // 現在出場中ならリエントリーではない（打順内の移動・守備位置変更は従来どおり）
+  const isActiveNow = histories.some((h) => {
+    const cur = h.seq[h.seq.length - 1];
+    return Boolean(cur && matches(cur.id, cur.name));
+  });
+  if (isActiveNow) return { isReentry: false, allowed: true };
+
+  const appearedSlots = histories.filter((h) =>
+    h.seq.some((o) => matches(o.id, o.name))
+  );
+  if (appearedSlots.length === 0) return { isReentry: false, allowed: true };
+
+  const rules = resolveLiveReportGameRules(doc);
+  if (rules.reentry === "free") {
+    return { isReentry: true, allowed: true, reason: "リエントリー（再出場）" };
+  }
+  if (rules.reentry === "none") {
+    return {
+      isReentry: true,
+      allowed: false,
+      reason: "リエントリー不可のため、一度退いた選手は再出場できません",
+    };
+  }
+
+  // starters_once: 先発選手が元の打順に1回だけ戻れる
+  const target = histories.find((h) => h.order === targetSlotOrder);
+  const wasStarterOfTarget = Boolean(
+    target && target.seq[0]?.isStarter && matches(target.seq[0].id, target.seq[0].name)
+  );
+  const totalAppearances = appearedSlots.reduce(
+    (sum, h) => sum + h.seq.filter((o) => matches(o.id, o.name)).length,
+    0
+  );
+  if (!wasStarterOfTarget) {
+    const wasStarterAnywhere = appearedSlots.some(
+      (h) => h.seq[0]?.isStarter && matches(h.seq[0].id, h.seq[0].name)
+    );
+    return {
+      isReentry: true,
+      allowed: false,
+      reason: wasStarterAnywhere
+        ? "リエントリーは元の打順にのみ戻れます"
+        : "リエントリーできるのは先発選手のみです",
+    };
+  }
+  if (totalAppearances > 1) {
+    return {
+      isReentry: true,
+      allowed: false,
+      reason: "リエントリーは1回までです（既に再出場済み）",
+    };
+  }
+  return { isReentry: true, allowed: true, reason: "リエントリー（先発・元の打順へ1回目）" };
+
+  function matchesPair(
+    a: { id: string | null; name: string },
+    id: string | null | undefined,
+    name: string | null | undefined
+  ) {
+    const aid = (a.id || "").trim();
+    const bid = (id || "").trim();
+    if (aid && bid) return aid === bid;
+    const ak = normalizeReentryNameKey(a.name);
+    const bk = normalizeReentryNameKey(name);
+    return Boolean(ak && bk && ak === bk);
+  }
 }
 
 export function createDefaultEmptyLineup(count = 9): LiveReportLineupSlot[] {
@@ -3457,6 +3625,7 @@ export function formatLiveReportText(
       headerBlock,
       timeBlock,
       lineupBlock,
+      lineupBlock ? formatGameRulesLine(doc) : "",
       "プレイボール⚾️",
       reporterBlock,
     ].filter((s) => s.length > 0);
@@ -3942,6 +4111,15 @@ export function sanitizeLiveReportDocument(
   }
 
   let pitchLimitOverride: number | "none" | null | undefined = undefined;
+  let gameRules: Partial<LiveReportGameRules> | undefined = undefined;
+  if (obj.gameRules && typeof obj.gameRules === "object") {
+    const gr = obj.gameRules as Record<string, unknown>;
+    const next: Partial<LiveReportGameRules> = {};
+    if (typeof gr.dh === "boolean") next.dh = gr.dh;
+    if (typeof gr.edh === "boolean") next.edh = gr.edh;
+    if (isValidReentryRule(gr.reentry)) next.reentry = gr.reentry;
+    if (Object.keys(next).length > 0) gameRules = next;
+  }
   if (obj.pitchLimitOverride === "none") {
     pitchLimitOverride = "none";
   } else if (obj.pitchLimitOverride === null) {
@@ -4128,6 +4306,7 @@ export function sanitizeLiveReportDocument(
       typeof obj.showSurnameOnly === "boolean" ? obj.showSurnameOnly : true,
     appendSubsToTopLineup: Boolean(obj.appendSubsToTopLineup),
     showWalkoffX: Boolean(obj.showWalkoffX),
+    ...(gameRules ? { gameRules } : {}),
     lineup: lineup.length > 0 ? lineup : createDefaultEmptyLineup(9),
     ...(dhStarterPitcher ? { dhStarterPitcher } : {}),
     ...(myAttendance ? { myAttendance } : {}),
@@ -5233,6 +5412,15 @@ export function mergeLiveReportDocuments({
       local.showWalkoffX,
       hasBase
     ),
+    ...(() => {
+      // オブジェクトは参照比較にならないよう JSON で変更有無を判定
+      const toKey = (v: unknown) => JSON.stringify(v ?? null);
+      const mergedGameRules =
+        hasBase && base && toKey(local.gameRules) !== toKey(base.gameRules)
+          ? local.gameRules
+          : remote.gameRules ?? local.gameRules;
+      return mergedGameRules ? { gameRules: mergedGameRules } : {};
+    })(),
     lineup: mergedLineup,
     halfInnings: mergedHalfInnings,
     activeInning: Math.max(1, activeInning),

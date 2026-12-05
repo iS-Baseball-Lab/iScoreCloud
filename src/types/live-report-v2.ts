@@ -13,6 +13,24 @@ export type LiveReportSubType = "P" | "PH" | "PR" | "TR" | "DEF";
 
 export type LiveReportAttendanceStatus = "bench" | "absent" | "excluded";
 
+/**
+ * リエントリー（一度退いた選手の再出場）ルール
+ * - "none": 不可（公認野球規則準拠）
+ * - "starters_once": 先発選手のみ、元の打順に1回まで再出場可（学童・少年野球で一般的）
+ * - "free": 制限なし
+ */
+export type LiveReportReentryRule = "none" | "starters_once" | "free";
+
+/** 試合ごとの出場ルール設定（LINE速報の設定タブで管理） */
+export interface LiveReportGameRules {
+  /** DH制（指名打者）を使うか */
+  dh: boolean;
+  /** EDH（全員打ち・打順10番以降の追加）を使うか */
+  edh: boolean;
+  /** リエントリールール */
+  reentry: LiveReportReentryRule;
+}
+
 export interface LiveReportLineupSubRecord {
   id: string;
   inning: number;
@@ -148,6 +166,8 @@ export interface LiveReportV2Document {
   appendSubsToTopLineup: boolean;
   /** 最終回裏の攻撃省略時に "x" を表示するか（false=サンプル通り空白） */
   showWalkoffX: boolean;
+  /** 試合ルール（DH・EDH・リエントリー）。未設定（旧データ）は resolveLiveReportGameRules で既存スタメンから推定 */
+  gameRules?: Partial<LiveReportGameRules>;
   lineup: LiveReportLineupSlot[];
   /** DH制使用時の打席なし先発投手（order=0, position="1" 相当） */
   dhStarterPitcher?: LiveReportDhStarterPitcher | null;

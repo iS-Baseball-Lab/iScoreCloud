@@ -114,6 +114,10 @@ export interface UnifiedLineupBenchEditorProps {
     isSaving: boolean;
     onSave: () => void;
   };
+  /** DH制を許可するか（false: DH守備位置・DH制先発投手欄を非表示）。未指定は許可 */
+  allowDh?: boolean;
+  /** EDH（全員打ち・打順10番以降の追加）を許可するか。未指定は許可 */
+  allowEdh?: boolean;
 }
 
 export function UnifiedLineupBenchEditor({
@@ -143,7 +147,13 @@ export function UnifiedLineupBenchEditor({
   activeContextKey = "",
   showCopyShareButton = true,
   primarySaveButton,
+  allowDh = true,
+  allowEdh = true,
 }: UnifiedLineupBenchEditorProps) {
+  // 試合ルールで DH なしの場合は守備位置の選択肢から DH を除外
+  const selectablePositions = allowDh
+    ? LINEUP_POSITIONS
+    : LINEUP_POSITIONS.filter((p) => p.id !== "DH");
   const [mounted, setMounted] = useState(false);
   const [activeTab, setActiveTab] = useState<"myTeam" | "opponent">("myTeam");
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>("");
@@ -1098,7 +1108,7 @@ export function UnifiedLineupBenchEditor({
                               value: "",
                               label: "守備未設定（クリア）",
                             },
-                            ...LINEUP_POSITIONS.map((p) => {
+                            ...selectablePositions.map((p) => {
                               const isTaken = disabledPos.includes(p.id);
                               return {
                                 value: p.id,
@@ -1205,6 +1215,7 @@ export function UnifiedLineupBenchEditor({
 
           {/* DH制・先発投手（打順外・守備専任）の保持・選択表示 */}
           {activeTab === "myTeam" &&
+            allowDh &&
             (Boolean(activeDhStarterPitcher) ||
               (canEdit &&
                 myLineup.some((s) => s.position === "DH") &&
@@ -1309,8 +1320,10 @@ export function UnifiedLineupBenchEditor({
               </div>
             )}
 
-          {/* EDH（全員打撃）対応: 打順追加ボタン */}
-          {canEdit && (
+          {/* EDH（全員打撃）対応: 打順追加ボタン（試合ルールで EDH なしの場合は9番まで） */}
+          {canEdit &&
+            (allowEdh ||
+              (activeTab === "myTeam" ? myLineup : opponentLineup).length < 9) && (
             <Button
               type="button"
               variant="outline"
@@ -1616,7 +1629,7 @@ export function UnifiedLineupBenchEditor({
                             value: "",
                             label: "控え（守備指定なし）",
                           },
-                          ...LINEUP_POSITIONS.map((p) => ({
+                          ...selectablePositions.map((p) => ({
                             value: p.id,
                             label: p.label,
                           })),
@@ -2228,7 +2241,7 @@ export function UnifiedLineupBenchEditor({
                           activeSelectionIndex
                         );
 
-                        return LINEUP_POSITIONS.map((pos) => {
+                        return selectablePositions.map((pos) => {
                           const isPosDisabled = disabledPos.includes(pos.id);
                           const isCurrentPos =
                             myLineup[activeSelectionIndex].position === pos.id;

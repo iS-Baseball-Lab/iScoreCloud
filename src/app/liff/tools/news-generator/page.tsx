@@ -90,6 +90,7 @@ import { parseMatchDayOpsJson } from "@/lib/liff/match-day-ops";
 import { buildDemoScorebookSavedBundle } from "@/lib/liff/scorebook-renderer-model";
 import {
   applyLineupEditorStateToDoc,
+  resolveLiveReportGameRules,
   computeLiveReportPitchCounts,
   computeScoreboardSummary,
   createDefaultEmptyLineup,
@@ -4593,6 +4594,8 @@ function LiffNewsGeneratorContent() {
                 }
                 activeContextKey={activeContextKey}
                 showCopyShareButton={true}
+                allowDh={resolveLiveReportGameRules(doc).dh}
+                allowEdh={resolveLiveReportGameRules(doc).edh}
               />
               <div
                 className="h-4 w-full shrink-0 pointer-events-none select-none"

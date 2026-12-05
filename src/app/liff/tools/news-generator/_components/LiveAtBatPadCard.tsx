@@ -44,6 +44,7 @@ import {
   computeHalfInningSituation,
   computeScoreboardSummary,
   computeSituationBeforeEntry,
+  evaluateLiveReportReentry,
   extractEditablePendingPitches,
   findActiveDefenderByDirection,
   formatPlayerReportName,
@@ -2585,6 +2586,18 @@ export function LiveAtBatPadCard({
     }
 
     if (!subNewName.trim()) return;
+    // 試合ルールのリエントリー判定（手入力の選手名にも適用。臨時代走は対象外）
+    if (subType !== "TR") {
+      const reentryCheck = evaluateLiveReportReentry(
+        doc,
+        { playerId: subPlayerId || null, name: subNewName },
+        subSlotOrder
+      );
+      if (!reentryCheck.allowed) {
+        toast.error(reentryCheck.reason || "この選手は再出場できません");
+        return;
+      }
+    }
     const targetActiveSlot = activeLineup.find((s) => s.order === subSlotOrder);
     const runnerOnSelectedBase =
       subType === "PR" || subType === "TR"
@@ -5797,8 +5810,21 @@ export function LiveAtBatPadCard({
                                     subType !== "TR" &&
                                     activeSlot.order !== subSlotOrder
                                 );
+                                // 試合ルールのリエントリー判定（臨時代走は正式交代ではないため対象外）
+                                const reentryCheck =
+                                  subType === "TR"
+                                    ? null
+                                    : evaluateLiveReportReentry(
+                                        doc,
+                                        { playerId: rp.id, name: rp.name },
+                                        subSlotOrder
+                                      );
+                                const isBlockedByReentry = Boolean(
+                                  reentryCheck && !reentryCheck.allowed
+                                );
                                 const isLocked = Boolean(
                                   isBlockedByActive ||
+                                    isBlockedByReentry ||
                                     cond === "rehab" ||
                                     att === "absent" ||
                                     att === "excluded"
@@ -5811,6 +5837,12 @@ export function LiveAtBatPadCard({
                                   badgeTone = isBlockedByActive
                                     ? "slate"
                                     : "primary";
+                                } else if (isBlockedByReentry) {
+                                  badge = "交代済(再出場不可)";
+                                  badgeTone = "rose";
+                                } else if (reentryCheck?.isReentry) {
+                                  badge = "リエントリー可";
+                                  badgeTone = "amber";
                                 } else if (cond === "rehab") {
                                   badge = "調整中(出場不可)";
                                   badgeTone = "rose";
@@ -5843,8 +5875,9 @@ export function LiveAtBatPadCard({
                                       ? `#${rp.uniformNumber} `
                                       : ""
                                   }${rp.name}`,
-                                  sublabel:
-                                    rp.conditionNote?.trim() || workloadSub,
+                                  sublabel: isBlockedByReentry
+                                    ? reentryCheck?.reason
+                                    : rp.conditionNote?.trim() || workloadSub,
                                   badge,
                                   badgeTone,
                                   disabled: isLocked,
