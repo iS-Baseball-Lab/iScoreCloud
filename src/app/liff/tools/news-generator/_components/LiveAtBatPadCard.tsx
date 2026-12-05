@@ -28,6 +28,7 @@ import {
   Eye,
   ArrowRightLeft,
   Zap,
+  Table2,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { LiffSelect, type LiffSelectBadgeTone } from "@/components/liff/LiffSelect";
@@ -88,6 +89,11 @@ import type {
   PitchAlertLevel,
   PitchLimitSpec,
 } from "@/lib/liff/pitch-workload";
+import type { LiveScorebookPendingInput } from "@/lib/liff/scorebook-live-converter";
+import {
+  DEFAULT_TEAM_SCOREBOOK_SYMBOL_RULES,
+  type ScorebookSymbolRules,
+} from "@/lib/liff/scorebook-symbol-rules";
 import type {
   LiveReportBaseNum,
   LiveReportChainedPlay,
@@ -100,6 +106,7 @@ import type {
   LiveReportSubType,
   LiveReportV2Document,
 } from "@/types/live-report-v2";
+import { LiveScorebookMonitorPane } from "./LiveScorebookMonitorPane";
 
 function getPitchAlertBannerClasses(level: PitchAlertLevel): string {
   if (level === "limit") {
@@ -170,6 +177,8 @@ interface LiveAtBatPadCardProps {
   onConsumeExternalPadEditRequest?: () => void;
   reactionPresets?: LiveReportReactionPresets;
   onOpenReactionPresetSetup?: (side?: "attack" | "defense") => void;
+  myTeamDisplayName?: string;
+  teamSymbolRules?: ScorebookSymbolRules | null;
 }
 
 type DirectionZone = "outfield" | "infield" | "battery";
@@ -957,9 +966,13 @@ export function LiveAtBatPadCard({
   onConsumeExternalPadEditRequest,
   reactionPresets = DEFAULT_LIVE_REPORT_REACTION_PRESETS,
   onOpenReactionPresetSetup,
+  myTeamDisplayName,
+  teamSymbolRules = DEFAULT_TEAM_SCOREBOOK_SYMBOL_RULES,
 }: LiveAtBatPadCardProps) {
   const [mounted, setMounted] = useState(false);
-  const [monitorMode, setMonitorMode] = useState<"inning" | "full">("inning");
+  const [monitorMode, setMonitorMode] = useState<
+    "inning" | "full" | "scorebook"
+  >("inning");
   const monitorScrollRef = useRef<HTMLDivElement | null>(null);
   const [quickBrFeedback, setQuickBrFeedback] = useState<string | null>(null);
 
@@ -3405,6 +3418,122 @@ export function LiveAtBatPadCard({
     pendingPitches.length,
   ]);
 
+  const liveScorebookPendingInput =
+    useMemo<LiveScorebookPendingInput | null>(() => {
+      if (monitorMode !== "scorebook" || readOnly) return null;
+      if (!isPadEditMode && !finalPlayText && pendingPitches.length === 0) {
+        return null;
+      }
+
+      const resolvedPitches = finalPlayText
+        ? projectedAttachedPitches ?? pendingPitches
+        : pendingPitches;
+
+      const hasEditedCustomPlayText =
+        customPlayText !== null &&
+        customPlayText.trim() !== (activeCandidate?.playText || "").trim();
+      const padSelectedCode = !hasEditedCustomPlayText
+        ? selectedDirect || selectedBatted || undefined
+        : undefined;
+      const keepPadOriginalClassification = Boolean(
+        isPadEditMode &&
+          padEditingEntry &&
+          finalPlayText === padEditingEntry.playText
+      );
+
+      const resolvedResultCode =
+        padSelectedCode ??
+        (keepPadOriginalClassification
+          ? padEditingEntry?.resultCode
+          : undefined);
+      const resolvedDirection =
+        (!hasEditedCustomPlayText ? selectedDirection : "") ||
+        (keepPadOriginalClassification
+          ? padEditingEntry?.battedDirection
+          : undefined) ||
+        undefined;
+      const resolvedRbi =
+        finalRunsScored > 0
+          ? finalRunsScored
+          : keepPadOriginalClassification
+          ? padEditingEntry?.rbi
+          : undefined;
+
+      const targetBatterPlayerId = isPadEditMode
+        ? isMyAttack
+          ? padEditBatterPlayerId
+          : null
+        : isMyAttack
+        ? activeBatterSlot?.playerId ?? null
+        : null;
+
+      const resolvedPitcherId =
+        !isMyAttack && resolvedPitches.length > 0
+          ? isPadEditMode && padEditingEntry?.pitcherPlayerId !== undefined
+            ? padEditingEntry.pitcherPlayerId
+            : pitchSummary.activeMyPitcherId
+          : undefined;
+      const resolvedPitcherName =
+        !isMyAttack && resolvedPitches.length > 0
+          ? isPadEditMode && padEditingEntry?.pitcherName
+            ? padEditingEntry.pitcherName
+            : pitchSummary.activeMyPitcherName
+          : undefined;
+
+      return {
+        inning: viewedInning,
+        isBottom: viewedIsBottom,
+        battingOrder: displayedOrder,
+        batterName: isMyAttack ? displayedBatterName : "",
+        batterPlayerId: targetBatterPlayerId,
+        editingEntryId: padEditingEntry?.id ?? null,
+        playText: finalPlayText,
+        outsBefore: effectiveOutsBefore,
+        outsAfter: finalOutsAfter,
+        runnersAfter: finalRunnersAfter,
+        runsScored: isPadEditMode ? totalPreviewRunsScored : finalRunsScored,
+        reactionText,
+        ...(isPadEditMode ? { chainedPlays: effectiveEditChains } : {}),
+        resultCode: resolvedResultCode,
+        battedDirection: resolvedDirection,
+        rbi: resolvedRbi,
+        pitches: resolvedPitches,
+        ...(resolvedPitcherId !== undefined
+          ? { pitcherPlayerId: resolvedPitcherId }
+          : {}),
+        ...(resolvedPitcherName ? { pitcherName: resolvedPitcherName } : {}),
+      };
+    }, [
+      monitorMode,
+      readOnly,
+      isPadEditMode,
+      padEditingEntry,
+      finalPlayText,
+      pendingPitches,
+      projectedAttachedPitches,
+      customPlayText,
+      activeCandidate?.playText,
+      selectedDirect,
+      selectedBatted,
+      selectedDirection,
+      finalRunsScored,
+      totalPreviewRunsScored,
+      isMyAttack,
+      padEditBatterPlayerId,
+      activeBatterSlot?.playerId,
+      pitchSummary.activeMyPitcherId,
+      pitchSummary.activeMyPitcherName,
+      viewedInning,
+      viewedIsBottom,
+      displayedOrder,
+      displayedBatterName,
+      effectiveOutsBefore,
+      finalOutsAfter,
+      finalRunnersAfter,
+      reactionText,
+      effectiveEditChains,
+    ]);
+
   // ════════════════════════════════════════════════════════════════
   // 👀 閲覧モード（担当以外のメンバー向けライブ速報ビューア — 入力パッド完全非表示・書き込み0）
   // ════════════════════════════════════════════════════════════════
@@ -3460,6 +3589,19 @@ export function LiveAtBatPadCard({
                 )}
               >
                 全文表示
+              </button>
+              <button
+                type="button"
+                onClick={() => setMonitorMode("scorebook")}
+                className={cn(
+                  "px-2 py-0.5 rounded-md text-[11px] font-black transition-all cursor-pointer shrink-0 flex items-center gap-1",
+                  monitorMode === "scorebook"
+                    ? "bg-primary text-white"
+                    : "bg-slate-800 text-slate-300 hover:text-white"
+                )}
+              >
+                <Table2 className="w-3 h-3" />
+                <span>スコア</span>
               </button>
 
               {!isFollowingLive && onChangeViewerHalfOverride && (
@@ -3612,11 +3754,24 @@ export function LiveAtBatPadCard({
           })()}
 
           {/* 速報本文（画面いっぱいにゆったり表示） */}
-          <div
-            ref={monitorScrollRef}
-            className="flex-1 min-h-0 overflow-y-auto px-3.5 py-2.5"
-          >
-            {monitorMode === "inning" ? (
+          {monitorMode === "scorebook" ? (
+            <LiveScorebookMonitorPane
+              doc={doc}
+              myTeamDisplayName={myTeamDisplayName}
+              rosterPlayers={rosterPlayers}
+              teamSymbolRules={teamSymbolRules}
+              viewedInning={viewedInning}
+              viewedIsBottom={viewedIsBottom}
+              pendingInput={null}
+              activeContextKey={activeContextKey}
+              isActiveTab={isActiveTab}
+            />
+          ) : (
+            <div
+              ref={monitorScrollRef}
+              className="flex-1 min-h-0 overflow-y-auto px-3.5 py-2.5"
+            >
+              {monitorMode === "inning" ? (
               <div className="space-y-1 font-sans text-xs leading-relaxed">
                 <div className="flex items-center justify-between gap-2 text-[11px] font-black text-slate-400 pb-1 border-b border-slate-800/80">
                   <span>
@@ -3663,8 +3818,9 @@ export function LiveAtBatPadCard({
               <div className="font-sans text-xs leading-relaxed text-slate-100 whitespace-pre-wrap">
                 {fullFormattedText}
               </div>
-            )}
-          </div>
+              )}
+            </div>
+          )}
         </div>
 
         {/* 閲覧モード専用ボトムバー（入力キーパッドなし・上段ステータス/担当引継 ＋ 下段コピー＆LINE共有でモバイル重複を完全防止） */}
@@ -3994,7 +4150,7 @@ export function LiveAtBatPadCard({
         <div className="flex-1 min-h-0 flex flex-col bg-slate-900 text-slate-100 overflow-hidden">
           {/* モニター上部固定バー: 表示切替 ＋ 攻守・得点（コピー・LINE送信は全文タブに集約） */}
           <div className="shrink-0 px-2.5 py-1 bg-slate-950 border-b border-slate-800 flex items-center justify-between gap-1.5">
-            <div className="flex items-center gap-1 min-w-0">
+            <div className="flex items-center gap-1 min-w-0 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
               <button
                 type="button"
                 onClick={() => setMonitorMode("inning")}
@@ -4019,8 +4175,21 @@ export function LiveAtBatPadCard({
               >
                 全文
               </button>
+              <button
+                type="button"
+                onClick={() => setMonitorMode("scorebook")}
+                className={cn(
+                  "px-2 py-0.5 rounded-md text-[10.5px] font-black transition-all cursor-pointer shrink-0 flex items-center gap-0.5",
+                  monitorMode === "scorebook"
+                    ? "bg-primary text-white"
+                    : "bg-slate-800 text-slate-300 hover:text-white"
+                )}
+              >
+                <Table2 className="w-3 h-3" />
+                <span>スコア</span>
+              </button>
 
-              {monitorMode === "inning" ? (
+              {monitorMode !== "full" ? (
                 <>
                   <span
                     className={cn(
@@ -4123,11 +4292,24 @@ export function LiveAtBatPadCard({
           )}
 
           {/* モニター本文（自動で残り縦幅いっぱいに伸縮し、長くなったらここだけスクロール） */}
-          <div
-            ref={monitorScrollRef}
-            className="flex-1 min-h-0 overflow-y-auto px-3 py-1.5"
-          >
-            {monitorMode === "inning" ? (
+          {monitorMode === "scorebook" ? (
+            <LiveScorebookMonitorPane
+              doc={doc}
+              myTeamDisplayName={myTeamDisplayName}
+              rosterPlayers={rosterPlayers}
+              teamSymbolRules={teamSymbolRules}
+              viewedInning={viewedInning}
+              viewedIsBottom={viewedIsBottom}
+              pendingInput={liveScorebookPendingInput}
+              activeContextKey={activeContextKey}
+              isActiveTab={isActiveTab}
+            />
+          ) : (
+            <div
+              ref={monitorScrollRef}
+              className="flex-1 min-h-0 overflow-y-auto px-3 py-1.5"
+            >
+              {monitorMode === "inning" ? (
               <div className="space-y-0.5 font-sans text-[11.5px] leading-snug">
                 {currentInningLines.length === 0 &&
                 !previewLine &&
@@ -4277,8 +4459,9 @@ export function LiveAtBatPadCard({
               <div className="font-sans text-[11px] leading-relaxed text-slate-100 whitespace-pre-wrap">
                 {fullFormattedText}
               </div>
-            )}
-          </div>
+              )}
+            </div>
+          )}
 
           {/* 3アウト到達時のワンタップ次イニング誘導バー */}
           {!isPadEditMode && autoSituation.outs >= 3 && (

@@ -3787,6 +3787,8 @@ export interface DigitalScorebookSheetProps {
   svgRef?: React.Ref<SVGSVGElement>;
   className?: string;
   onCellClick?: (cell: CompiledScorebookCell) => void;
+  highlightCellKey?: string | null;
+  highlightCellLabel?: string | null;
 }
 
 export function DigitalScorebookSheet({
@@ -3796,6 +3798,8 @@ export function DigitalScorebookSheet({
   svgRef,
   className,
   onCellClick,
+  highlightCellKey = null,
+  highlightCellLabel = null,
 }: DigitalScorebookSheetProps) {
   const PAD = 16;
   const HEADER_H = 74;
@@ -4972,6 +4976,63 @@ export function DigitalScorebookSheet({
         gridStartX,
         gridBodyTopY
       )}
+
+      {/* ━━━ 3B-2. 速報リアルタイムプレビュー時の現在打席・編集中セルハイライト ━━━ */}
+      {highlightCellKey &&
+        model.batterRows.map((bRow, rowIdx) => {
+          const ry = gridBodyTopY + rowIdx * CELL_H;
+          return model.columns.map((col, colIdx) => {
+            const cellKey = `${col.inning}-${col.columnIndex}-${bRow.battingOrder}`;
+            if (cellKey !== highlightCellKey) return null;
+            const cx = gridStartX + colIdx * CELL_W;
+            const isEditHighlight = highlightCellLabel === "修正中";
+            const strokeColor = isEditHighlight ? "#d97706" : "#0284c7";
+            const fillColor = isEditHighlight
+              ? "rgba(245, 158, 11, 0.12)"
+              : "rgba(14, 165, 233, 0.10)";
+            return (
+              <g
+                key={`live-highlight-${cellKey}`}
+                data-live-highlight-cell="true"
+                style={{ pointerEvents: "none" }}
+              >
+                <rect
+                  x={cx + 0.8}
+                  y={ry + 0.8}
+                  width={CELL_W - 1.6}
+                  height={CELL_H - 1.6}
+                  fill={fillColor}
+                  stroke={strokeColor}
+                  strokeWidth={2.2}
+                  strokeDasharray="4,2"
+                />
+                {highlightCellLabel && (
+                  <g>
+                    <rect
+                      x={cx + CELL_W - 31.5}
+                      y={ry + 1.5}
+                      width={30}
+                      height={11}
+                      rx={2.5}
+                      fill={strokeColor}
+                    />
+                    <text
+                      x={cx + CELL_W - 16.5}
+                      y={ry + 9.4}
+                      fontSize={6.8}
+                      fontWeight={900}
+                      textAnchor="middle"
+                      fill="#ffffff"
+                      fontFamily={FONT_SANS}
+                    >
+                      {highlightCellLabel}
+                    </text>
+                  </g>
+                )}
+              </g>
+            );
+          });
+        })}
 
       {/* ━━━ 3C. 記録済みマスのタップ解説用・完全透明ヒットターゲット（PNG/印刷出力に一切影響しない） ━━━ */}
       {onCellClick &&

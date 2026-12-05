@@ -842,6 +842,7 @@ liffNewsGeneratorRouter.get("/context", async (c) => {
           teamPitchCountLimit: 70,
           scoreTeamNameMode: "organization",
           practiceMatchLabel: DEFAULT_PRACTICE_MATCH_LABEL,
+          scorebookSymbolRules: null,
         },
         callerReporter: {
           memberName: null,
@@ -1149,6 +1150,7 @@ liffNewsGeneratorRouter.get("/context", async (c) => {
         teamPitchCountLimit: parsedScoreSettings.pitchCountLimit,
         scoreTeamNameMode,
         practiceMatchLabel,
+        scorebookSymbolRules: teamRow?.scorebookSymbolRules ?? null,
       },
       callerReporter: {
         memberName: callerCtx.identity.memberName,

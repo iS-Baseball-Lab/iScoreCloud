@@ -9,16 +9,26 @@ import {
   syncSheetAtBatsWithStructure,
 } from "@/lib/liff/scorebook-validator";
 import {
+  compileScorebookSheetModel,
+  type CompiledScorebookCell,
+  type CompiledScorebookSheetModel,
+  type ScorebookMatchHeaderMeta,
+} from "@/lib/liff/scorebook-renderer-model";
+import {
   compareHalfInningOrder,
+  computeLiveReportBallStrikeCount,
+  computeScoreboardSummary,
   getHalfInningRuns,
   isLiveReportPickoffEvent,
   isMyTeamBattingHalf,
   normalizeReportPositionCode,
   normalizeRunnersList,
+  replaceHalfInningPlayEntry,
   toLivePitcherKey,
 } from "@/lib/liff/live-report-v2";
 import type {
   LiveReportBaseNum,
+  LiveReportChainedPlay,
   LiveReportPitchType,
   LiveReportPlayEntry,
   LiveReportV2Document,
@@ -1794,3 +1804,565 @@ export function convertLiveReportToScorebookDraft(params: {
     bottomAtBats: botBuilt.atBats,
   };
 }
+
+// =========================================================
+// リアルタイム清書スコアブックプレビュー変換（現在打席・進行中投球を即時反映）
+// =========================================================
+
+export const LIVE_PENDING_ATBAT_ID = "__live_pending_atbat__";
+
+export interface LiveScorebookPendingInput {
+  inning: number;
+  isBottom: boolean;
+  battingOrder: number;
+  batterName: string;
+  batterPlayerId?: string | null;
+  editingEntryId?: string | null;
+  playText: string;
+  outsBefore: number;
+  outsAfter: number;
+  runnersAfter: LiveReportBaseNum[];
+  runsScored: number;
+  reactionText?: string;
+  chainedPlays?: LiveReportChainedPlay[];
+  resultCode?: string;
+  battedDirection?: string;
+  rbi?: number;
+  pitches: ReadonlyArray<LiveReportPitchType>;
+  pitcherPlayerId?: string | null;
+  pitcherName?: string;
+}
+
+export interface LiveScorebookActiveTarget {
+  isTop: boolean;
+  cellKey: string;
+  inning: number;
+  battingOrder: number;
+  badgeLabel: "LIVE" | "確定待" | "修正中";
+  isPendingPreview: boolean;
+}
+
+export interface LiveScorebookPreviewResult {
+  topModel: CompiledScorebookSheetModel;
+  bottomModel: CompiledScorebookSheetModel;
+  matchMeta: ScorebookMatchHeaderMeta;
+  activeTarget: LiveScorebookActiveTarget | null;
+  entryIdByAtBatId: Record<string, string>;
+}
+
+function mapLivePitchToScorebookPitch(
+  pt: LiveReportPitchType
+): CanonicalPitchResult {
+  switch (pt) {
+    case "ball":
+      return "ball";
+    case "strike":
+      return "strike";
+    case "swinging_strike":
+      return "swinging_strike";
+    case "bunt_swinging":
+      return "bunt_swinging";
+    case "foul":
+      return "foul";
+    case "bunt_foul":
+      return "bunt_foul";
+    case "pickoff_1b":
+      return "pickoff_1b";
+    case "pickoff_2b":
+      return "pickoff_2b";
+    case "pickoff_3b":
+      return "pickoff_3b";
+    case "pickoff":
+      return "pickoff";
+    case "in_play":
+      return "in_play";
+  }
+}
+
+export function buildLiveScorebookPreviewBundle(params: {
+  doc: LiveReportV2Document;
+  myTeamDisplayName?: string;
+  rosterPlayers?: ReadonlyArray<ScorebookRosterPlayer>;
+  viewedInning?: number;
+  viewedIsBottom?: boolean;
+  pendingInput?: LiveScorebookPendingInput | null;
+}): LiveScorebookPreviewResult {
+  const { doc, pendingInput } = params;
+  const trimmedPendingPlay = (pendingInput?.playText || "").trim();
+  const pendingEditingId = pendingInput?.editingEntryId?.trim() || null;
+
+  const isEditCase = Boolean(pendingInput && pendingEditingId);
+  const isPendingPlayCase = Boolean(
+    pendingInput && !pendingEditingId && trimmedPendingPlay.length > 0
+  );
+  const isPitchesOnlyCase = Boolean(
+    pendingInput &&
+      !pendingEditingId &&
+      trimmedPendingPlay.length === 0 &&
+      pendingInput.pitches.length > 0
+  );
+
+  // Case A / B: 修正中 or 確定待ちの仮想打席を織り込んだ一時ドキュメントを作成
+  let workingDoc: LiveReportV2Document = doc;
+  if (isEditCase && pendingInput && pendingEditingId) {
+    workingDoc = {
+      ...doc,
+      halfInnings: doc.halfInnings.map((h) => {
+        if (
+          h.inning !== pendingInput.inning ||
+          h.isBottom !== pendingInput.isBottom
+        ) {
+          return h;
+        }
+        const orig = h.entries.find((e) => e.id === pendingEditingId);
+        if (!orig) return h;
+        const nextPlayText = trimmedPendingPlay || orig.playText;
+        const nextPitches =
+          pendingInput.pitches.length > 0 ? [...pendingInput.pitches] : undefined;
+        const officialCount = nextPitches
+          ? nextPitches.filter((p) => !isLiveReportPickoffEvent(p)).length
+          : 0;
+        const updatedEntry: LiveReportPlayEntry = {
+          ...orig,
+          battingOrder: pendingInput.battingOrder,
+          batterName: pendingInput.batterName || orig.batterName,
+          batterPlayerId:
+            pendingInput.batterPlayerId !== undefined
+              ? pendingInput.batterPlayerId
+              : orig.batterPlayerId,
+          playText: nextPlayText,
+          reactionText:
+            pendingInput.reactionText !== undefined
+              ? pendingInput.reactionText
+              : orig.reactionText,
+          outsAfter: pendingInput.outsAfter,
+          runnersAfter: [...pendingInput.runnersAfter],
+          runsScored: pendingInput.runsScored,
+          chainedPlays: pendingInput.chainedPlays
+            ? pendingInput.chainedPlays.map((cp) => ({
+                ...cp,
+                runnersAfter: [...cp.runnersAfter],
+              }))
+            : orig.chainedPlays,
+          resultCode: pendingInput.resultCode,
+          battedDirection: pendingInput.battedDirection,
+          rbi: pendingInput.rbi,
+          pitches: nextPitches,
+          pitchCount: nextPitches ? officialCount : undefined,
+        };
+        return replaceHalfInningPlayEntry(h, pendingEditingId, updatedEntry, {
+          cascadeSubsequent: true,
+        });
+      }),
+    };
+  } else if (isPendingPlayCase && pendingInput) {
+    const nextPitches =
+      pendingInput.pitches.length > 0 ? [...pendingInput.pitches] : undefined;
+    const officialCount = nextPitches
+      ? nextPitches.filter((p) => !isLiveReportPickoffEvent(p)).length
+      : 0;
+    const syntheticEntry: LiveReportPlayEntry = {
+      id: LIVE_PENDING_ATBAT_ID,
+      entryType: "batter",
+      battingOrder: pendingInput.battingOrder,
+      batterName: pendingInput.batterName,
+      batterPlayerId: pendingInput.batterPlayerId ?? null,
+      playText: trimmedPendingPlay,
+      reactionText: pendingInput.reactionText || "",
+      outsAfter: pendingInput.outsAfter,
+      runnersAfter: [...pendingInput.runnersAfter],
+      runsScored: pendingInput.runsScored,
+      chainedPlays: pendingInput.chainedPlays
+        ? pendingInput.chainedPlays.map((cp) => ({
+            ...cp,
+            runnersAfter: [...cp.runnersAfter],
+          }))
+        : [],
+      eventText: "",
+      resultCode: pendingInput.resultCode,
+      battedDirection: pendingInput.battedDirection,
+      rbi: pendingInput.rbi,
+      ...(nextPitches
+        ? { pitches: nextPitches, pitchCount: officialCount }
+        : {}),
+      ...(pendingInput.pitcherPlayerId !== undefined
+        ? { pitcherPlayerId: pendingInput.pitcherPlayerId }
+        : {}),
+      ...(pendingInput.pitcherName
+        ? { pitcherName: pendingInput.pitcherName }
+        : {}),
+    };
+
+    const existingHalfIdx = doc.halfInnings.findIndex(
+      (h) =>
+        h.inning === pendingInput.inning &&
+        h.isBottom === pendingInput.isBottom
+    );
+    const nextHalves = [...doc.halfInnings];
+    if (existingHalfIdx >= 0) {
+      const targetHalf = nextHalves[existingHalfIdx]!;
+      nextHalves[existingHalfIdx] = {
+        ...targetHalf,
+        entries: [...targetHalf.entries, syntheticEntry],
+      };
+    } else {
+      nextHalves.push({
+        inning: pendingInput.inning,
+        isBottom: pendingInput.isBottom,
+        entries: [syntheticEntry],
+        manualRunsOverride: null,
+      });
+    }
+    workingDoc = {
+      ...doc,
+      halfInnings: nextHalves,
+    };
+  }
+
+  const draft = convertLiveReportToScorebookDraft({
+    doc: workingDoc,
+    rosterPlayers: params.rosterPlayers,
+  });
+
+  // 変換後の abId (`live-t-1-1` 等) ⇔ 元 entry.id マップを構築
+  const entryIdByAtBatId: Record<string, string> = {};
+  for (const half of workingDoc.halfInnings) {
+    const isTop = !half.isBottom;
+    let batterIdx = 0;
+    for (const entry of half.entries) {
+      if (entry.entryType !== "batter") continue;
+      batterIdx += 1;
+      const abId = `live-${isTop ? "t" : "b"}-${half.inning}-${batterIdx}`;
+      entryIdByAtBatId[abId] = entry.id;
+    }
+  }
+
+  // Case C: 結果未選択で打席中の投球・牽制のみある場合、進行中セル（resultCode: "other"）を追加描画
+  if (isPitchesOnlyCase && pendingInput) {
+    const targetIsTop = !pendingInput.isBottom;
+    const targetStructure = targetIsTop
+      ? {
+          ...draft.topStructure,
+          innings: draft.topStructure.innings.map((im) => ({ ...im })),
+        }
+      : {
+          ...draft.bottomStructure,
+          innings: draft.bottomStructure.innings.map((im) => ({ ...im })),
+        };
+    const sideAtBats = targetIsTop
+      ? [...draft.topAtBats]
+      : [...draft.bottomAtBats];
+    const innAtBats = sideAtBats.filter(
+      (a) => a.inning === pendingInput.inning
+    );
+    const maxColInInning = innAtBats.reduce(
+      (mx, a) => Math.max(mx, a.columnIndex || 1),
+      1
+    );
+    const hasSameOrderInLastCol = innAtBats.some(
+      (a) =>
+        (a.columnIndex || 1) === maxColInInning &&
+        a.battingOrder === pendingInput.battingOrder
+    );
+    const nextColIdx = hasSameOrderInLastCol
+      ? maxColInInning + 1
+      : maxColInInning;
+
+    const bs = computeLiveReportBallStrikeCount(pendingInput.pitches);
+    const fallbackSlotName =
+      targetStructure.batters.find(
+        (b) => b.battingOrder === pendingInput.battingOrder
+      )?.name || `${pendingInput.battingOrder}番`;
+    const activePitcherFallback =
+      [...targetStructure.pitchers]
+        .reverse()
+        .find(
+          (p) =>
+            pendingInput.inning >= p.fromInning &&
+            pendingInput.inning <= p.toInning
+        ) || targetStructure.pitchers[0];
+
+    const livePitchesOnlyAtBat: ScorebookV2AtBat = {
+      id: LIVE_PENDING_ATBAT_ID,
+      inning: pendingInput.inning,
+      isTop: targetIsTop,
+      columnIndex: nextColIdx,
+      battingOrder: pendingInput.battingOrder,
+      batterName: (pendingInput.batterName || fallbackSlotName).trim(),
+      batterPlayerId: pendingInput.batterPlayerId ?? null,
+      pitcherName:
+        pendingInput.pitcherName ||
+        activePitcherFallback?.name ||
+        (targetStructure.isMyTeamBatting ? "相手投手" : ""),
+      pitcherPlayerId:
+        pendingInput.pitcherPlayerId ?? activePitcherFallback?.playerId ?? null,
+      resultCode: "other",
+      resultLabel: "",
+      battedDirection: "",
+      rbi: 0,
+      outsInPlay: 0,
+      endingOuts: Math.min(2, Math.max(0, pendingInput.outsBefore)),
+      runsInPlay: 0,
+      balls: bs.balls,
+      strikes: bs.strikes,
+      pitches: pendingInput.pitches.map(mapLivePitchToScorebookPitch),
+      advances: [],
+      pinchRunners: [],
+      confidence: "high",
+    };
+
+    sideAtBats.push(livePitchesOnlyAtBat);
+    const innMetaIdx = targetStructure.innings.findIndex(
+      (im) => im.inning === pendingInput.inning
+    );
+    if (innMetaIdx >= 0) {
+      targetStructure.innings[innMetaIdx] = {
+        ...targetStructure.innings[innMetaIdx]!,
+        columnCount: Math.max(
+          targetStructure.innings[innMetaIdx]!.columnCount || 1,
+          nextColIdx
+        ),
+      };
+    } else {
+      targetStructure.innings.push({
+        inning: pendingInput.inning,
+        columnCount: nextColIdx,
+        runs: 0,
+        hits: 0,
+      });
+    }
+
+    if (targetIsTop) {
+      draft.topStructure = targetStructure;
+      draft.topAtBats = sideAtBats;
+    } else {
+      draft.bottomStructure = targetStructure;
+      draft.bottomAtBats = sideAtBats;
+    }
+  }
+
+  const scoreboard = computeScoreboardSummary(workingDoc);
+  const myTeamLabel =
+    (params.myTeamDisplayName || "").trim() ||
+    (workingDoc.battingOrder === "first"
+      ? workingDoc.firstTeamShortName
+      : workingDoc.secondTeamShortName) ||
+    "自チーム";
+  const oppTeamLabel =
+    workingDoc.opponentName.trim() ||
+    (workingDoc.battingOrder === "first"
+      ? workingDoc.secondTeamShortName
+      : workingDoc.firstTeamShortName) ||
+    "相手チーム";
+  const topTeamName =
+    workingDoc.battingOrder === "first" ? myTeamLabel : oppTeamLabel;
+  const bottomTeamName =
+    workingDoc.battingOrder === "first" ? oppTeamLabel : myTeamLabel;
+
+  const matchMeta: ScorebookMatchHeaderMeta = {
+    matchId: workingDoc.matchId || "live-report-preview",
+    date: workingDoc.dateText || "",
+    startTime: workingDoc.startTime || undefined,
+    matchTypeLabel: workingDoc.tournamentText ? "公式戦" : "試合速報",
+    tournamentName: workingDoc.tournamentText || null,
+    venueName: workingDoc.venueName || null,
+    topTeamName,
+    bottomTeamName,
+    scheduledInnings: workingDoc.regulationInnings || 7,
+    topInningScores: scoreboard.firstInningScores.map((r) =>
+      r !== null ? r : 0
+    ),
+    bottomInningScores: scoreboard.secondInningScores.map((r) =>
+      r !== null ? r : 0
+    ),
+    topTotalRuns: scoreboard.firstTotal,
+    bottomTotalRuns: scoreboard.secondTotal,
+    topTotalHits: draft.topStructure.totalHits,
+    bottomTotalHits: draft.bottomStructure.totalHits,
+    topTotalErrors: draft.topStructure.totalErrors,
+    bottomTotalErrors: draft.bottomStructure.totalErrors,
+  };
+
+  const topModel = compileScorebookSheetModel(
+    draft.topStructure,
+    draft.topAtBats,
+    matchMeta,
+    {
+      opponentAtBats: draft.bottomAtBats,
+      opponentStructure: draft.bottomStructure,
+    }
+  );
+  const bottomModel = compileScorebookSheetModel(
+    draft.bottomStructure,
+    draft.bottomAtBats,
+    matchMeta,
+    {
+      opponentAtBats: draft.topAtBats,
+      opponentStructure: draft.topStructure,
+    }
+  );
+
+  const findCell = (
+    model: CompiledScorebookSheetModel,
+    pred: (cell: CompiledScorebookCell) => boolean
+  ): CompiledScorebookCell | null => {
+    for (const cell of Object.values(model.cellsByKey)) {
+      if (pred(cell)) return cell;
+    }
+    return null;
+  };
+
+  let activeTarget: LiveScorebookActiveTarget | null = null;
+  if (isEditCase && pendingInput && pendingEditingId) {
+    const targetIsTop = !pendingInput.isBottom;
+    const model = targetIsTop ? topModel : bottomModel;
+    const matchedCell = findCell(
+      model,
+      (c) =>
+        Boolean(c.atBat?.id) &&
+        entryIdByAtBatId[c.atBat!.id] === pendingEditingId
+    );
+    if (matchedCell) {
+      activeTarget = {
+        isTop: targetIsTop,
+        cellKey: matchedCell.cellKey,
+        inning: matchedCell.inning,
+        battingOrder: matchedCell.battingOrder,
+        badgeLabel: "修正中",
+        isPendingPreview: true,
+      };
+    }
+  } else if (isPendingPlayCase && pendingInput) {
+    const targetIsTop = !pendingInput.isBottom;
+    const model = targetIsTop ? topModel : bottomModel;
+    const matchedCell = findCell(
+      model,
+      (c) =>
+        Boolean(c.atBat?.id) &&
+        (c.atBat!.id === LIVE_PENDING_ATBAT_ID ||
+          entryIdByAtBatId[c.atBat!.id] === LIVE_PENDING_ATBAT_ID)
+    );
+    if (matchedCell) {
+      activeTarget = {
+        isTop: targetIsTop,
+        cellKey: matchedCell.cellKey,
+        inning: matchedCell.inning,
+        battingOrder: matchedCell.battingOrder,
+        badgeLabel: "確定待",
+        isPendingPreview: true,
+      };
+    }
+  } else if (isPitchesOnlyCase && pendingInput) {
+    const targetIsTop = !pendingInput.isBottom;
+    const model = targetIsTop ? topModel : bottomModel;
+    const matchedCell = findCell(
+      model,
+      (c) => c.atBat?.id === LIVE_PENDING_ATBAT_ID
+    );
+    if (matchedCell) {
+      activeTarget = {
+        isTop: targetIsTop,
+        cellKey: matchedCell.cellKey,
+        inning: matchedCell.inning,
+        battingOrder: matchedCell.battingOrder,
+        badgeLabel: "LIVE",
+        isPendingPreview: true,
+      };
+    }
+  } else {
+    const targetIsBottom = params.viewedIsBottom ?? workingDoc.activeIsBottom;
+    const targetIsTop = !targetIsBottom;
+    const targetInning = Math.max(
+      1,
+      params.viewedInning ?? workingDoc.activeInning
+    );
+    const model = targetIsTop ? topModel : bottomModel;
+    const isMyHalf = isMyTeamBattingHalf(
+      workingDoc.battingOrder,
+      targetIsBottom
+    );
+    const nextOrder = isMyHalf
+      ? workingDoc.nextMyOrder
+      : workingDoc.nextOpponentOrder;
+    const innCols = model.columns.filter((c) => c.inning === targetInning);
+    const lastColIdx =
+      innCols.length > 0 ? innCols[innCols.length - 1]!.columnIndex : 1;
+    const hasTargetCol = innCols.length > 0;
+    const hasTargetOrder = model.batterRows.some(
+      (r) => r.battingOrder === nextOrder
+    );
+    const isViewingActiveHalf =
+      targetInning === workingDoc.activeInning &&
+      targetIsBottom === workingDoc.activeIsBottom;
+
+    // 進行中ハーフの次打順セルが未記入ならそこをフォーカス、3アウト完了済や過去回なら直前の記録済みセルを指す
+    const nextCellKey = `${targetInning}-${lastColIdx}-${nextOrder}`;
+    const existingNextCell = model.cellsByKey[nextCellKey];
+    const isNextCellOpen =
+      !existingNextCell ||
+      (!existingNextCell.atBat && !existingNextCell.isTiebreakRunnerOnly);
+    const has3OutsInHalf = Object.values(model.cellsByKey).some(
+      (c) =>
+        c.inning === targetInning &&
+        ((c.atBat?.endingOuts ?? 0) >= 3 ||
+          c.outNumber === 3 ||
+          c.isInningEndCell)
+    );
+
+    if (
+      isViewingActiveHalf &&
+      !has3OutsInHalf &&
+      hasTargetCol &&
+      hasTargetOrder &&
+      isNextCellOpen
+    ) {
+      activeTarget = {
+        isTop: targetIsTop,
+        cellKey: nextCellKey,
+        inning: targetInning,
+        battingOrder: nextOrder,
+        badgeLabel: "LIVE",
+        isPendingPreview: false,
+      };
+    } else {
+      const innSideAtBats = (
+        targetIsTop ? draft.topAtBats : draft.bottomAtBats
+      ).filter((a) => a.inning === targetInning);
+      const lastInnAtBat =
+        innSideAtBats.length > 0
+          ? innSideAtBats[innSideAtBats.length - 1]!
+          : null;
+      const lastCell = lastInnAtBat
+        ? findCell(model, (c) => c.atBat?.id === lastInnAtBat.id)
+        : null;
+      if (lastCell) {
+        activeTarget = {
+          isTop: targetIsTop,
+          cellKey: lastCell.cellKey,
+          inning: lastCell.inning,
+          battingOrder: lastCell.battingOrder,
+          badgeLabel: "LIVE",
+          isPendingPreview: false,
+        };
+      } else if (hasTargetCol && hasTargetOrder) {
+        activeTarget = {
+          isTop: targetIsTop,
+          cellKey: `${targetInning}-1-${nextOrder}`,
+          inning: targetInning,
+          battingOrder: nextOrder,
+          badgeLabel: "LIVE",
+          isPendingPreview: false,
+        };
+      }
+    }
+  }
+
+  return {
+    topModel,
+    bottomModel,
+    matchMeta,
+    activeTarget,
+    entryIdByAtBatId,
+  };
+}
+

@@ -35,7 +35,11 @@ import {
   undoLastEntryInActiveHalf,
   validatePendingPitchReplacement,
 } from "@/lib/liff/live-report-v2";
-import { convertLiveReportToScorebookDraft } from "@/lib/liff/scorebook-live-converter";
+import {
+  buildLiveScorebookPreviewBundle,
+  convertLiveReportToScorebookDraft,
+  LIVE_PENDING_ATBAT_ID,
+} from "@/lib/liff/scorebook-live-converter";
 import type {
   LiveReportHalfInning,
   LiveReportPlayEntry,
@@ -1278,6 +1282,216 @@ describe("直前1行の取り消し（Undo）＆ 復元（Restore）", () => {
       eventText: "   ",
     };
     expect(formatUndoEntryBriefLabel(emptyNote, true, true)).toBe("直前の記録");
+  });
+});
+
+describe("buildLiveScorebookPreviewBundle (リアルタイム清書スコアブックプレビュー)", () => {
+  it("打席結果未選択の投球・牽制のみでも進行中セル(LIVE)を描画し打席数・打数には加算しない", () => {
+    const doc = createInitialLiveReportDocument({
+      myTeamName: "横浜ドリームズ",
+      opponentName: "湘南スターズ",
+      battingOrder: "first",
+    });
+    doc.activeInning = 1;
+    doc.activeIsBottom = false;
+    doc.nextMyOrder = 2;
+    doc.halfInnings = [
+      {
+        inning: 1,
+        isBottom: false,
+        manualRunsOverride: null,
+        entries: [
+          makeBatterEntry({
+            id: "ab-1",
+            battingOrder: 1,
+            batterName: "1番打者",
+            playText: "レフト前ヒット",
+            outsAfter: 0,
+            runnersAfter: [1],
+            runsScored: 0,
+          }),
+        ],
+      },
+    ];
+
+    const res = buildLiveScorebookPreviewBundle({
+      doc,
+      myTeamDisplayName: "横浜ドリームズ",
+      viewedInning: 1,
+      viewedIsBottom: false,
+      pendingInput: {
+        inning: 1,
+        isBottom: false,
+        battingOrder: 2,
+        batterName: "2番打者",
+        playText: "",
+        outsBefore: 0,
+        outsAfter: 0,
+        runnersAfter: [1],
+        runsScored: 0,
+        pitches: ["ball", "swinging_strike", "pickoff_1b"],
+      },
+    });
+
+    expect(res.activeTarget).toEqual({
+      isTop: true,
+      cellKey: "1-1-2",
+      inning: 1,
+      battingOrder: 2,
+      badgeLabel: "LIVE",
+      isPendingPreview: true,
+    });
+    const cell = res.topModel.cellsByKey[res.activeTarget!.cellKey];
+    expect(cell?.atBat?.id).toBe(LIVE_PENDING_ATBAT_ID);
+    expect(cell?.atBat?.resultCode).toBe("other");
+    expect(cell?.atBat?.pitches).toEqual([
+      "ball",
+      "swinging_strike",
+      "pickoff_1b",
+    ]);
+    expect(res.topModel.totals.plateAppearances).toBe(1);
+    expect(res.topModel.totals.atBats).toBe(1);
+  });
+
+  it("結果選択済み・確定待ちの打席(確定待)をリアルタイムに清書シートへ反映する", () => {
+    const doc = createInitialLiveReportDocument({
+      myTeamName: "横浜ドリームズ",
+      opponentName: "湘南スターズ",
+      battingOrder: "first",
+    });
+    doc.activeInning = 1;
+    doc.activeIsBottom = false;
+    doc.nextMyOrder = 2;
+    doc.halfInnings = [
+      {
+        inning: 1,
+        isBottom: false,
+        manualRunsOverride: null,
+        entries: [
+          makeBatterEntry({
+            id: "ab-1",
+            battingOrder: 1,
+            batterName: "1番打者",
+            playText: "レフト前ヒット",
+            outsAfter: 0,
+            runnersAfter: [1],
+            runsScored: 0,
+          }),
+        ],
+      },
+    ];
+
+    const res = buildLiveScorebookPreviewBundle({
+      doc,
+      myTeamDisplayName: "横浜ドリームズ",
+      viewedInning: 1,
+      viewedIsBottom: false,
+      pendingInput: {
+        inning: 1,
+        isBottom: false,
+        battingOrder: 2,
+        batterName: "2番打者",
+        playText: "センター前ヒット",
+        outsBefore: 0,
+        outsAfter: 0,
+        runnersAfter: [1, 2],
+        runsScored: 0,
+        pitches: ["ball", "in_play"],
+      },
+    });
+
+    expect(res.activeTarget?.badgeLabel).toBe("確定待");
+    expect(res.activeTarget?.battingOrder).toBe(2);
+    const cell = res.topModel.cellsByKey[res.activeTarget!.cellKey];
+    expect(cell?.atBat?.resultCode).toBe("single");
+    expect(cell?.atBat?.battedDirection).toBe("8");
+    expect(res.topModel.totals.hits).toBe(2);
+  });
+
+  it("記録済み打席のパッド再入力修正(修正中)を元ドキュメント非破壊でシートに反映する", () => {
+    const doc = createInitialLiveReportDocument({
+      myTeamName: "横浜ドリームズ",
+      opponentName: "湘南スターズ",
+      battingOrder: "first",
+    });
+    doc.activeInning = 1;
+    doc.activeIsBottom = false;
+    doc.halfInnings = [
+      {
+        inning: 1,
+        isBottom: false,
+        manualRunsOverride: null,
+        entries: [
+          makeBatterEntry({
+            id: "ab-1",
+            battingOrder: 1,
+            batterName: "1番打者",
+            playText: "ショートゴロ",
+            outsAfter: 1,
+            runnersAfter: [],
+            runsScored: 0,
+          }),
+        ],
+      },
+    ];
+
+    const res = buildLiveScorebookPreviewBundle({
+      doc,
+      myTeamDisplayName: "横浜ドリームズ",
+      viewedInning: 1,
+      viewedIsBottom: false,
+      pendingInput: {
+        inning: 1,
+        isBottom: false,
+        battingOrder: 1,
+        batterName: "1番打者",
+        editingEntryId: "ab-1",
+        playText: "レフトオーバー二塁打",
+        outsBefore: 0,
+        outsAfter: 0,
+        runnersAfter: [2],
+        runsScored: 0,
+        resultCode: undefined,
+        battedDirection: undefined,
+        pitches: ["strike", "in_play"],
+      },
+    });
+
+    expect(res.activeTarget?.badgeLabel).toBe("修正中");
+    expect(res.activeTarget?.battingOrder).toBe(1);
+    const cell = res.topModel.cellsByKey[res.activeTarget!.cellKey];
+    expect(cell?.atBat?.resultCode).toBe("double");
+    expect(cell?.atBat?.battedDirection).toBe("7");
+    expect(res.topModel.totals.doubles).toBe(1);
+    expect(doc.halfInnings[0]!.entries[0]!.playText).toBe("ショートゴロ");
+  });
+
+  it("空のドキュメントでも現在打席の初期セル(1-1-1 / LIVE)をフォーカス対象として返す", () => {
+    const doc = createInitialLiveReportDocument({
+      myTeamName: "横浜ドリームズ",
+      opponentName: "湘南スターズ",
+      battingOrder: "first",
+    });
+    doc.activeInning = 1;
+    doc.activeIsBottom = false;
+
+    const res = buildLiveScorebookPreviewBundle({
+      doc,
+      myTeamDisplayName: "横浜ドリームズ",
+      viewedInning: 1,
+      viewedIsBottom: false,
+      pendingInput: null,
+    });
+
+    expect(res.activeTarget).toEqual({
+      isTop: true,
+      cellKey: "1-1-1",
+      inning: 1,
+      battingOrder: 1,
+      badgeLabel: "LIVE",
+      isPendingPreview: false,
+    });
+    expect(res.topModel.totals.plateAppearances).toBe(0);
   });
 });
 

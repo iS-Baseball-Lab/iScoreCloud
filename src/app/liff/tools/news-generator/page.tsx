@@ -130,6 +130,13 @@ import type {
   ScorebookV2AtBat,
 } from "@/types/scorebook-v2";
 import {
+  DEFAULT_TEAM_SCOREBOOK_SYMBOL_RULES,
+  loadCachedTeamSymbolRules,
+  parseScorebookSymbolRulesJson,
+  saveCachedTeamSymbolRules,
+  type ScorebookSymbolRules,
+} from "@/lib/liff/scorebook-symbol-rules";
+import {
   MatchAndHeaderSetupCard,
   type MatchSetupTournamentRules,
 } from "./_components/MatchAndHeaderSetupCard";
@@ -230,6 +237,7 @@ interface ContextApiResponse {
     teamPitchCountLimit?: number | null;
     scoreTeamNameMode?: string;
     practiceMatchLabel?: string;
+    scorebookSymbolRules?: string | null;
   };
   callerReporter?: CallerReporterInfo;
   matches?: MatchOptionWithDraft[];
@@ -737,6 +745,16 @@ function LiffNewsGeneratorContent() {
 
   useEffect(() => {
     setReactionPresets(loadLocalReactionPresets(resolvedTeamId));
+  }, [resolvedTeamId]);
+
+  // 自チームのスコア記号設定（清書プレビュー描画に使用・チーム切替時に完全分離）
+  const [teamSymbolRules, setTeamSymbolRules] = useState<ScorebookSymbolRules>(
+    DEFAULT_TEAM_SCOREBOOK_SYMBOL_RULES
+  );
+
+  useEffect(() => {
+    const cached = loadCachedTeamSymbolRules(resolvedTeamId);
+    setTeamSymbolRules(cached ?? DEFAULT_TEAM_SCOREBOOK_SYMBOL_RULES);
   }, [resolvedTeamId]);
 
   const handleChangeReactionPresets = useCallback(
@@ -1509,6 +1527,16 @@ function LiffNewsGeneratorContent() {
             ? json.team.teamPitchCountLimit
             : null
         );
+        const parsedSymbolRules = parseScorebookSymbolRulesJson(
+          json.team?.scorebookSymbolRules
+        );
+        if (parsedSymbolRules) {
+          setTeamSymbolRules(parsedSymbolRules);
+          saveCachedTeamSymbolRules(parsedSymbolRules, resolvedTeamId);
+        } else {
+          setTeamSymbolRules(DEFAULT_TEAM_SCOREBOOK_SYMBOL_RULES);
+          saveCachedTeamSymbolRules(null, resolvedTeamId);
+        }
 
         const fetchedMatches = json.matches || [];
         let fetchedPlayers = json.players || [];
@@ -4616,6 +4644,8 @@ function LiffNewsGeneratorContent() {
               setExternalPadEditRequest(null)
             }
             reactionPresets={reactionPresets}
+            myTeamDisplayName={scoreTeamName}
+            teamSymbolRules={teamSymbolRules}
             onOpenReactionPresetSetup={(side) => {
               setSetupFocusSection(
                 side === "defense" ? "reactions-defense" : "reactions-attack"
