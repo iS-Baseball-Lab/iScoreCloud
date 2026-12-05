@@ -1644,6 +1644,45 @@ function normalizeGapDirection(dir: string): string {
   return dir;
 }
 
+const BASIC_OUTFIELD_SINGLE_DIRECTIONS = new Set(["左", "中", "右"]);
+const BASIC_INFIELD_SINGLE_DIRECTIONS = new Set([
+  "投",
+  "捕",
+  "一",
+  "二",
+  "三",
+  "遊",
+  "投前",
+  "捕前",
+  "三前",
+  "投一側",
+  "投三側",
+  "二後方",
+  "遊後方",
+]);
+
+export function isBasicOutfieldSingleDirection(direction: string): boolean {
+  return BASIC_OUTFIELD_SINGLE_DIRECTIONS.has((direction || "").trim());
+}
+
+export function isBasicInfieldSingleDirection(direction: string): boolean {
+  return BASIC_INFIELD_SINGLE_DIRECTIONS.has((direction || "").trim());
+}
+
+export function resolveSmartSingleButtonPreview(direction: string): string {
+  const dir = (direction || "").trim();
+  if (isBasicOutfieldSingleDirection(dir)) {
+    return `${dir}前H`;
+  }
+  if (dir === "左中" || dir === "右中") {
+    return `${dir}H`;
+  }
+  if (isBasicInfieldSingleDirection(dir)) {
+    return "内野安打";
+  }
+  return "ヒット";
+}
+
 export function simulateDirectOutcome(
   code: DirectOutcomeCode,
   outsBefore: number,
@@ -2196,6 +2235,8 @@ export function buildBattedPlayCandidates(
       } else if (variant === "fly_deep" || dir.endsWith("深")) {
         const cleanHead = dir.endsWith("深") ? dir.slice(0, -1) : normDir;
         baseWord = `${cleanHead}深いフライ`;
+      } else if (dir.endsWith("邪")) {
+        baseWord = `${dir}飛`;
       } else {
         baseWord = `${normDir}フライ`;
       }
@@ -2426,8 +2467,13 @@ export function buildBattedPlayCandidates(
     outcome === "hit" ||
     outcome === "infield_hit"
   ) {
+    const autoInfieldSingle =
+      outcome === "hit" && !variant && isBasicInfieldSingleDirection(dir);
+    const autoFrontSingle =
+      outcome === "hit" && !variant && isBasicOutfieldSingleDirection(dir);
     const isInfieldStyle =
       outcome === "infield_hit" ||
+      autoInfieldSingle ||
       variant === "infield_botebote" ||
       variant === "bunt_hit" ||
       variant === "safety_bunt_hit";
@@ -2445,7 +2491,7 @@ export function buildBattedPlayCandidates(
       if (variant === "infield_botebote") {
         return `${normDir}ボテボテ${timely}内野安打${runStr}`;
       }
-      if (outcome === "infield_hit") {
+      if (outcome === "infield_hit" || autoInfieldSingle) {
         const hardMark =
           variant === "hit_hard" && !normDir.endsWith("強襲") ? "強襲" : "";
         return `${normDir}${hardMark}${timely}内野安打${runStr}`;
@@ -2515,7 +2561,7 @@ export function buildBattedPlayCandidates(
         return `${gapHead}${timely}ヒット${runStr}`;
       }
 
-      if (outcome === "front_hit" || variant === "hit_front") {
+      if (outcome === "front_hit" || variant === "hit_front" || autoFrontSingle) {
         const frontHead = !dir
           ? ""
           : hasDetailedDirSuffix(normDir)
@@ -6341,7 +6387,11 @@ function inferBattedVariantAndChip(
     if (
       code === "hit" &&
       !direction.endsWith("前") &&
-      /^[投捕一二三遊左右中]前/.test(rawText)
+      /^[投捕一二三遊左右中]前/.test(rawText) &&
+      !(
+        isBasicOutfieldSingleDirection(direction) &&
+        rawText.startsWith(`${direction}前`)
+      )
     ) {
       return { variant: "hit_front", activeChip: "前ヒット" };
     }

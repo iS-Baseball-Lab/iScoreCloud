@@ -4,6 +4,7 @@ import {
   applyFinalStateToPlayEntry,
   applyLineupEditorStateToDoc,
   buildAttachedPitchesForAtBat,
+  buildBattedPlayCandidates,
   buildReactionTraySuggestions,
   computeHalfInningSituation,
   computeLiveReportBallStrikeCount,
@@ -27,6 +28,7 @@ import {
   reconcileHalfInningManualRuns,
   replaceHalfInningPlayEntry,
   resolveDisplayedLiveReportText,
+  resolveSmartSingleButtonPreview,
   restoreUndoneEntryInDoc,
   sanitizeLiveReportDocument,
   sanitizeLiveReportReactionPresets,
@@ -2152,8 +2154,84 @@ describe("buildLiveScorebookPreviewBundle (リアルタイム清書スコアブ�
   });
 });
 
+describe("Streamlined keypad smart single & foul fly helpers", () => {
+  it("resolves dynamic single button preview labels from selected direction", () => {
+    expect(resolveSmartSingleButtonPreview("左")).toBe("左前H");
+    expect(resolveSmartSingleButtonPreview("中")).toBe("中前H");
+    expect(resolveSmartSingleButtonPreview("右")).toBe("右前H");
+    expect(resolveSmartSingleButtonPreview("左中")).toBe("左中H");
+    expect(resolveSmartSingleButtonPreview("右中")).toBe("右中H");
+    expect(resolveSmartSingleButtonPreview("遊")).toBe("内野安打");
+    expect(resolveSmartSingleButtonPreview("投")).toBe("内野安打");
+    expect(resolveSmartSingleButtonPreview("投前")).toBe("内野安打");
+    expect(resolveSmartSingleButtonPreview("三遊間")).toBe("ヒット");
+    expect(resolveSmartSingleButtonPreview("左線")).toBe("ヒット");
+    expect(resolveSmartSingleButtonPreview("")).toBe("ヒット");
+  });
 
+  it("generates direction-aware singles and foul flyouts from unified buttons", () => {
+    const cfHit = buildBattedPlayCandidates("中", "hit", 0, []);
+    expect(cfHit[0]?.playText).toBe("中前ヒット");
 
+    const ssInfieldHit = buildBattedPlayCandidates("遊", "hit", 1, [1]);
+    expect(ssInfieldHit[0]?.playText).toBe("遊内野安打");
+    expect(ssInfieldHit[0]?.runnersAfter).toEqual([1, 2]);
 
+    const holeHit = buildBattedPlayCandidates("三遊間", "hit", 0, []);
+    expect(holeHit[0]?.playText).toBe("三遊間ヒット");
 
+    const gapHit = buildBattedPlayCandidates("左中", "hit", 0, []);
+    expect(gapHit[0]?.playText).toBe("左中間ヒット");
 
+    const hardSingleOverride = buildBattedPlayCandidates("遊", "hit", 0, [], "hit_hard");
+    expect(hardSingleOverride[0]?.playText).toBe("遊強襲ヒット");
+
+    expect(buildBattedPlayCandidates("一邪", "flyout", 0, [])[0]?.playText).toBe("一邪飛");
+    expect(buildBattedPlayCandidates("捕邪", "flyout", 0, [])[0]?.playText).toBe("捕邪飛");
+    expect(buildBattedPlayCandidates("三邪", "flyout", 0, [])[0]?.playText).toBe("三邪飛");
+  });
+
+  it("round-trips unified hit and foul fly entries via inferPadSelectionFromPlayEntry", () => {
+    const cfSingle = makeBatterEntry({
+      resultCode: "hit",
+      battedDirection: "中",
+      playText: "中前ヒット",
+      outsAfter: 0,
+      runnersAfter: [1],
+      runsScored: 0,
+    });
+    const infCf = inferPadSelectionFromPlayEntry(cfSingle, 0, []);
+    expect(infCf.direction).toBe("中");
+    expect(infCf.battedCode).toBe("hit");
+    expect(infCf.battedVariant).toBeNull();
+    expect(infCf.customPlayText).toBeNull();
+
+    const ssSingle = makeBatterEntry({
+      resultCode: "hit",
+      battedDirection: "遊",
+      playText: "遊内野安打",
+      outsAfter: 1,
+      runnersAfter: [1, 2],
+      runsScored: 0,
+    });
+    const infSs = inferPadSelectionFromPlayEntry(ssSingle, 1, [1]);
+    expect(infSs.direction).toBe("遊");
+    expect(infSs.battedCode).toBe("hit");
+    expect(infSs.battedVariant).toBeNull();
+    expect(infSs.customPlayText).toBeNull();
+
+    const foulFly = makeBatterEntry({
+      resultCode: "flyout",
+      battedDirection: "一邪",
+      playText: "一邪飛",
+      outsAfter: 1,
+      runnersAfter: [],
+      runsScored: 0,
+    });
+    const infFoul = inferPadSelectionFromPlayEntry(foulFly, 0, []);
+    expect(infFoul.direction).toBe("一邪");
+    expect(infFoul.directionAnchor).toBe("一");
+    expect(infFoul.battedCode).toBe("flyout");
+    expect(infFoul.customPlayText).toBeNull();
+  });
+});

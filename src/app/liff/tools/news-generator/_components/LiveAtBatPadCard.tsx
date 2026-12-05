@@ -29,6 +29,8 @@ import {
   ArrowRightLeft,
   Zap,
   Table2,
+  Minimize2,
+  Maximize2,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { LiffSelect, type LiffSelectBadgeTone } from "@/components/liff/LiffSelect";
@@ -69,6 +71,7 @@ import {
   replaceHalfInningPlayEntry,
   resolveActiveLineupAtInning,
   resolveDisplayedLiveReportText,
+  resolveSmartSingleButtonPreview,
   restoreUndoneEntryInDoc,
   sameRunnersList,
   simulateDirectOutcome,
@@ -403,6 +406,12 @@ const BATTED_FLICK_OPTIONS: Partial<
       value: { code: "groundout", variant: null },
     },
     {
+      id: "go_hard",
+      label: "強襲ゴロ",
+      shortActiveLabel: "強襲ゴロ",
+      value: { code: "hard_groundout", variant: null, activeChip: "強襲ゴロ" },
+    },
+    {
       id: "go_bote",
       label: "ボテボテゴロ",
       shortActiveLabel: "ボテゴロ",
@@ -440,6 +449,19 @@ const BATTED_FLICK_OPTIONS: Partial<
       value: { code: "flyout", variant: null },
     },
     {
+      id: "fly_foul",
+      label: "邪飛（ファウルフライ）",
+      shortActiveLabel: "邪飛",
+      value: { code: "foul_fly", variant: null, activeChip: "邪飛" },
+    },
+    {
+      id: "fly_sf",
+      label: "犠飛（タッチアップ）",
+      badge: "+1点",
+      shortActiveLabel: "犠飛",
+      value: { code: "sac_fly", variant: null, activeChip: "犠飛" },
+    },
+    {
       id: "fly_shallow",
       label: "浅いフライ",
       shortActiveLabel: "浅フライ",
@@ -456,6 +478,19 @@ const BATTED_FLICK_OPTIONS: Partial<
       label: "インフィールド飛",
       shortActiveLabel: "IFフライ",
       value: { code: "flyout", variant: "infield_fly", activeChip: "IFフライ" },
+    },
+  ],
+  liner: [
+    {
+      id: "ln_std",
+      label: "ライナー（通常）",
+      value: { code: "liner", variant: null },
+    },
+    {
+      id: "ln_dp",
+      label: "ライナー併殺",
+      shortActiveLabel: "直併殺",
+      value: { code: "double_play", variant: "dp_liner", activeChip: "直併殺" },
     },
   ],
   double_play: [
@@ -483,104 +518,61 @@ const BATTED_FLICK_OPTIONS: Partial<
       value: { code: "double_play", variant: "dp_strikeout_cs", activeChip: "三振併殺" },
     },
   ],
-  front_hit: [
-    {
-      id: "fh_std",
-      label: "前ヒット（手前）",
-      sublabel: "左前・中前・右前",
-      value: { code: "front_hit", variant: "hit_front" },
-    },
-    {
-      id: "fh_poten",
-      label: "ポテンヒット",
-      sublabel: "手前に落ちる安打",
-      shortActiveLabel: "ポテンH",
-      value: { code: "front_hit", variant: "hit_poten", activeChip: "ポテンH" },
-    },
-    {
-      id: "fh_clean",
-      label: "クリーンヒット",
-      shortActiveLabel: "クリーンH",
-      value: { code: "front_hit", variant: "hit_clean", activeChip: "クリーンH" },
-    },
-    {
-      id: "fh_liner",
-      label: "ライナーヒット",
-      shortActiveLabel: "ライナーH",
-      value: { code: "front_hit", variant: "hit_liner", activeChip: "ライナーH" },
-    },
-  ],
   hit: [
     {
+      id: "h_auto",
+      label: "自動判定単打",
+      sublabel: "外野→前H / 内野→内野安打",
+      value: { code: "hit", variant: null },
+    },
+    {
       id: "h_front",
-      label: "手前（前ヒット）",
-      sublabel: "外野手前へ抜ける安打",
+      label: "前ヒット（手前）",
+      sublabel: "左前・中前・右前",
       shortActiveLabel: "前ヒット",
-      value: { code: "hit", variant: "hit_front", activeChip: "前ヒット" },
+      value: { code: "front_hit", variant: "hit_front", activeChip: "前ヒット" },
+    },
+    {
+      id: "h_infield",
+      label: "内野安打",
+      sublabel: "内野ゴロ安打",
+      shortActiveLabel: "内野安打",
+      value: { code: "infield_hit", variant: null, activeChip: "内野安打" },
     },
     {
       id: "h_poten",
-      label: "ポテン（手前落ち）",
+      label: "ポテンヒット",
       sublabel: "浅い位置に落ちる安打",
       shortActiveLabel: "ポテンH",
       value: { code: "hit", variant: "hit_poten", activeChip: "ポテンH" },
     },
     {
+      id: "h_bunt",
+      label: "バント安打",
+      sublabel: "ドラッグ/送り安打",
+      shortActiveLabel: "バント安",
+      value: { code: "infield_hit", variant: "bunt_hit", activeChip: "バント安" },
+    },
+    {
+      id: "h_safety",
+      label: "セーフティ安打",
+      sublabel: "セーフティバント",
+      shortActiveLabel: "セーフティ",
+      value: { code: "infield_hit", variant: "safety_bunt_hit", activeChip: "セーフティ" },
+    },
+    {
       id: "h_line",
-      label: "ライン際（線ヒット）",
+      label: "ライン際ヒット",
       sublabel: "左線・右線・一線・三線",
       shortActiveLabel: "線ヒット",
       value: { code: "hit", variant: "hit_line", activeChip: "線ヒット" },
     },
     {
-      id: "h_gap",
-      label: "外野の間",
-      sublabel: "左中間・右中間",
-      shortActiveLabel: "間ヒット",
-      value: { code: "hit", variant: "hit_gap", activeChip: "間ヒット" },
-    },
-    {
       id: "h_hard",
       label: "強襲ヒット",
+      sublabel: "野手強襲安打",
       shortActiveLabel: "強襲H",
       value: { code: "hit", variant: "hit_hard", activeChip: "強襲H" },
-    },
-    {
-      id: "h_liner",
-      label: "ライナーヒット",
-      shortActiveLabel: "ライナーH",
-      value: { code: "hit", variant: "hit_liner", activeChip: "ライナーH" },
-    },
-  ],
-  infield_hit: [
-    {
-      id: "ih_std",
-      label: "内野安打（通常）",
-      value: { code: "infield_hit", variant: null },
-    },
-    {
-      id: "ih_bote",
-      label: "ボテボテ内野安打",
-      shortActiveLabel: "ボテ安打",
-      value: { code: "infield_hit", variant: "infield_botebote", activeChip: "ボテ安打" },
-    },
-    {
-      id: "ih_bunt",
-      label: "バント安打",
-      shortActiveLabel: "バント安",
-      value: { code: "infield_hit", variant: "bunt_hit", activeChip: "バント安" },
-    },
-    {
-      id: "ih_safety",
-      label: "セーフティバント安",
-      shortActiveLabel: "セーフティ",
-      value: { code: "infield_hit", variant: "safety_bunt_hit", activeChip: "セーフティ" },
-    },
-    {
-      id: "ih_hard",
-      label: "強襲内野安打",
-      shortActiveLabel: "強襲内安",
-      value: { code: "infield_hit", variant: "hit_hard", activeChip: "強襲内安" },
     },
   ],
   double: [
@@ -725,22 +717,24 @@ const BATTED_FLICK_OPTIONS: Partial<
       shortActiveLabel: "後逸2塁",
       value: { code: "error", variant: "error_pass_2b", activeChip: "後逸2塁" },
     },
-  ],
-  fc: [
     {
-      id: "fc_std",
-      label: "野選（通常）",
-      value: { code: "fc", variant: null },
+      id: "err_fc",
+      label: "野選（オールセーフ）",
+      badge: "FC",
+      shortActiveLabel: "野選",
+      value: { code: "fc", variant: null, activeChip: "野選" },
     },
     {
-      id: "fc_home",
+      id: "err_fc_home",
       label: "本塁野選",
+      badge: "FC",
       shortActiveLabel: "本塁野選",
       value: { code: "fc", variant: "fc_home_safe", activeChip: "本塁野選" },
     },
     {
-      id: "fc_bunt",
+      id: "err_fc_bunt",
       label: "バント野選",
+      badge: "FC",
       shortActiveLabel: "バント野選",
       value: { code: "fc", variant: "fc_bunt_safe", activeChip: "バント野選" },
     },
@@ -753,68 +747,68 @@ interface DirectFlickPayload {
   activeChip?: string;
 }
 
-const DIRECT_FLICK_OPTIONS: Partial<
-  Record<DirectOutcomeCode, ReadonlyArray<FlickSubOption<DirectFlickPayload>>>
-> = {
-  strikeout_swing: [
-    {
-      id: "so_std",
-      label: "空振り三振",
-      value: { code: "strikeout_swing", variant: null },
-    },
-    {
-      id: "so_tip",
-      label: "ファウルチップ三振",
-      shortActiveLabel: "チップ三振",
-      value: { code: "strikeout_swing", variant: "so_foul_tip", activeChip: "チップ三振" },
-    },
-    {
-      id: "so_3bunt",
-      label: "スリーバント失敗",
-      sublabel: "2ストライク後のバントファウル（三振）",
-      shortActiveLabel: "3バント",
-      value: { code: "strikeout_swing", variant: "so_three_bunt", activeChip: "3バント" },
-    },
-  ],
-  walk: [
-    {
-      id: "bb_std",
-      label: "四球（通常）",
-      value: { code: "walk", variant: null },
-    },
-    {
-      id: "bb_4p",
-      label: "ストレート四球",
-      shortActiveLabel: "スト四球",
-      value: { code: "walk", variant: "walk_four_pitch", activeChip: "スト四球" },
-    },
-    {
-      id: "bb_full",
-      label: "粘って四球",
-      shortActiveLabel: "粘り四球",
-      value: { code: "walk", variant: "walk_full_count", activeChip: "粘り四球" },
-    },
-    {
-      id: "bb_wp2",
-      label: "四球＋暴投二進",
-      shortActiveLabel: "四球二進",
-      value: { code: "walk", variant: "walk_wp_2b", activeChip: "四球二進" },
-    },
-  ],
-  dropped_3rd_safe: [
-    {
-      id: "dts_std",
-      label: "振逃出塁",
-      value: { code: "dropped_3rd_safe", variant: null },
-    },
-    {
-      id: "dts_wp",
-      label: "暴投振逃出塁",
-      shortActiveLabel: "暴投振逃",
-      value: { code: "dropped_3rd_safe", variant: "dts_wp_safe", activeChip: "暴投振逃" },
-    },
-  ],
-};
+const KEYPAD_COMPACT_STORAGE_KEY = "iscore:news-generator:keypad-compact";
+
+const BALL_FLICK_OPTIONS: ReadonlyArray<FlickSubOption<DirectFlickPayload>> = [
+  {
+    id: "ball_walk",
+    label: "四球（通常）",
+    badge: "出塁",
+    value: { code: "walk", variant: null },
+  },
+  {
+    id: "ball_hbp",
+    label: "死球",
+    badge: "出塁",
+    value: { code: "hbp", variant: null },
+  },
+  {
+    id: "ball_ibb",
+    label: "敬遠（申告敬遠）",
+    badge: "敬遠",
+    shortActiveLabel: "敬遠",
+    value: { code: "ibb", variant: null, activeChip: "敬遠" },
+  },
+  {
+    id: "ball_walk_wp2",
+    label: "四球＋暴投二進",
+    shortActiveLabel: "四球二進",
+    value: { code: "walk", variant: "walk_wp_2b", activeChip: "四球二進" },
+  },
+];
+
+const WALK_FLICK_OPTIONS: ReadonlyArray<FlickSubOption<DirectFlickPayload>> = [
+  {
+    id: "bb_std",
+    label: "四球（通常）",
+    value: { code: "walk", variant: null },
+  },
+  {
+    id: "bb_ibb",
+    label: "敬遠（申告敬遠）",
+    badge: "敬遠",
+    shortActiveLabel: "敬遠",
+    value: { code: "ibb", variant: null, activeChip: "敬遠" },
+  },
+  {
+    id: "bb_4p",
+    label: "ストレート四球",
+    shortActiveLabel: "スト四球",
+    value: { code: "walk", variant: "walk_four_pitch", activeChip: "スト四球" },
+  },
+  {
+    id: "bb_full",
+    label: "粘って四球",
+    shortActiveLabel: "粘り四球",
+    value: { code: "walk", variant: "walk_full_count", activeChip: "粘り四球" },
+  },
+  {
+    id: "bb_wp2",
+    label: "四球＋暴投二進",
+    shortActiveLabel: "四球二進",
+    value: { code: "walk", variant: "walk_wp_2b", activeChip: "四球二進" },
+  },
+];
 
 const QUICK_BASERUNNING_OPTIONS: ReadonlyArray<
   FlickSubOption<QuickBaserunningCode>
@@ -887,7 +881,7 @@ const QUICK_BASERUNNING_OPTIONS: ReadonlyArray<
   },
 ];
 
-const DIRECT_OUTCOMES: ReadonlyArray<{
+const DIRECT_PAD_OUTCOMES: ReadonlyArray<{
   code: DirectOutcomeCode;
   label: string;
   tone: "out" | "reach";
@@ -896,45 +890,30 @@ const DIRECT_OUTCOMES: ReadonlyArray<{
   { code: "strikeout_look", label: "見三振", tone: "out" },
   { code: "walk", label: "四球", tone: "reach" },
   { code: "hbp", label: "死球", tone: "reach" },
-  { code: "ibb", label: "敬遠", tone: "reach" },
-  { code: "dropped_3rd_out", label: "振逃死", tone: "out" },
-  { code: "dropped_3rd_safe", label: "振逃生", tone: "reach" },
 ];
 
-const OUT_BATTED_OUTCOMES: ReadonlyArray<{
+const BATTED_OUT_BUNT_ROW: ReadonlyArray<{
   code: BattedOutcomeCode;
   label: string;
+  group: "out" | "sac";
 }> = [
-  { code: "groundout", label: "ゴロ" },
-  { code: "hard_groundout", label: "強襲ゴロ" },
-  { code: "flyout", label: "フライ" },
-  { code: "liner", label: "ライナー" },
-  { code: "foul_fly", label: "邪飛" },
-  { code: "double_play", label: "併殺" },
+  { code: "groundout", label: "ゴロ", group: "out" },
+  { code: "flyout", label: "フライ", group: "out" },
+  { code: "liner", label: "ライナー", group: "out" },
+  { code: "double_play", label: "併殺", group: "out" },
+  { code: "sac_bunt", label: "バント", group: "sac" },
 ];
 
-const HIT_BATTED_OUTCOMES: ReadonlyArray<{
+const BATTED_SAFE_ERROR_ROW: ReadonlyArray<{
   code: BattedOutcomeCode;
   label: string;
+  group: "hit" | "err";
 }> = [
-  { code: "front_hit", label: "前ヒット" },
-  { code: "hit", label: "ヒット" },
-  { code: "infield_hit", label: "内野安打" },
-  { code: "double", label: "二塁打" },
-  { code: "triple", label: "三塁打" },
-  { code: "homerun", label: "本塁打" },
-];
-
-const OTHER_BATTED_OUTCOMES: ReadonlyArray<{
-  code: BattedOutcomeCode;
-  label: string;
-  group: "sac" | "hit" | "err";
-}> = [
-  { code: "sac_bunt", label: "送りバント", group: "sac" },
-  { code: "sac_fly", label: "犠飛", group: "sac" },
-  { code: "rh_homerun", label: "走本塁打", group: "hit" },
+  { code: "hit", label: "ヒット", group: "hit" },
+  { code: "double", label: "二塁打", group: "hit" },
+  { code: "triple", label: "三塁打", group: "hit" },
+  { code: "homerun", label: "本塁打", group: "hit" },
   { code: "error", label: "エラー", group: "err" },
-  { code: "fc", label: "野選", group: "err" },
 ];
 
 export function LiveAtBatPadCard({
@@ -973,6 +952,7 @@ export function LiveAtBatPadCard({
   const [monitorMode, setMonitorMode] = useState<
     "inning" | "full" | "scorebook"
   >("inning");
+  const [isCompactKeypad, setIsCompactKeypad] = useState(false);
   const monitorScrollRef = useRef<HTMLDivElement | null>(null);
   const [quickBrFeedback, setQuickBrFeedback] = useState<string | null>(null);
 
@@ -1093,7 +1073,31 @@ export function LiveAtBatPadCard({
 
   useEffect(() => {
     setMounted(true);
+    try {
+      setIsCompactKeypad(
+        localStorage.getItem(KEYPAD_COMPACT_STORAGE_KEY) === "1"
+      );
+    } catch {
+      // localStorage 不可環境では既定（標準）のまま
+    }
   }, []);
+
+  const toggleCompactKeypad = () => {
+    setIsCompactKeypad((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(KEYPAD_COMPACT_STORAGE_KEY, next ? "1" : "0");
+      } catch {
+        // 保存失敗は無視（表示切替のみ反映）
+      }
+      toast.info(
+        next
+          ? "省スペースパッドに切替（三振・四死球はボール／ストライクから入力）"
+          : "標準パッドに切替（三振・四死球バーを表示）"
+      );
+      return next;
+    });
+  };
 
   useEffect(() => {
     latestDocRef.current = doc;
@@ -2446,12 +2450,118 @@ export function LiveAtBatPadCard({
     return false;
   };
 
+  const isDropped3rdDisabled = padStartOuts < 2 && padHas1;
+
   const isDirectOutcomeDisabled = (code: DirectOutcomeCode): boolean => {
     // 野球規則 5.05(a)(2): 無死または一死で一塁走者ありのときは振り逃げ不可（自動的に三振アウト）
     if (code === "dropped_3rd_out" || code === "dropped_3rd_safe") {
-      return padStartOuts < 2 && padHas1;
+      return isDropped3rdDisabled;
     }
     return false;
+  };
+
+  const getDirectFlickOptionsForSituation = (
+    code: DirectOutcomeCode
+  ): ReadonlyArray<FlickSubOption<DirectFlickPayload>> => {
+    if (code === "strikeout_swing") {
+      return [
+        {
+          id: "so_std",
+          label: "空振り三振",
+          value: { code: "strikeout_swing", variant: null },
+        },
+        {
+          id: "so_dts_safe",
+          label: "振逃セーフ",
+          badge: "振逃",
+          sublabel: isDropped3rdDisabled
+            ? "無死/1死1塁は不可 (規則5.05)"
+            : "第3S後逸で1塁へ出塁",
+          shortActiveLabel: "振逃生",
+          disabled: isDropped3rdDisabled,
+          value: { code: "dropped_3rd_safe", variant: null, activeChip: "振逃生" },
+        },
+        {
+          id: "so_dts_out",
+          label: "振逃アウト",
+          badge: "振逃死",
+          sublabel: isDropped3rdDisabled
+            ? "無死/1死1塁は不可 (規則5.05)"
+            : "第3S後逸→送球アウト",
+          shortActiveLabel: "振逃死",
+          disabled: isDropped3rdDisabled,
+          value: { code: "dropped_3rd_out", variant: null, activeChip: "振逃死" },
+        },
+        {
+          id: "so_dts_wp",
+          label: "暴投振逃セーフ",
+          badge: "暴投",
+          shortActiveLabel: "暴投振逃",
+          disabled: isDropped3rdDisabled,
+          value: {
+            code: "dropped_3rd_safe",
+            variant: "dts_wp_safe",
+            activeChip: "暴投振逃",
+          },
+        },
+        {
+          id: "so_3bunt",
+          label: "スリーバント失敗",
+          sublabel: "2ストライク後のバントファウル（三振）",
+          shortActiveLabel: "3バント",
+          value: {
+            code: "strikeout_swing",
+            variant: "so_three_bunt",
+            activeChip: "3バント",
+          },
+        },
+        {
+          id: "so_tip",
+          label: "ファウルチップ三振",
+          shortActiveLabel: "チップ三振",
+          value: {
+            code: "strikeout_swing",
+            variant: "so_foul_tip",
+            activeChip: "チップ三振",
+          },
+        },
+      ];
+    }
+    if (code === "strikeout_look") {
+      return [
+        {
+          id: "kl_std",
+          label: "見逃し三振",
+          value: { code: "strikeout_look", variant: null },
+        },
+        {
+          id: "kl_dts_safe",
+          label: "見逃し振逃セーフ",
+          badge: "振逃",
+          sublabel: isDropped3rdDisabled
+            ? "無死/1死1塁は不可 (規則5.05)"
+            : "第3S後逸で1塁へ出塁",
+          shortActiveLabel: "振逃生",
+          disabled: isDropped3rdDisabled,
+          value: { code: "dropped_3rd_safe", variant: null, activeChip: "振逃生" },
+        },
+        {
+          id: "kl_dts_out",
+          label: "見逃し振逃アウト",
+          badge: "振逃死",
+          sublabel: isDropped3rdDisabled
+            ? "無死/1死1塁は不可 (規則5.05)"
+            : "第3S後逸→送球アウト",
+          shortActiveLabel: "振逃死",
+          disabled: isDropped3rdDisabled,
+          value: { code: "dropped_3rd_out", variant: null, activeChip: "振逃死" },
+        },
+      ];
+    }
+    if (code === "walk") {
+      return WALK_FLICK_OPTIONS;
+    }
+    return [];
   };
 
   const getBattedFlickOptionsForSituation = (
@@ -2460,11 +2570,24 @@ export function LiveAtBatPadCard({
     const raw = BATTED_FLICK_OPTIONS[code] || [];
     if (raw.length === 0) return raw;
     return raw.map((opt) => {
+      const optCode = opt.value.code;
       const v = opt.value.variant;
       let optDisabled = Boolean(opt.disabled);
       if (v === "ground_force_2b" && !padHas1) optDisabled = true;
       if (v === "ground_force_home" && !padHas3) optDisabled = true;
       if (v === "infield_fly" && (padStartOuts >= 2 || !(padHas1 && padHas2))) {
+        optDisabled = true;
+      }
+      if (optCode === "sac_fly" && (padStartOuts >= 2 || !padHas3)) {
+        optDisabled = true;
+      }
+      if (
+        optCode === "double_play" &&
+        (padStartOuts >= 2 || padRunnerCount === 0)
+      ) {
+        optDisabled = true;
+      }
+      if (optCode === "fc" && padRunnerCount === 0) {
         optDisabled = true;
       }
       if (
@@ -3271,40 +3394,120 @@ export function LiveAtBatPadCard({
     return list;
   }, [hasRunner1B, hasRunner2B, hasRunner3B]);
 
+  type StrikeFlickPayload =
+    | { kind: "pitch"; pitch: "strike" | "swinging_strike" | "bunt_swinging" }
+    | {
+        kind: "direct";
+        code: DirectOutcomeCode;
+        variant: DirectPlayVariant | null;
+        activeChip?: string;
+      };
+
   const strikeFlickOptions = useMemo<
-    ReadonlyArray<FlickSubOption<"strike" | "swinging_strike" | "bunt_swinging">>
-  >(
-    () => [
+    ReadonlyArray<FlickSubOption<StrikeFlickPayload>>
+  >(() => {
+    const directStrikeouts: FlickSubOption<StrikeFlickPayload>[] = [
+      {
+        id: "st_k_swing",
+        label: "空振り三振",
+        sublabel: "結果「空三振」を選択",
+        badge: "三振",
+        value: { kind: "direct", code: "strikeout_swing", variant: null },
+      },
+      {
+        id: "st_k_look",
+        label: "見逃し三振",
+        sublabel: "結果「見三振」を選択",
+        badge: "三振",
+        value: { kind: "direct", code: "strikeout_look", variant: null },
+      },
+      {
+        id: "st_k_dts_safe",
+        label: "振逃セーフ",
+        sublabel: isDropped3rdDisabled
+          ? "無死/1死1塁は不可 (規則5.05)"
+          : "第3S後逸で1塁へ出塁",
+        badge: "振逃",
+        disabled: isDropped3rdDisabled,
+        value: {
+          kind: "direct",
+          code: "dropped_3rd_safe",
+          variant: null,
+          activeChip: "振逃生",
+        },
+      },
+      {
+        id: "st_k_dts_out",
+        label: "振逃アウト",
+        sublabel: isDropped3rdDisabled
+          ? "無死/1死1塁は不可 (規則5.05)"
+          : "第3S後逸→送球アウト",
+        badge: "振逃死",
+        disabled: isDropped3rdDisabled,
+        value: {
+          kind: "direct",
+          code: "dropped_3rd_out",
+          variant: null,
+          activeChip: "振逃死",
+        },
+      },
+      {
+        id: "st_k_3bunt",
+        label: "スリーバント失敗",
+        sublabel: "2ストライク後のバントファウル",
+        badge: "3バント",
+        value: {
+          kind: "direct",
+          code: "strikeout_swing",
+          variant: "so_three_bunt",
+          activeChip: "3バント",
+        },
+      },
+    ];
+
+    if (isStrikeCountFull) {
+      return [
+        ...directStrikeouts,
+        {
+          id: "st_k_tip",
+          label: "ファウルチップ三振",
+          badge: "三振",
+          value: {
+            kind: "direct",
+            code: "strikeout_swing",
+            variant: "so_foul_tip",
+            activeChip: "チップ三振",
+          },
+        },
+      ];
+    }
+
+    const pitchEntries: FlickSubOption<StrikeFlickPayload>[] = [
       {
         id: "st_looking",
-        label: isStrikeCountFull ? "見逃し三振を選択" : "見逃しストライク",
-        sublabel: isStrikeCountFull
-          ? "3球目 見逃し → 結果「見三振」"
-          : "ストライク (+1)",
-        badge: isStrikeCountFull ? "三振!" : "S+1",
-        value: "strike",
+        label: "見逃しストライク",
+        sublabel: "ストライク (+1)",
+        badge: "S+1",
+        value: { kind: "pitch", pitch: "strike" },
       },
       {
         id: "st_swinging",
-        label: isStrikeCountFull ? "空振り三振を選択" : "空振りストライク",
-        sublabel: isStrikeCountFull
-          ? "3球目 空振り → 結果「空三振」"
-          : "空振り (+1)",
-        badge: isStrikeCountFull ? "三振!" : "S+1",
-        value: "swinging_strike",
+        label: "空振りストライク",
+        sublabel: "空振り (+1)",
+        badge: "S+1",
+        value: { kind: "pitch", pitch: "swinging_strike" },
       },
       {
         id: "st_bunt",
-        label: isStrikeCountFull ? "バント空振り三振" : "バントストライク",
-        sublabel: isStrikeCountFull
-          ? "2S後のバント空振り → 結果「空三振」"
-          : "バント構え・空振り (+1)",
-        badge: isStrikeCountFull ? "三振!" : "S+1",
-        value: "bunt_swinging",
+        label: "バントストライク",
+        sublabel: "バント構え・空振り (+1)",
+        badge: "S+1",
+        value: { kind: "pitch", pitch: "bunt_swinging" },
       },
-    ],
-    [isStrikeCountFull]
-  );
+    ];
+
+    return isCompactKeypad ? [...pitchEntries, ...directStrikeouts] : pitchEntries;
+  }, [isStrikeCountFull, isDropped3rdDisabled, isCompactKeypad]);
 
   const foulFlickOptions = useMemo<
     ReadonlyArray<FlickSubOption<"foul" | "bunt_foul">>
@@ -4235,8 +4438,31 @@ export function LiveAtBatPadCard({
               )}
             </div>
 
-            {/* 右端: 試合終了出力ON表示 ＋ 全文タブへのショートカット（コピー・LINE送信は全文タブに集約） */}
+            {/* 右端: パッド切替（標準/省パッド） ＋ 試合終了出力ON表示 ＋ 全文タブへのショートカット */}
             <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                aria-pressed={isCompactKeypad}
+                onClick={toggleCompactKeypad}
+                title={
+                  isCompactKeypad
+                    ? "現在：省スペースパッド（タップで三振・四死球バーありの標準パッドへ切替）"
+                    : "現在：標準パッド（タップで三振・四死球を投球バーへ統合した省スペースパッドへ切替）"
+                }
+                className={cn(
+                  "h-6 px-1.5 rounded-lg border text-[9.5px] font-black inline-flex items-center gap-0.5 cursor-pointer transition-colors active:scale-95",
+                  isCompactKeypad
+                    ? "bg-sky-600 hover:bg-sky-500 text-white border-sky-400"
+                    : "bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700"
+                )}
+              >
+                {isCompactKeypad ? (
+                  <Maximize2 className="w-2.5 h-2.5 shrink-0" />
+                ) : (
+                  <Minimize2 className="w-2.5 h-2.5 shrink-0" />
+                )}
+                <span>{isCompactKeypad ? "省パッド" : "標準"}</span>
+              </button>
               {doc.isGameFinished && (
                 <span className="px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[9.5px] font-black">
                   終了ON
@@ -4940,43 +5166,65 @@ export function LiveAtBatPadCard({
                 </div>
               </div>
 
-              {/* 1行球数入力バー（4列広幅）: [ボール] [ストライク(長押し)] [ファウル(長押し)] [牽制(タップ/長押し)] */}
+              {/* 1行球数入力バー（4列広幅）: [ボール(長押し)] [ストライク(長押し/2S即メニュー)] [ファウル(長押し)] [牽制(タップ/長押し)] */}
               <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)_minmax(0,1.05fr)_minmax(0,0.9fr)] gap-1">
-                <button
-                  type="button"
-                  onClick={() => handleAppendPendingPitch("ball")}
+                <FlickPadButton
+                  label={isBallCountFull ? "B→四球" : "ボール"}
+                  contextKey={padContextKey}
+                  popupTitle="ボール／四死球クイック"
+                  options={BALL_FLICK_OPTIONS}
+                  onShortTap={() => handleAppendPendingPitch("ball")}
+                  onSelectOption={(opt) =>
+                    selectDirectOutcome(
+                      opt.value.code,
+                      opt.value.variant,
+                      opt.value.activeChip ?? opt.shortActiveLabel ?? null,
+                      true
+                    )
+                  }
+                  hintDotClassName="text-emerald-100/85"
                   title={
                     isBallCountFull
-                      ? "3ボール：次のボールは四球として結果を選択"
-                      : "ボール (+1)"
+                      ? "3ボール：タップで四球を選択（長押しで死球・敬遠も選択可）"
+                      : "短押しでボール (+1)・長押しで四球/死球/敬遠"
                   }
                   className="h-[26px] px-1 rounded-lg border border-emerald-600 bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-black inline-flex items-center justify-center whitespace-nowrap cursor-pointer active:scale-95"
-                >
-                  {isBallCountFull ? "B→四球" : "ボール"}
-                </button>
+                />
                 <FlickPadButton
-                  label={isStrikeCountFull ? "三振へ" : "ストライク"}
+                  label={isStrikeCountFull ? "三振" : "ストライク"}
+                  openPopupOnShortTap={isStrikeCountFull}
                   contextKey={padContextKey}
-                  popupTitle="ストライク種別（長押し／フリック）"
+                  popupTitle={
+                    isStrikeCountFull
+                      ? "2ストライク → 三振種別を選択"
+                      : "ストライク種別（長押し／フリック）"
+                  }
                   options={strikeFlickOptions}
                   onShortTap={() => handleAppendPendingPitch("strike")}
-                  onSelectOption={(opt) =>
-                    handleAppendPendingPitch(opt.value, true)
-                  }
-                  hintDotClassName={
-                    isStrikeCountFull
-                      ? "text-amber-800/80 dark:text-amber-200/80"
-                      : "text-slate-900/75"
-                  }
+                  onSelectOption={(opt) => {
+                    if (opt.value.kind === "direct") {
+                      selectDirectOutcome(
+                        opt.value.code,
+                        opt.value.variant,
+                        opt.value.activeChip ?? opt.shortActiveLabel ?? null,
+                        true
+                      );
+                    } else {
+                      handleAppendPendingPitch(opt.value.pitch, true);
+                    }
+                  }}
+                  hintDotClassName="text-slate-900/75"
                   title={
                     isStrikeCountFull
-                      ? "2ストライク：長押しで見逃し/空振り/バント三振を選択、または結果ボタンで確定"
+                      ? "2ストライク：タップまたは長押しで空振り/見逃し/振逃/3バントを選択"
+                      : isCompactKeypad
+                      ? "短押しで見逃し・長押しで空振り/バント/三振を選択"
                       : "短押しで見逃し・長押しで空振り/バントストライク"
                   }
                   className={cn(
                     "h-[26px] px-1.5 rounded-lg border text-[10px] font-black inline-flex items-center justify-center whitespace-nowrap cursor-pointer active:scale-95",
                     isStrikeCountFull
-                      ? "border-amber-500/50 bg-amber-400/30 text-amber-900 dark:text-amber-200"
+                      ? "border-amber-600 bg-amber-400 hover:bg-amber-500 text-slate-950 ring-2 ring-amber-300/80"
                       : "border-amber-500 bg-amber-400 hover:bg-amber-500 text-slate-950"
                   )}
                 />
@@ -5036,8 +5284,84 @@ export function LiveAtBatPadCard({
             </div>
           </div>
 
-          {/* ② 片手親指キーパッド（バックネット裏ダイヤモンド ＋ 打球結果・三振/四死球） */}
+          {/* ② 片手親指キーパッド（投球直結[標準時] → バックネット裏ダイヤモンド → 打球結果2×5） */}
           <div className="space-y-1">
+            {/* 投球直結行（4列：標準パッド時のみ表示、省パッド時は上段ボール/ストライクへ統合） */}
+            {!isCompactKeypad && (
+              <div className="grid grid-cols-4 gap-1">
+                {DIRECT_PAD_OUTCOMES.map((item) => {
+                  const isSelected =
+                    item.code === "strikeout_swing"
+                      ? selectedDirect === "strikeout_swing" ||
+                        selectedDirect === "dropped_3rd_safe" ||
+                        selectedDirect === "dropped_3rd_out"
+                      : item.code === "walk"
+                      ? selectedDirect === "walk" || selectedDirect === "ibb"
+                      : selectedDirect === item.code;
+                  const resolvedActiveLabel =
+                    item.code === "strikeout_swing"
+                      ? selectedDirect === "dropped_3rd_safe"
+                        ? selectedDirectActiveChip ?? "振逃生"
+                        : selectedDirect === "dropped_3rd_out"
+                        ? selectedDirectActiveChip ?? "振逃死"
+                        : selectedDirect === "strikeout_swing"
+                        ? selectedDirectActiveChip
+                        : null
+                      : item.code === "walk"
+                      ? selectedDirect === "ibb"
+                        ? selectedDirectActiveChip ?? "敬遠"
+                        : selectedDirect === "walk"
+                        ? selectedDirectActiveChip
+                        : null
+                      : isSelected
+                      ? selectedDirectActiveChip
+                      : null;
+                  const shouldHighlight =
+                    !isSelected &&
+                    ((isStrikeCountFull &&
+                      (item.code === "strikeout_swing" ||
+                        item.code === "strikeout_look")) ||
+                      (isBallCountFull && item.code === "walk"));
+                  const isBtnDisabled = isDirectOutcomeDisabled(item.code);
+                  return (
+                    <FlickPadButton
+                      key={item.code}
+                      label={item.label}
+                      disabled={isBtnDisabled}
+                      activeLabel={resolvedActiveLabel}
+                      isSelected={isSelected}
+                      popupTitle={`「${item.label}」の詳細選択`}
+                      options={getDirectFlickOptionsForSituation(item.code)}
+                      onShortTap={() => selectDirectOutcome(item.code)}
+                      onSelectOption={(opt) =>
+                        selectDirectOutcome(
+                          opt.value.code,
+                          opt.value.variant,
+                          opt.value.activeChip ?? opt.shortActiveLabel ?? null,
+                          true
+                        )
+                      }
+                      contextKey={padContextKey}
+                      className={cn(
+                        "h-[28px] px-1 rounded-lg border text-[11px] font-black transition-all cursor-pointer active:scale-95 disabled:opacity-35 disabled:cursor-not-allowed flex items-center justify-center",
+                        isSelected
+                          ? "bg-[#0f172a] text-white border-[#0f172a] shadow-2xs"
+                          : item.tone === "reach"
+                          ? cn(
+                              "bg-sky-500/10 text-sky-800 dark:text-sky-300 border-sky-500/30 hover:bg-sky-500/15",
+                              shouldHighlight && "ring-2 ring-emerald-500 border-emerald-600"
+                            )
+                          : cn(
+                              "bg-slate-100 dark:bg-slate-800 text-foreground border-border hover:bg-muted",
+                              shouldHighlight && "ring-2 ring-amber-400 border-amber-500"
+                            )
+                      )}
+                    />
+                  );
+                })}
+              </div>
+            )}
+
             {/* 打球方向（バックネット裏視点の球場ダイヤモンド配置：上段 外野[緑] ／ 中段 遊・投・二 ／ 下段 三・捕・一） */}
             <div className="relative rounded-xl border border-emerald-600/35 dark:border-emerald-500/40 bg-emerald-100/50 dark:bg-emerald-950/35 p-1 overflow-hidden">
               <svg
@@ -5097,17 +5421,50 @@ export function LiveAtBatPadCard({
               </div>
             </div>
 
-            {/* Row A: アウト系（6列） */}
-            <div className="grid grid-cols-6 gap-1">
-              {OUT_BATTED_OUTCOMES.map((item) => {
-                const isSelected = selectedBatted === item.code;
+            {/* Row 1: アウト・バント系（5列 — 強襲ゴロ/邪飛/犠飛は方向連動＆長押しフリックに統合） */}
+            <div className="grid grid-cols-5 gap-1">
+              {BATTED_OUT_BUNT_ROW.map((item) => {
+                const isSelected =
+                  item.code === "groundout"
+                    ? selectedBatted === "groundout" ||
+                      selectedBatted === "hard_groundout"
+                    : item.code === "flyout"
+                    ? selectedBatted === "flyout" ||
+                      selectedBatted === "foul_fly" ||
+                      selectedBatted === "sac_fly"
+                    : selectedBatted === item.code;
+                const displayLabel =
+                  item.code === "groundout"
+                    ? selectedBatted === "hard_groundout" ||
+                      selectedDirection.endsWith("強襲")
+                      ? "強襲ゴロ"
+                      : "ゴロ"
+                    : item.code === "flyout"
+                    ? selectedBatted === "foul_fly" ||
+                      selectedDirection.endsWith("邪")
+                      ? "邪飛"
+                      : selectedBatted === "sac_fly"
+                      ? "犠飛"
+                      : "フライ"
+                    : item.label;
+                const activeLabel = isSelected
+                  ? selectedBattedActiveChip ??
+                    (item.code === "groundout" &&
+                    selectedBatted === "hard_groundout"
+                      ? "強襲ゴロ"
+                      : item.code === "flyout" && selectedBatted === "foul_fly"
+                      ? "邪飛"
+                      : item.code === "flyout" && selectedBatted === "sac_fly"
+                      ? "犠飛"
+                      : null)
+                  : null;
                 const isBtnDisabled = isBattedOutcomeDisabled(item.code);
                 return (
                   <FlickPadButton
                     key={item.code}
-                    label={item.label}
+                    label={displayLabel}
                     disabled={isBtnDisabled}
-                    activeLabel={isSelected ? selectedBattedActiveChip : null}
+                    activeLabel={activeLabel}
                     isSelected={isSelected}
                     popupTitle={`「${item.label}」の詳細選択`}
                     options={getBattedFlickOptionsForSituation(item.code)}
@@ -5125,6 +5482,8 @@ export function LiveAtBatPadCard({
                       "h-[30px] px-0.5 rounded-lg border text-[11px] font-black transition-all cursor-pointer active:scale-95 disabled:opacity-35 disabled:cursor-not-allowed flex items-center justify-center",
                       isSelected
                         ? "bg-[#0f172a] text-white border-[#0f172a] shadow-2xs"
+                        : item.group === "sac"
+                        ? "bg-amber-500/12 text-amber-800 dark:text-amber-300 border-amber-500/35 hover:bg-amber-500/20"
                         : "bg-card text-foreground border-border hover:bg-muted"
                     )}
                   />
@@ -5132,17 +5491,56 @@ export function LiveAtBatPadCard({
               })}
             </div>
 
-            {/* Row B: 安打系（6列 — 手前・ポテン・ライン際・越え・バント安打など長押し対応） */}
-            <div className="grid grid-cols-6 gap-1">
-              {HIT_BATTED_OUTCOMES.map((item) => {
-                const isSelected = selectedBatted === item.code;
+            {/* Row 2: セーフ（安打・長打・エラー/野選）系（5列 — ヒットは方向連動自動判定＋長押し対応） */}
+            <div className="grid grid-cols-5 gap-1">
+              {BATTED_SAFE_ERROR_ROW.map((item) => {
+                const isSelected =
+                  item.code === "hit"
+                    ? selectedBatted === "hit" ||
+                      selectedBatted === "front_hit" ||
+                      selectedBatted === "infield_hit"
+                    : item.code === "homerun"
+                    ? selectedBatted === "homerun" ||
+                      selectedBatted === "rh_homerun"
+                    : item.code === "error"
+                    ? selectedBatted === "error" || selectedBatted === "fc"
+                    : selectedBatted === item.code;
+                const displayLabel =
+                  item.code === "hit"
+                    ? selectedBatted === "infield_hit"
+                      ? "内野安打"
+                      : selectedBatted === "front_hit"
+                      ? "前ヒット"
+                      : resolveSmartSingleButtonPreview(selectedDirection)
+                    : item.code === "homerun"
+                    ? selectedBatted === "rh_homerun"
+                      ? "走本塁打"
+                      : "本塁打"
+                    : item.code === "error"
+                    ? selectedBatted === "fc"
+                      ? "野選"
+                      : "エラー"
+                    : item.label;
+                const activeLabel = isSelected
+                  ? selectedBattedActiveChip ??
+                    (item.code === "hit" && selectedBatted === "infield_hit"
+                      ? "内野安打"
+                      : item.code === "hit" && selectedBatted === "front_hit"
+                      ? "前ヒット"
+                      : item.code === "homerun" &&
+                        selectedBatted === "rh_homerun"
+                      ? "走本塁打"
+                      : item.code === "error" && selectedBatted === "fc"
+                      ? "野選"
+                      : null)
+                  : null;
                 return (
                   <FlickPadButton
                     key={item.code}
-                    label={item.label}
-                    activeLabel={isSelected ? selectedBattedActiveChip : null}
+                    label={displayLabel}
+                    activeLabel={activeLabel}
                     isSelected={isSelected}
-                    popupTitle={`「${item.label}」の打球ニュアンス選択`}
+                    popupTitle={`「${item.label}」の詳細選択`}
                     options={getBattedFlickOptionsForSituation(item.code)}
                     onShortTap={() => selectBattedOutcome(item.code)}
                     onSelectOption={(opt) =>
@@ -5158,85 +5556,9 @@ export function LiveAtBatPadCard({
                       "h-[30px] px-0.5 rounded-lg border text-[11px] font-black transition-all cursor-pointer active:scale-95 flex items-center justify-center",
                       isSelected
                         ? "bg-[#0f172a] text-white border-[#0f172a] shadow-2xs"
-                        : "bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/30 hover:bg-rose-500/15"
-                    )}
-                  />
-                );
-              })}
-            </div>
-
-            {/* Row C: 犠打・走本・エラー・野選（5列 — スクイズ・捕球/悪送球Eなど長押し対応） */}
-            <div className="grid grid-cols-5 gap-1">
-              {OTHER_BATTED_OUTCOMES.map((item) => {
-                const isSelected = selectedBatted === item.code;
-                const isBtnDisabled = isBattedOutcomeDisabled(item.code);
-                const toneClass =
-                  item.group === "sac"
-                    ? "bg-amber-500/12 text-amber-800 dark:text-amber-300 border-amber-500/35 hover:bg-amber-500/20"
-                    : item.group === "hit"
-                    ? "bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/30 hover:bg-rose-500/15"
-                    : "bg-purple-500/10 text-purple-700 dark:text-purple-300 border-purple-500/30 hover:bg-purple-500/15";
-                return (
-                  <FlickPadButton
-                    key={item.code}
-                    label={item.label}
-                    disabled={isBtnDisabled}
-                    activeLabel={isSelected ? selectedBattedActiveChip : null}
-                    isSelected={isSelected}
-                    popupTitle={`「${item.label}」の詳細選択`}
-                    options={getBattedFlickOptionsForSituation(item.code)}
-                    onShortTap={() => selectBattedOutcome(item.code)}
-                    onSelectOption={(opt) =>
-                      selectBattedOutcome(
-                        opt.value.code,
-                        opt.value.variant,
-                        opt.value.activeChip ?? opt.shortActiveLabel ?? null,
-                        true
-                      )
-                    }
-                    contextKey={padContextKey}
-                    className={cn(
-                      "h-[30px] px-0.5 rounded-lg border text-[11px] font-black transition-all cursor-pointer active:scale-95 disabled:opacity-35 disabled:cursor-not-allowed flex items-center justify-center",
-                      isSelected
-                        ? "bg-[#0f172a] text-white border-[#0f172a] shadow-2xs"
-                        : toneClass
-                    )}
-                  />
-                );
-              })}
-            </div>
-
-            {/* Row D: 1タップ三振・四死球（7列 — ストレート四球・四球暴投二進など長押し対応） */}
-            <div className="grid grid-cols-7 gap-1">
-              {DIRECT_OUTCOMES.map((item) => {
-                const isSelected = selectedDirect === item.code;
-                const isBtnDisabled = isDirectOutcomeDisabled(item.code);
-                return (
-                  <FlickPadButton
-                    key={item.code}
-                    label={item.label}
-                    disabled={isBtnDisabled}
-                    activeLabel={isSelected ? selectedDirectActiveChip : null}
-                    isSelected={isSelected}
-                    popupTitle={`「${item.label}」の詳細選択`}
-                    options={DIRECT_FLICK_OPTIONS[item.code] || []}
-                    onShortTap={() => selectDirectOutcome(item.code)}
-                    onSelectOption={(opt) =>
-                      selectDirectOutcome(
-                        opt.value.code,
-                        opt.value.variant,
-                        opt.value.activeChip ?? opt.shortActiveLabel ?? null,
-                        true
-                      )
-                    }
-                    contextKey={padContextKey}
-                    className={cn(
-                      "h-[30px] px-0.5 rounded-lg border text-[10.5px] font-black transition-all cursor-pointer active:scale-95 disabled:opacity-35 disabled:cursor-not-allowed flex items-center justify-center",
-                      isSelected
-                        ? "bg-[#0f172a] text-white border-[#0f172a] shadow-2xs"
-                        : item.tone === "reach"
-                        ? "bg-sky-500/10 text-sky-800 dark:text-sky-300 border-sky-500/30 hover:bg-sky-500/15"
-                        : "bg-slate-100 dark:bg-slate-800 text-foreground border-border hover:bg-muted"
+                        : item.group === "hit"
+                        ? "bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/30 hover:bg-rose-500/15"
+                        : "bg-purple-500/10 text-purple-700 dark:text-purple-300 border-purple-500/30 hover:bg-purple-500/15"
                     )}
                   />
                 );
