@@ -54,6 +54,7 @@ import {
   formatPlayerReportName,
   formatRunnersLabel,
   formatSinglePlayEntryLine,
+  formatUndoEntryBriefLabel,
   getCurrentHmText,
   getEffectiveEntryFinalState,
   getLiveReportPitchDisplayLabel,
@@ -67,10 +68,12 @@ import {
   replaceHalfInningPlayEntry,
   resolveActiveLineupAtInning,
   resolveDisplayedLiveReportText,
+  restoreUndoneEntryInDoc,
   sameRunnersList,
   simulateDirectOutcome,
   simulateQuickBaserunningPlay,
   sumHalfInningEntryRuns,
+  undoLastEntryInActiveHalf,
   validatePendingPitchReplacement,
   type BattedOutcomeCode,
   type BattedPlayVariant,
@@ -885,6 +888,12 @@ export function LiveAtBatPadCard({
   const [reactionSideOverride, setReactionSideOverride] = useState<
     "attack" | "defense" | null
   >(null);
+  // 「戻す」ボタンの誤タップ防止2段階確認 ＋ 復元トースト管理
+  const [isUndoArmed, setIsUndoArmed] = useState(false);
+  const latestDocRef = useRef(doc);
+  const activeContextKeyRef = useRef(activeContextKey);
+  const readOnlyRef = useRef(readOnly);
+  const lastUndoToastIdRef = useRef<string | number | null>(null);
 
   // 詳細手動微調整モーダル（① 記録済み行の修正 / ② 今回の打席記録 / ③ 現在のアウト・走者・イニング得点調整）
   const [showCustomOverride, setShowCustomOverride] = useState(false);
@@ -952,6 +961,21 @@ export function LiveAtBatPadCard({
     setMounted(true);
   }, []);
 
+  useEffect(() => {
+    latestDocRef.current = doc;
+    activeContextKeyRef.current = activeContextKey;
+    readOnlyRef.current = readOnly;
+  }, [doc, activeContextKey, readOnly]);
+
+  useEffect(() => {
+    return () => {
+      if (lastUndoToastIdRef.current !== null) {
+        toast.dismiss(lastUndoToastIdRef.current);
+        lastUndoToastIdRef.current = null;
+      }
+    };
+  }, []);
+
   const resetPadSelection = () => {
     setSelectedDirect(null);
     setSelectedDirectVariant(null);
@@ -985,6 +1009,11 @@ export function LiveAtBatPadCard({
     setPadEditSituRunners(null);
     setPadEditChainedPlays([]);
     setPadEditChainsBase({ outs: 0, runners: [] });
+    setIsUndoArmed(false);
+    if (lastUndoToastIdRef.current !== null) {
+      toast.dismiss(lastUndoToastIdRef.current);
+      lastUndoToastIdRef.current = null;
+    }
     resetPadSelection();
   }, [activeContextKey, doc.activeInning, doc.activeIsBottom, readOnly]);
 
@@ -1000,6 +1029,11 @@ export function LiveAtBatPadCard({
       setShowCustomOverride(false);
       setIsGameSetPanelOpen(false);
       setIsBatterQuickModalOpen(false);
+      setIsUndoArmed(false);
+      if (lastUndoToastIdRef.current !== null) {
+        toast.dismiss(lastUndoToastIdRef.current);
+        lastUndoToastIdRef.current = null;
+      }
     }
   }, [isActiveTab]);
 
@@ -2083,6 +2117,11 @@ export function LiveAtBatPadCard({
       };
     });
 
+    setIsUndoArmed(false);
+    if (lastUndoToastIdRef.current !== null) {
+      toast.dismiss(lastUndoToastIdRef.current);
+      lastUndoToastIdRef.current = null;
+    }
     setEditingPendingPitchIdx(null);
     onChangePendingPitches([]);
     setShowCustomOverride(false);
@@ -2091,42 +2130,94 @@ export function LiveAtBatPadCard({
 
   const handleUndoLastEntry = () => {
     if (readOnly || !currentHalf || currentHalf.entries.length === 0) return;
-    const lastEntry = currentHalf.entries[currentHalf.entries.length - 1];
+
+    if (!isUndoArmed) {
+      setIsUndoArmed(true);
+      if (
+        typeof navigator !== "undefined" &&
+        typeof navigator.vibrate === "function"
+      ) {
+        try {
+          navigator.vibrate(10);
+        } catch {
+          // ignore vibrate errors
+        }
+      }
+      return;
+    }
+
+    setIsUndoArmed(false);
+    const undoResult = undoLastEntryInActiveHalf(doc);
+    if (!undoResult) return;
+
+    const { snapshot } = undoResult;
+    const summary = formatUndoEntryBriefLabel(
+      snapshot.removedEntry,
+      isMyAttack,
+      doc.showSurnameOnly
+    );
 
     onChangeDoc((prev) => {
-      const halves = prev.halfInnings.map((h) => {
-        if (
-          h.inning === prev.activeInning &&
-          h.isBottom === prev.activeIsBottom
-        ) {
-          const nextEntries = h.entries.slice(0, -1);
-          return {
-            ...h,
-            entries: nextEntries,
-            manualRunsOverride: reconcileHalfInningManualRuns(
-              h,
-              nextEntries,
-              "append_or_remove"
-            ),
-            manualOutsOverride: null,
-            manualRunnersOverride: null,
-          };
-        }
-        return h;
-      });
-
-      if (lastEntry.entryType === "batter") {
-        return {
-          ...prev,
-          halfInnings: halves,
-          nextMyOrder: isMyAttack ? lastEntry.battingOrder : prev.nextMyOrder,
-          nextOpponentOrder: !isMyAttack
-            ? lastEntry.battingOrder
-            : prev.nextOpponentOrder,
-        };
+      const applied = undoLastEntryInActiveHalf(prev);
+      if (
+        !applied ||
+        applied.snapshot.removedEntry.id !== snapshot.removedEntry.id
+      ) {
+        return prev;
       }
-      return { ...prev, halfInnings: halves };
+      return applied.nextDoc;
     });
+
+    if (
+      typeof navigator !== "undefined" &&
+      typeof navigator.vibrate === "function"
+    ) {
+      try {
+        navigator.vibrate([16, 28, 16]);
+      } catch {
+        // ignore vibrate errors
+      }
+    }
+
+    if (lastUndoToastIdRef.current !== null) {
+      toast.dismiss(lastUndoToastIdRef.current);
+      lastUndoToastIdRef.current = null;
+    }
+
+    const undoContextKey = activeContextKey;
+    let restoredOnce = false;
+
+    const toastId = toast(`「${summary}」を取り消しました`, {
+      duration: 6000,
+      action: {
+        label: "復元",
+        onClick: () => {
+          if (restoredOnce) return;
+          if (
+            readOnlyRef.current ||
+            activeContextKeyRef.current !== undoContextKey
+          ) {
+            toast.info("画面が切り替わったため復元できませんでした");
+            return;
+          }
+          const restoredCheck = restoreUndoneEntryInDoc(
+            latestDocRef.current,
+            snapshot
+          );
+          if (!restoredCheck) {
+            toast.info("他の変更が行われたため復元できませんでした");
+            return;
+          }
+          restoredOnce = true;
+          onChangeDoc((prev) => restoreUndoneEntryInDoc(prev, snapshot) ?? prev);
+          if (lastUndoToastIdRef.current === toastId) {
+            lastUndoToastIdRef.current = null;
+          }
+          toast.success(`「${summary}」を復元しました`);
+        },
+      },
+    });
+    lastUndoToastIdRef.current = toastId;
   };
 
   // 現在打者のクイック設定モーダルを開く
@@ -3204,6 +3295,30 @@ export function LiveAtBatPadCard({
     setEditingModalPitchIdx(null);
   }, [editingRecordedEntry?.id]);
 
+  useEffect(() => {
+    if (!isUndoArmed) return;
+    const timer = window.setTimeout(() => {
+      setIsUndoArmed(false);
+    }, 3500);
+    return () => window.clearTimeout(timer);
+  }, [isUndoArmed]);
+
+  useEffect(() => {
+    setIsUndoArmed(false);
+  }, [
+    activeContextKey,
+    doc.activeInning,
+    doc.activeIsBottom,
+    readOnly,
+    isActiveTab,
+    isPadEditMode,
+    currentHalf?.entries.length,
+    selectedDirection,
+    selectedBatted,
+    selectedDirect,
+    pendingPitches.length,
+  ]);
+
   // ════════════════════════════════════════════════════════════════
   // 👀 閲覧モード（担当以外のメンバー向けライブ速報ビューア — 入力パッド完全非表示・書き込み0）
   // ════════════════════════════════════════════════════════════════
@@ -3536,6 +3651,18 @@ export function LiveAtBatPadCard({
     presets: reactionPresets,
     activeDefenderSurname: !isMyAttack ? activeDefenderSurname : "",
   });
+
+  const lastEntryForUndo =
+    currentHalf && currentHalf.entries.length > 0
+      ? currentHalf.entries[currentHalf.entries.length - 1]!
+      : null;
+  const undoArmedSummary = lastEntryForUndo
+    ? formatUndoEntryBriefLabel(
+        lastEntryForUndo,
+        isMyAttack,
+        doc.showSurnameOnly
+      )
+    : "";
 
   const getPitchChipToneClass = (p: LiveReportPitchType): string => {
     switch (p) {
@@ -4205,17 +4332,47 @@ export function LiveAtBatPadCard({
                 ) : (
                   <button
                     type="button"
-                    disabled={!currentHalf || currentHalf.entries.length === 0}
+                    disabled={!lastEntryForUndo}
                     onClick={handleUndoLastEntry}
-                    className="px-1.5 h-6 rounded-lg border border-border bg-card hover:bg-muted disabled:opacity-40 text-[10px] font-black text-foreground inline-flex items-center gap-0.5 cursor-pointer active:scale-95"
-                    title="直前の1行を取り消す"
+                    className={cn(
+                      "px-1.5 h-6 rounded-lg border text-[10px] font-black inline-flex items-center gap-0.5 cursor-pointer active:scale-95 transition-all disabled:opacity-40 disabled:cursor-not-allowed",
+                      isUndoArmed
+                        ? "border-rose-700 bg-rose-600 hover:bg-rose-700 text-white ring-2 ring-rose-300"
+                        : "border-border bg-card hover:bg-muted text-foreground"
+                    )}
+                    title={
+                      isUndoArmed
+                        ? "もう一度押すと直前の1行を取り消します"
+                        : "2回タップで直前の1行を取り消す（誤操作ガード付）"
+                    }
                   >
-                    <Undo2 className="w-3 h-3 text-slate-600 shrink-0" />
-                    <span>戻す</span>
+                    <Undo2
+                      className={cn(
+                        "w-3 h-3 shrink-0",
+                        isUndoArmed ? "text-white" : "text-slate-600"
+                      )}
+                    />
+                    <span>{isUndoArmed ? "消す?" : "戻す"}</span>
                   </button>
                 )}
               </div>
             </div>
+
+            {!isPadEditMode && isUndoArmed && lastEntryForUndo && (
+              <div className="flex items-center justify-between gap-1.5 px-2 py-1 rounded-lg border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/60">
+                <p className="text-[10px] font-black text-rose-800 dark:text-rose-200 truncate min-w-0">
+                  「{undoArmedSummary}」を取消？ もう一度「消す?」で実行
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setIsUndoArmed(false)}
+                  aria-label="取り消し確認をキャンセル"
+                  className="px-1.5 h-5 rounded-md border border-rose-300 dark:border-rose-700 bg-card text-[9.5px] font-black text-rose-700 dark:text-rose-200 shrink-0 cursor-pointer active:scale-95"
+                >
+                  中止
+                </button>
+              </div>
+            )}
 
             {/* 中段: 現在の打者(修正中は対象行の打者) ＆ サブ操作ボタン */}
             <div className="flex items-center justify-between gap-1 pt-1 border-t border-border/70">

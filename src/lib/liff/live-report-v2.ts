@@ -6974,6 +6974,168 @@ export function buildReactionTraySuggestions(params: {
   return Array.from(new Set([...dynamicChips, ...presets.defense]));
 }
 
+// =========================================================
+// 12. 直前1行の取り消し（Undo）＆ 復元（Restore）スナップショット
+// =========================================================
 
+export interface LiveReportUndoSnapshot {
+  inning: number;
+  isBottom: boolean;
+  removedEntry: LiveReportPlayEntry;
+  expectedRemainingLength: number;
+  expectedTailEntryId: string | null;
+  prevManualRunsOverride: number | null;
+  prevManualOutsOverride: number | null;
+  prevManualRunnersOverride: LiveReportBaseNum[] | null;
+  prevNextMyOrder: number;
+  prevNextOpponentOrder: number;
+}
 
+function clonePlayEntryForUndoSnapshot(
+  entry: LiveReportPlayEntry
+): LiveReportPlayEntry {
+  return {
+    ...entry,
+    runnersAfter: [...entry.runnersAfter],
+    chainedPlays: entry.chainedPlays.map((cp) => ({
+      ...cp,
+      runnersAfter: [...cp.runnersAfter],
+    })),
+    ...(entry.pitches ? { pitches: [...entry.pitches] } : {}),
+    ...(entry.subMeta ? { subMeta: { ...entry.subMeta } } : {}),
+  };
+}
 
+export function undoLastEntryInActiveHalf(
+  doc: LiveReportV2Document
+): { nextDoc: LiveReportV2Document; snapshot: LiveReportUndoSnapshot } | null {
+  const activeHalf = doc.halfInnings.find(
+    (h) => h.inning === doc.activeInning && h.isBottom === doc.activeIsBottom
+  );
+  if (!activeHalf || activeHalf.entries.length === 0) {
+    return null;
+  }
+  const lastEntry = activeHalf.entries[activeHalf.entries.length - 1]!;
+  const nextEntries = activeHalf.entries.slice(0, -1);
+
+  const snapshot: LiveReportUndoSnapshot = {
+    inning: doc.activeInning,
+    isBottom: doc.activeIsBottom,
+    removedEntry: clonePlayEntryForUndoSnapshot(lastEntry),
+    expectedRemainingLength: nextEntries.length,
+    expectedTailEntryId:
+      nextEntries.length > 0 ? nextEntries[nextEntries.length - 1]!.id : null,
+    prevManualRunsOverride: activeHalf.manualRunsOverride,
+    prevManualOutsOverride: activeHalf.manualOutsOverride ?? null,
+    prevManualRunnersOverride: activeHalf.manualRunnersOverride
+      ? [...activeHalf.manualRunnersOverride]
+      : null,
+    prevNextMyOrder: doc.nextMyOrder,
+    prevNextOpponentOrder: doc.nextOpponentOrder,
+  };
+
+  const halves = doc.halfInnings.map((h) => {
+    if (h.inning === doc.activeInning && h.isBottom === doc.activeIsBottom) {
+      return {
+        ...h,
+        entries: nextEntries,
+        manualRunsOverride: reconcileHalfInningManualRuns(
+          h,
+          nextEntries,
+          "append_or_remove"
+        ),
+        manualOutsOverride: null,
+        manualRunnersOverride: null,
+      };
+    }
+    return h;
+  });
+
+  const isMyAttack = isMyTeamBattingHalf(doc.battingOrder, doc.activeIsBottom);
+  const nextDoc: LiveReportV2Document =
+    lastEntry.entryType === "batter"
+      ? {
+          ...doc,
+          halfInnings: halves,
+          nextMyOrder: isMyAttack ? lastEntry.battingOrder : doc.nextMyOrder,
+          nextOpponentOrder: !isMyAttack
+            ? lastEntry.battingOrder
+            : doc.nextOpponentOrder,
+        }
+      : {
+          ...doc,
+          halfInnings: halves,
+        };
+
+  return { nextDoc, snapshot };
+}
+
+export function restoreUndoneEntryInDoc(
+  doc: LiveReportV2Document,
+  snapshot: LiveReportUndoSnapshot
+): LiveReportV2Document | null {
+  if (
+    doc.activeInning !== snapshot.inning ||
+    doc.activeIsBottom !== snapshot.isBottom
+  ) {
+    return null;
+  }
+  const activeHalf = doc.halfInnings.find(
+    (h) => h.inning === snapshot.inning && h.isBottom === snapshot.isBottom
+  );
+  if (!activeHalf) {
+    return null;
+  }
+  if (activeHalf.entries.length !== snapshot.expectedRemainingLength) {
+    return null;
+  }
+  const currentTailId =
+    activeHalf.entries.length > 0
+      ? activeHalf.entries[activeHalf.entries.length - 1]!.id
+      : null;
+  if (currentTailId !== snapshot.expectedTailEntryId) {
+    return null;
+  }
+  if (activeHalf.entries.some((e) => e.id === snapshot.removedEntry.id)) {
+    return null;
+  }
+
+  const restoredEntry = clonePlayEntryForUndoSnapshot(snapshot.removedEntry);
+  const halves = doc.halfInnings.map((h) => {
+    if (h.inning === snapshot.inning && h.isBottom === snapshot.isBottom) {
+      return {
+        ...h,
+        entries: [...h.entries, restoredEntry],
+        manualRunsOverride: snapshot.prevManualRunsOverride,
+        manualOutsOverride: snapshot.prevManualOutsOverride,
+        manualRunnersOverride: snapshot.prevManualRunnersOverride
+          ? [...snapshot.prevManualRunnersOverride]
+          : null,
+      };
+    }
+    return h;
+  });
+
+  return {
+    ...doc,
+    halfInnings: halves,
+    nextMyOrder: snapshot.prevNextMyOrder,
+    nextOpponentOrder: snapshot.prevNextOpponentOrder,
+  };
+}
+
+export function formatUndoEntryBriefLabel(
+  entry: LiveReportPlayEntry,
+  isMyTeamAttack: boolean,
+  showSurnameOnly: boolean
+): string {
+  const raw = formatSinglePlayEntryLine(
+    entry,
+    isMyTeamAttack,
+    showSurnameOnly
+  ).trim();
+  if (!raw) {
+    return "直前の記録";
+  }
+  return raw.length > 28 ? `${raw.slice(0, 27)}…` : raw;
+}

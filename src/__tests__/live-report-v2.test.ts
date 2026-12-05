@@ -16,6 +16,7 @@ import {
   extractEditablePendingPitches,
   extractLineupEditorStateFromDoc,
   formatLiveReportText,
+  formatUndoEntryBriefLabel,
   getEffectiveEntryFinalState,
   getHalfInningRuns,
   getLiveReportPitchDisplayLabel,
@@ -26,10 +27,12 @@ import {
   reconcileHalfInningManualRuns,
   replaceHalfInningPlayEntry,
   resolveDisplayedLiveReportText,
+  restoreUndoneEntryInDoc,
   sanitizeLiveReportDocument,
   sanitizeLiveReportReactionPresets,
   serializeDocLineupForMatchStorage,
   splitLoadedMyLineupSlots,
+  undoLastEntryInActiveHalf,
   validatePendingPitchReplacement,
 } from "@/lib/liff/live-report-v2";
 import { convertLiveReportToScorebookDraft } from "@/lib/liff/scorebook-live-converter";
@@ -1099,6 +1102,185 @@ describe("確定時「一言」攻守別プリセット", () => {
     ).toEqual(["佐藤好守備❗️", "ナイスピッチ❗️", "無失点❗️"]);
   });
 });
+
+describe("直前1行の取り消し（Undo）＆ 復元（Restore）", () => {
+  it("打席記録を取り消すと直前1行・manualOuts/RunnersOverrideを解除し打順を巻き戻し、スナップショットから完全復元できる", () => {
+    const base = createInitialLiveReportDocument({ battingOrder: "first" });
+    const entry1 = makeBatterEntry({
+      id: "ab-1",
+      battingOrder: 1,
+      batterName: "山田 太郎",
+      playText: "左前ヒット",
+      outsAfter: 0,
+      runnersAfter: [1],
+      runsScored: 0,
+    });
+    const entry2 = makeBatterEntry({
+      id: "ab-2",
+      battingOrder: 2,
+      batterName: "佐藤 次郎",
+      playText: "中越２塁打",
+      reactionText: "先制❗️",
+      outsAfter: 0,
+      runnersAfter: [2],
+      runsScored: 1,
+      pitches: ["ball", "strike", "in_play"],
+      pitchCount: 3,
+      chainedPlays: [
+        {
+          id: "cp-1",
+          playText: "暴投で3塁へ",
+          outsAfter: 0,
+          runnersAfter: [3],
+          runsScored: 0,
+        },
+      ],
+    });
+    const doc = {
+      ...base,
+      activeInning: 1,
+      activeIsBottom: false,
+      nextMyOrder: 3,
+      nextOpponentOrder: 1,
+      halfInnings: [
+        {
+          inning: 1,
+          isBottom: false,
+          entries: [entry1, entry2],
+          manualRunsOverride: 2,
+          manualOutsOverride: 1,
+          manualRunnersOverride: [2] as (1 | 2 | 3)[],
+        },
+      ],
+    };
+
+    const undone = undoLastEntryInActiveHalf(doc);
+    expect(undone).not.toBeNull();
+    const { nextDoc, snapshot } = undone!;
+
+    expect(nextDoc.halfInnings[0]!.entries.map((e) => e.id)).toEqual(["ab-1"]);
+    expect(nextDoc.halfInnings[0]!.manualOutsOverride).toBeNull();
+    expect(nextDoc.halfInnings[0]!.manualRunnersOverride).toBeNull();
+    // reconcileHalfInningManualRuns("append_or_remove"): 2 - 1 = 1 (entry1の得点0とは別に手動固定値1へ追従)
+    expect(nextDoc.halfInnings[0]!.manualRunsOverride).toBe(1);
+    expect(nextDoc.nextMyOrder).toBe(2);
+    expect(nextDoc.nextOpponentOrder).toBe(1);
+
+    // 復元時は投球・連結プレー・リアクション・手動上書き値・打順すべてが元に戻る
+    const restored = restoreUndoneEntryInDoc(nextDoc, snapshot);
+    expect(restored).not.toBeNull();
+    expect(restored!.halfInnings[0]!.entries).toHaveLength(2);
+    expect(restored!.halfInnings[0]!.entries[1]).toEqual(entry2);
+    expect(restored!.halfInnings[0]!.manualRunsOverride).toBe(2);
+    expect(restored!.halfInnings[0]!.manualOutsOverride).toBe(1);
+    expect(restored!.halfInnings[0]!.manualRunnersOverride).toEqual([2]);
+    expect(restored!.nextMyOrder).toBe(3);
+
+    // 二重復元・別行追加後・回変更後は安全のため null で拒否する
+    expect(restoreUndoneEntryInDoc(restored!, snapshot)).toBeNull();
+
+    const appendedDoc = {
+      ...nextDoc,
+      halfInnings: [
+        {
+          ...nextDoc.halfInnings[0]!,
+          entries: [entry1, makeBatterEntry({ id: "ab-new" })],
+        },
+      ],
+    };
+    expect(restoreUndoneEntryInDoc(appendedDoc, snapshot)).toBeNull();
+
+    const switchedInningDoc = {
+      ...nextDoc,
+      activeInning: 2,
+    };
+    expect(restoreUndoneEntryInDoc(switchedInningDoc, snapshot)).toBeNull();
+  });
+
+  it("守備回の打席取り消しは相手打順を戻し、メモ行取り消しは打順を変更せず、空イニングはnullを返す", () => {
+    const base = createInitialLiveReportDocument({ battingOrder: "first" });
+    expect(undoLastEntryInActiveHalf(base)).toBeNull();
+
+    const noteEntry: LiveReportPlayEntry = {
+      id: "note-1",
+      entryType: "note",
+      battingOrder: 4,
+      batterName: "",
+      playText: "",
+      reactionText: "",
+      outsAfter: 1,
+      runnersAfter: [],
+      runsScored: 0,
+      chainedPlays: [],
+      eventText: "雨天中断 12:15",
+    };
+    const defenseBatter = makeBatterEntry({
+      id: "opp-1",
+      battingOrder: 5,
+      batterName: "",
+      playText: "空三振",
+      outsAfter: 1,
+      runnersAfter: [],
+    });
+
+    const docWithNote = {
+      ...base,
+      activeInning: 1,
+      activeIsBottom: true,
+      nextMyOrder: 4,
+      nextOpponentOrder: 6,
+      halfInnings: [
+        {
+          inning: 1,
+          isBottom: true,
+          entries: [defenseBatter, noteEntry],
+          manualRunsOverride: null,
+        },
+      ],
+    };
+
+    const noteUndone = undoLastEntryInActiveHalf(docWithNote)!;
+    expect(noteUndone.nextDoc.halfInnings[0]!.entries).toHaveLength(1);
+    expect(noteUndone.nextDoc.nextMyOrder).toBe(4);
+    expect(noteUndone.nextDoc.nextOpponentOrder).toBe(6);
+
+    const oppUndone = undoLastEntryInActiveHalf(noteUndone.nextDoc)!;
+    expect(oppUndone.nextDoc.halfInnings[0]!.entries).toHaveLength(0);
+    expect(oppUndone.nextDoc.nextMyOrder).toBe(4);
+    expect(oppUndone.nextDoc.nextOpponentOrder).toBe(5);
+  });
+
+  it("formatUndoEntryBriefLabelは直前記録の要約ラベルを28文字以内に整形する", () => {
+    const longEntry = makeBatterEntry({
+      battingOrder: 3,
+      batterName: "長谷川 健太朗",
+      playText: "右中間を完全に破るランニングホームラン",
+      reactionText: "逆転❗️",
+      outsAfter: 0,
+      runnersAfter: [],
+      runsScored: 3,
+    });
+    const label = formatUndoEntryBriefLabel(longEntry, true, true);
+    expect(label.length).toBeLessThanOrEqual(28);
+    expect(label.endsWith("…")).toBe(true);
+
+    const emptyNote: LiveReportPlayEntry = {
+      id: "empty-note",
+      entryType: "note",
+      battingOrder: 1,
+      batterName: "",
+      playText: "",
+      reactionText: "",
+      outsAfter: 0,
+      runnersAfter: [],
+      runsScored: 0,
+      chainedPlays: [],
+      eventText: "   ",
+    };
+    expect(formatUndoEntryBriefLabel(emptyNote, true, true)).toBe("直前の記録");
+  });
+});
+
 
 
 

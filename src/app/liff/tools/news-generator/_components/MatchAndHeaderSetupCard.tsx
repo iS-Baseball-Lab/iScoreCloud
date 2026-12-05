@@ -100,11 +100,29 @@ export function MatchAndHeaderSetupCard({
   const [newReactionDraft, setNewReactionDraft] = useState("");
   const [editingIdx, setEditingIdx] = useState<number | null>(null);
   const [editingDraft, setEditingDraft] = useState("");
+  const [isResetReactionsArmed, setIsResetReactionsArmed] = useState(false);
+  const activeContextKeyRef = useRef(activeContextKey);
+  const readOnlyRef = useRef(readOnly);
+  const lastResetToastIdRef = useRef<string | number | null>(null);
 
   const effectiveReactionPresets =
     reactionPresets ?? DEFAULT_LIVE_REPORT_REACTION_PRESETS;
   const activeReactionList = effectiveReactionPresets[reactionEditSide];
   const canEditReactions = Boolean(onChangeReactionPresets) && !readOnly;
+
+  useEffect(() => {
+    activeContextKeyRef.current = activeContextKey;
+    readOnlyRef.current = readOnly;
+  }, [activeContextKey, readOnly]);
+
+  useEffect(() => {
+    return () => {
+      if (lastResetToastIdRef.current !== null) {
+        toast.dismiss(lastResetToastIdRef.current);
+        lastResetToastIdRef.current = null;
+      }
+    };
+  }, []);
 
   // SKILL.md 規約5: 対象試合切替・閲覧モード切替時に展開状態を安全にリセット
   useEffect(() => {
@@ -136,12 +154,26 @@ export function MatchAndHeaderSetupCard({
   }, [focusSection, onConsumeFocusSection]);
 
   useEffect(() => {
+    if (!isResetReactionsArmed) return;
+    const timer = window.setTimeout(() => {
+      setIsResetReactionsArmed(false);
+    }, 3500);
+    return () => window.clearTimeout(timer);
+  }, [isResetReactionsArmed]);
+
+  useEffect(() => {
     setEditingIdx(null);
     setEditingDraft("");
+    setIsResetReactionsArmed(false);
+    if (lastResetToastIdRef.current !== null) {
+      toast.dismiss(lastResetToastIdRef.current);
+      lastResetToastIdRef.current = null;
+    }
   }, [reactionEditSide, activeContextKey, readOnly]);
 
   const handleAddReactionPreset = () => {
     if (!canEditReactions || !onChangeReactionPresets) return;
+    setIsResetReactionsArmed(false);
     const trimmed = newReactionDraft.trim().slice(0, 40);
     if (!trimmed) return;
     if (activeReactionList.length >= 30) {
@@ -161,12 +193,14 @@ export function MatchAndHeaderSetupCard({
 
   const handleStartEditReaction = (idx: number, text: string) => {
     if (!canEditReactions) return;
+    setIsResetReactionsArmed(false);
     setEditingIdx(idx);
     setEditingDraft(text);
   };
 
   const handleSaveEditReaction = (idx: number) => {
     if (!canEditReactions || !onChangeReactionPresets) return;
+    setIsResetReactionsArmed(false);
     const trimmed = editingDraft.trim().slice(0, 40);
     if (!trimmed) {
       toast.info("一言を入力してください");
@@ -188,6 +222,7 @@ export function MatchAndHeaderSetupCard({
 
   const handleMoveReactionPreset = (idx: number, delta: -1 | 1) => {
     if (!canEditReactions || !onChangeReactionPresets) return;
+    setIsResetReactionsArmed(false);
     const target = idx + delta;
     if (target < 0 || target >= activeReactionList.length) return;
     setEditingIdx(null);
@@ -209,6 +244,7 @@ export function MatchAndHeaderSetupCard({
 
   const handleDeleteReactionPreset = (idx: number) => {
     if (!canEditReactions || !onChangeReactionPresets) return;
+    setIsResetReactionsArmed(false);
     setEditingIdx(null);
     setEditingDraft("");
     onChangeReactionPresets((prev) => ({
@@ -219,19 +255,71 @@ export function MatchAndHeaderSetupCard({
 
   const handleResetReactionPresets = () => {
     if (!canEditReactions || !onChangeReactionPresets) return;
+    const defaultList = DEFAULT_LIVE_REPORT_REACTION_PRESETS[reactionEditSide];
+    const isAlreadyDefault =
+      activeReactionList.length === defaultList.length &&
+      activeReactionList.every((item, i) => item === defaultList[i]);
+    if (isAlreadyDefault) {
+      setIsResetReactionsArmed(false);
+      toast.info("すでに初期値のままです");
+      return;
+    }
+
+    if (!isResetReactionsArmed) {
+      setIsResetReactionsArmed(true);
+      return;
+    }
+
+    setIsResetReactionsArmed(false);
     setEditingIdx(null);
     setEditingDraft("");
+
+    const prevList = [...activeReactionList];
+    const targetSide = reactionEditSide;
+    const resetContextKey = activeContextKey;
+    let restoredOnce = false;
+
     onChangeReactionPresets((prev) => ({
       ...prev,
-      [reactionEditSide]: [
-        ...DEFAULT_LIVE_REPORT_REACTION_PRESETS[reactionEditSide],
-      ],
+      [targetSide]: [...DEFAULT_LIVE_REPORT_REACTION_PRESETS[targetSide]],
     }));
-    toast.success(
-      reactionEditSide === "attack"
+
+    if (lastResetToastIdRef.current !== null) {
+      toast.dismiss(lastResetToastIdRef.current);
+      lastResetToastIdRef.current = null;
+    }
+
+    const toastId = toast(
+      targetSide === "attack"
         ? "攻撃時の一言を初期値に戻しました"
-        : "守備時の一言を初期値に戻しました"
+        : "守備時の一言を初期値に戻しました",
+      {
+        duration: 6000,
+        action: {
+          label: "復元",
+          onClick: () => {
+            if (restoredOnce) return;
+            if (
+              readOnlyRef.current ||
+              activeContextKeyRef.current !== resetContextKey
+            ) {
+              toast.info("画面が切り替わったため復元できませんでした");
+              return;
+            }
+            restoredOnce = true;
+            onChangeReactionPresets((prev) => ({
+              ...prev,
+              [targetSide]: [...prevList],
+            }));
+            if (lastResetToastIdRef.current === toastId) {
+              lastResetToastIdRef.current = null;
+            }
+            toast.success("変更前の一言プリセットを復元しました");
+          },
+        },
+      }
     );
+    lastResetToastIdRef.current = toastId;
   };
 
   const filledLineupCount =
@@ -633,10 +721,20 @@ export function MatchAndHeaderSetupCard({
                 <button
                   type="button"
                   onClick={handleResetReactionPresets}
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10px] font-black text-slate-100 cursor-pointer active:scale-95"
+                  className={cn(
+                    "inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-black cursor-pointer active:scale-95 transition-all",
+                    isResetReactionsArmed
+                      ? "bg-rose-600 hover:bg-rose-700 border-rose-500 text-white"
+                      : "bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-100"
+                  )}
+                  title={
+                    isResetReactionsArmed
+                      ? "もう一度押すと初期値に戻します"
+                      : "初期値に戻す（2回タップで確認）"
+                  }
                 >
                   <RotateCcw className="w-2.5 h-2.5 shrink-0" />
-                  <span>初期値に戻す</span>
+                  <span>{isResetReactionsArmed ? "本当に戻す？" : "初期値に戻す"}</span>
                 </button>
               )}
             </div>
