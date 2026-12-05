@@ -16,6 +16,7 @@ import {
   formatLiveReportText,
   getEffectiveEntryFinalState,
   getHalfInningRuns,
+  getLiveReportPitchDisplayLabel,
   hasMeaningfulDocLineupData,
   hydrateLiveReportFromLegacyLogsAndScores,
   inferPadSelectionFromPlayEntry,
@@ -26,6 +27,7 @@ import {
   sanitizeLiveReportDocument,
   serializeDocLineupForMatchStorage,
   splitLoadedMyLineupSlots,
+  validatePendingPitchReplacement,
 } from "@/lib/liff/live-report-v2";
 import { convertLiveReportToScorebookDraft } from "@/lib/liff/scorebook-live-converter";
 import type {
@@ -935,7 +937,93 @@ describe("live-report-v2 extended pitch types (pickoff, bunt strike, bunt foul, 
     expect(ab3Bunt?.pitches).toEqual(["strike", "foul", "bunt_foul"]);
     expect(ab3Bunt?.strikes).toBe(3);
   });
+
+  it("formats display labels and validates pending pitch replacements under baseball rules", () => {
+    expect(getLiveReportPitchDisplayLabel("ball")).toBe("ボール");
+    expect(getLiveReportPitchDisplayLabel("bunt_swinging")).toBe("バントS");
+    expect(getLiveReportPitchDisplayLabel("bunt_foul")).toBe("バントF");
+    expect(getLiveReportPitchDisplayLabel("pickoff_1b")).toBe("牽制1");
+    expect(getLiveReportPitchDisplayLabel("in_play")).toBe("打球");
+
+    // 正常変更: strike -> bunt_swinging, foul -> bunt_foul (S<2), ball -> pickoff_1b (1塁走者あり)
+    expect(
+      validatePendingPitchReplacement(["ball", "strike"], 1, "bunt_swinging", [])
+    ).toEqual({
+      ok: true,
+      nextPitches: ["ball", "bunt_swinging"],
+    });
+    expect(
+      validatePendingPitchReplacement(["ball", "foul"], 1, "bunt_foul", [])
+    ).toEqual({
+      ok: true,
+      nextPitches: ["ball", "bunt_foul"],
+    });
+    expect(
+      validatePendingPitchReplacement(["ball", "strike"], 0, "pickoff_1b", [1])
+    ).toEqual({
+      ok: true,
+      nextPitches: ["pickoff_1b", "strike"],
+    });
+
+    // 規則違反: B3 で strike -> ball（B4超え）
+    const overBalls = validatePendingPitchReplacement(
+      ["ball", "ball", "ball", "strike"],
+      3,
+      "ball",
+      []
+    );
+    expect(overBalls.ok).toBe(false);
+
+    // 規則違反: S2 で ball -> strike（S3超え）
+    const overStrikes = validatePendingPitchReplacement(
+      ["strike", "ball", "strike"],
+      1,
+      "strike",
+      []
+    );
+    expect(overStrikes.ok).toBe(false);
+
+    // 規則違反: S2 で 2ストライク後の foul -> bunt_foul（3ストライク超え）
+    const threeBuntInPending = validatePendingPitchReplacement(
+      ["strike", "strike", "foul"],
+      2,
+      "bunt_foul",
+      []
+    );
+    expect(threeBuntInPending.ok).toBe(false);
+
+    // 2ストライク後でも通常の foul への変更は許可される
+    expect(
+      validatePendingPitchReplacement(
+        ["strike", "strike", "foul"],
+        2,
+        "foul",
+        []
+      )
+    ).toEqual({
+      ok: true,
+      nextPitches: ["strike", "strike", "foul"],
+    });
+
+    // 走者なしの塁への牽制・打席途中への in_play 指定は不可
+    const emptyBasePickoff = validatePendingPitchReplacement(
+      ["ball"],
+      0,
+      "pickoff_2b",
+      [1]
+    );
+    expect(emptyBasePickoff.ok).toBe(false);
+
+    const invalidInPlay = validatePendingPitchReplacement(
+      ["ball", "strike"],
+      1,
+      "in_play",
+      []
+    );
+    expect(invalidInPlay.ok).toBe(false);
+  });
 });
+
 
 
 

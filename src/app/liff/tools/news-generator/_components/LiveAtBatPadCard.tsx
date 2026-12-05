@@ -54,8 +54,10 @@ import {
   formatSinglePlayEntryLine,
   getCurrentHmText,
   getEffectiveEntryFinalState,
+  getLiveReportPitchDisplayLabel,
   getLiveReportPitchShortLabel,
   inferPadSelectionFromPlayEntry,
+  isLiveReportPickoffEvent,
   isMyTeamBattingHalf,
   normalizeReportPositionCode,
   normalizeRunnersList,
@@ -67,6 +69,7 @@ import {
   simulateDirectOutcome,
   simulateQuickBaserunningPlay,
   sumHalfInningEntryRuns,
+  validatePendingPitchReplacement,
   type BattedOutcomeCode,
   type BattedPlayVariant,
   type DirectOutcomeCode,
@@ -899,6 +902,12 @@ export function LiveAtBatPadCard({
     useState<LiveReportPlayEntry | null>(null);
   const [clearManualRunsOnEditSave, setClearManualRunsOnEditSave] =
     useState<boolean>(false);
+  const [editingPendingPitchIdx, setEditingPendingPitchIdx] = useState<
+    number | null
+  >(null);
+  const [editingModalPitchIdx, setEditingModalPitchIdx] = useState<
+    number | null
+  >(null);
 
   const [situDraftOuts, setSituDraftOuts] = useState<number>(0);
   const [situDraftRunners, setSituDraftRunners] = useState<LiveReportBaseNum[]>(
@@ -1279,6 +1288,7 @@ export function LiveAtBatPadCard({
       ...cp,
       runnersAfter: [...cp.runnersAfter],
     })),
+    ...(Array.isArray(entry.pitches) ? { pitches: [...entry.pitches] } : {}),
   });
 
   const cancelPadEditEntry = () => {
@@ -1287,6 +1297,7 @@ export function LiveAtBatPadCard({
     setPadEditSituRunners(null);
     setPadEditChainedPlays([]);
     setPadEditChainsBase({ outs: 0, runners: [] });
+    setEditingPendingPitchIdx(null);
     onChangePendingPitches([]);
     resetPadSelection();
   };
@@ -1304,6 +1315,7 @@ export function LiveAtBatPadCard({
     setEditingRecordedEntry(
       matchedEntry ? cloneEntryForEdit(matchedEntry) : null
     );
+    setEditingModalPitchIdx(null);
     setClearManualRunsOnEditSave(false);
     setSituDraftOuts(autoSituation.outs);
     setSituDraftRunners([...autoSituation.runners]);
@@ -1377,6 +1389,7 @@ export function LiveAtBatPadCard({
     setCustomRunnersAfter(inferred.customRunnersAfter);
     setCustomRunsScored(inferred.customRunsScored);
 
+    setEditingPendingPitchIdx(null);
     onChangePendingPitches(extractEditablePendingPitches(target));
     setMonitorMode("inning");
     setShowCustomOverride(false);
@@ -1633,6 +1646,68 @@ export function LiveAtBatPadCard({
       : countOfficialLiveReportPitches(padEditingEntry.pitches)
     : 0;
 
+  const isPitchPreviewTracking =
+    pendingPitches.length > 0 ||
+    (isPadEditMode && editingEntryRecordedPitches > 0) ||
+    hasExistingPitchesExcludingEdit;
+
+  const projectedAttachedPitches = useMemo<LiveReportPitchType[] | null>(() => {
+    if (!finalPlayText || !isPitchPreviewTracking) return null;
+    return (
+      buildAttachedPitchesForAtBat({
+        pendingPitches,
+        isPitchTrackingActive: true,
+        selectedDirect,
+        selectedBatted,
+        selectedBattedVariant,
+        selectedDirectVariant,
+        finalPlayText,
+      }) ?? null
+    );
+  }, [
+    finalPlayText,
+    isPitchPreviewTracking,
+    pendingPitches,
+    selectedDirect,
+    selectedBatted,
+    selectedBattedVariant,
+    selectedDirectVariant,
+  ]);
+
+  const projectedTerminalPitch: LiveReportPitchType | null =
+    projectedAttachedPitches &&
+    projectedAttachedPitches.length > pendingPitches.length
+      ? projectedAttachedPitches[projectedAttachedPitches.length - 1] ?? null
+      : null;
+
+  const numberedPendingPitches = useMemo(() => {
+    let num = 0;
+    return pendingPitches.map((pitch, idx) => {
+      const isPickoff = isLiveReportPickoffEvent(pitch);
+      if (!isPickoff) num += 1;
+      return {
+        pitch,
+        idx,
+        pitchNum: isPickoff ? null : num,
+        isPickoff,
+      };
+    });
+  }, [pendingPitches]);
+
+  const hasPadPitchEdits = useMemo(() => {
+    if (!isPadEditMode || !padEditingEntry) return false;
+    const orig = padEditingEntry.pitches || [];
+    if (orig.length === 0) {
+      return pendingPitches.length > 0;
+    }
+    const next = projectedAttachedPitches ?? pendingPitches;
+    if (orig.length !== next.length) return true;
+    for (let i = 0; i < orig.length; i += 1) {
+      if (orig[i] !== next[i]) return true;
+    }
+    return false;
+  }, [isPadEditMode, padEditingEntry, pendingPitches, projectedAttachedPitches]);
+
   const projectedEditPitchCount = useMemo(() => {
     if (!isPadEditMode) return 0;
     const isTracking =
@@ -1641,29 +1716,17 @@ export function LiveAtBatPadCard({
       hasExistingPitchesExcludingEdit;
     if (!isTracking) return 0;
     if (!finalPlayText) return pendingBallStrikeCount.officialPitchCount;
-    const built = buildAttachedPitchesForAtBat({
-      pendingPitches,
-      isPitchTrackingActive: true,
-      selectedDirect,
-      selectedBatted,
-      selectedBattedVariant,
-      selectedDirectVariant,
-      finalPlayText,
-    });
-    return built
-      ? countOfficialLiveReportPitches(built)
+    return projectedAttachedPitches
+      ? countOfficialLiveReportPitches(projectedAttachedPitches)
       : pendingBallStrikeCount.officialPitchCount;
   }, [
     isPadEditMode,
-    pendingPitches,
+    pendingPitches.length,
     pendingBallStrikeCount.officialPitchCount,
     editingEntryRecordedPitches,
     hasExistingPitchesExcludingEdit,
     finalPlayText,
-    selectedDirect,
-    selectedBatted,
-    selectedBattedVariant,
-    selectedDirectVariant,
+    projectedAttachedPitches,
   ]);
 
   const editPitchDelta = isPadEditMode
@@ -1773,6 +1836,37 @@ export function LiveAtBatPadCard({
     onChangePendingPitches((prev) => [...prev, pitchType]);
   };
 
+  const handleReplacePendingPitch = (
+    idx: number,
+    nextType: LiveReportPitchType
+  ) => {
+    if (readOnly) return;
+    const res = validatePendingPitchReplacement(
+      pendingPitches,
+      idx,
+      nextType,
+      effectiveRunnersBefore
+    );
+    if (!res.ok) {
+      toast.info(res.reason);
+      return;
+    }
+    onChangePendingPitches(res.nextPitches);
+    setEditingPendingPitchIdx(null);
+  };
+
+  const handleDeletePendingPitch = (idx: number) => {
+    if (readOnly) return;
+    onChangePendingPitches((prev) => prev.filter((_, i) => i !== idx));
+    setEditingPendingPitchIdx(null);
+  };
+
+  const handleClearPendingPitches = () => {
+    if (readOnly) return;
+    onChangePendingPitches([]);
+    setEditingPendingPitchIdx(null);
+  };
+
   const handleQuickPitchDelta = (delta: 1 | -1) => {
     if (readOnly) return;
     const targetKey = isMyAttack
@@ -1780,6 +1874,7 @@ export function LiveAtBatPadCard({
       : pitchSummary.activeMyPitcherKey;
 
     if (delta === -1 && pendingPitches.length > 0) {
+      setEditingPendingPitchIdx(null);
       onChangePendingPitches((prev) => prev.slice(0, -1));
       return;
     }
@@ -1981,6 +2076,7 @@ export function LiveAtBatPadCard({
       };
     });
 
+    setEditingPendingPitchIdx(null);
     onChangePendingPitches([]);
     setShowCustomOverride(false);
     resetPadSelection();
@@ -2860,6 +2956,7 @@ export function LiveAtBatPadCard({
     isPadEditMode,
     currentInningLines.length,
     previewLine,
+    pendingPitches.length,
     viewedInning,
     viewedIsBottom,
   ]);
@@ -3091,6 +3188,14 @@ export function LiveAtBatPadCard({
     }
     return getLiveReportPitchShortLabel(last);
   }, [pendingPitches]);
+
+  useEffect(() => {
+    setEditingPendingPitchIdx(null);
+  }, [padContextKey]);
+
+  useEffect(() => {
+    setEditingModalPitchIdx(null);
+  }, [editingRecordedEntry?.id]);
 
   // ════════════════════════════════════════════════════════════════
   // 👀 閲覧モード（担当以外のメンバー向けライブ速報ビューア — 入力パッド完全非表示・書き込み0）
@@ -3433,6 +3538,199 @@ export function LiveAtBatPadCard({
     ])
   );
 
+  const getPitchChipToneClass = (p: LiveReportPitchType): string => {
+    switch (p) {
+      case "ball":
+        return "bg-emerald-600 text-white border-emerald-500";
+      case "strike":
+        return "bg-amber-400 text-slate-950 border-amber-300";
+      case "swinging_strike":
+        return "bg-orange-500 text-white border-orange-400";
+      case "bunt_swinging":
+        return "bg-fuchsia-600 text-white border-fuchsia-500";
+      case "foul":
+        return "bg-slate-600 text-white border-slate-500";
+      case "bunt_foul":
+        return "bg-pink-600 text-white border-pink-500";
+      case "pickoff_1b":
+      case "pickoff_2b":
+      case "pickoff_3b":
+      case "pickoff":
+        return "bg-cyan-700 text-white border-cyan-500";
+      case "in_play":
+        return "bg-indigo-600 text-white border-indigo-400";
+    }
+  };
+
+  const pendingPitchEditChoices: ReadonlyArray<{
+    code: LiveReportPitchType;
+    label: string;
+  }> = [
+    { code: "ball", label: "ボール" },
+    { code: "strike", label: "見逃S" },
+    { code: "swinging_strike", label: "空振S" },
+    { code: "bunt_swinging", label: "バントS" },
+    { code: "foul", label: "ファウル" },
+    { code: "bunt_foul", label: "バントF" },
+    { code: "pickoff_1b", label: "牽制1" },
+    { code: "pickoff_2b", label: "牽制2" },
+    { code: "pickoff_3b", label: "牽制3" },
+  ];
+
+  const modalPitchEditChoices: ReadonlyArray<{
+    code: LiveReportPitchType;
+    label: string;
+  }> = [...pendingPitchEditChoices, { code: "in_play", label: "打球" }];
+
+  const renderPendingPitchChipsSection = (mode: "live" | "edit") => {
+    if (numberedPendingPitches.length === 0 && !projectedTerminalPitch) {
+      if (mode === "edit") {
+        return (
+          <p className="text-[10px] font-bold text-slate-400 pt-0.5">
+            投球未記録（下の球数ボタンから追加できます）
+          </p>
+        );
+      }
+      return null;
+    }
+
+    const totalOfficial =
+      pendingBallStrikeCount.officialPitchCount +
+      (projectedTerminalPitch && !isLiveReportPickoffEvent(projectedTerminalPitch)
+        ? 1
+        : 0);
+    const pickoffCount = pendingBallStrikeCount.pickoffCount;
+    const selectedItem =
+      editingPendingPitchIdx !== null &&
+      editingPendingPitchIdx >= 0 &&
+      editingPendingPitchIdx < numberedPendingPitches.length
+        ? numberedPendingPitches[editingPendingPitchIdx] ?? null
+        : null;
+
+    return (
+      <div className="pt-1 border-t border-slate-700/70 space-y-1">
+        <div className="flex flex-wrap items-center gap-1">
+          {numberedPendingPitches.map((item) => (
+            <button
+              key={`${item.pitch}-${item.idx}`}
+              type="button"
+              onClick={() =>
+                setEditingPendingPitchIdx((prev) =>
+                  prev === item.idx ? null : item.idx
+                )
+              }
+              title="タップしてこの1球を変更・削除"
+              className={cn(
+                "px-1.5 py-0.5 rounded border text-[9.5px] font-black leading-tight inline-flex items-center gap-0.5 cursor-pointer active:scale-95 transition-transform",
+                getPitchChipToneClass(item.pitch),
+                editingPendingPitchIdx === item.idx && "ring-2 ring-white"
+              )}
+            >
+              {!item.isPickoff && item.pitchNum !== null && (
+                <span className="opacity-80 font-mono text-[8.5px]">
+                  {item.pitchNum}
+                </span>
+              )}
+              <span>{getLiveReportPitchDisplayLabel(item.pitch)}</span>
+            </button>
+          ))}
+          {projectedTerminalPitch && (
+            <span
+              className="px-1.5 py-0.5 rounded border border-dashed border-amber-300/80 bg-slate-900 text-amber-200 text-[9.5px] font-black leading-tight inline-flex items-center gap-0.5"
+              title="確定時に自動付与される最終球"
+            >
+              {!isLiveReportPickoffEvent(projectedTerminalPitch) && (
+                <span className="opacity-80 font-mono text-[8.5px]">
+                  {pendingBallStrikeCount.officialPitchCount + 1}
+                </span>
+              )}
+              <span>
+                確定:{getLiveReportPitchDisplayLabel(projectedTerminalPitch)}
+              </span>
+            </span>
+          )}
+          <span className="ml-auto text-[9.5px] font-black text-slate-300 tabular-nums shrink-0 inline-flex items-center gap-1.5">
+            <span>
+              計{totalOfficial}球{pickoffCount > 0 ? `・牽${pickoffCount}` : ""}
+            </span>
+            {pendingPitches.length > 0 && (
+              <button
+                type="button"
+                onClick={handleClearPendingPitches}
+                className="px-1.5 py-0.5 rounded bg-slate-900 hover:bg-slate-800 text-slate-300 hover:text-white border border-slate-600 text-[9px] font-black cursor-pointer"
+              >
+                全消去
+              </button>
+            )}
+          </span>
+        </div>
+
+        {selectedItem && (
+          <div className="rounded-lg bg-slate-950 border border-slate-700 px-2 py-1.5 space-y-1">
+            <div className="flex items-center justify-between gap-1.5">
+              <span className="text-[10px] font-black text-amber-300">
+                {selectedItem.isPickoff
+                  ? "牽制イベント"
+                  : `第${selectedItem.pitchNum}球`}
+                「{getLiveReportPitchDisplayLabel(selectedItem.pitch)}」を変更
+              </span>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => handleDeletePendingPitch(selectedItem.idx)}
+                  className="px-1.5 py-0.5 rounded bg-rose-600 hover:bg-rose-700 text-white text-[9.5px] font-black cursor-pointer"
+                >
+                  削除
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEditingPendingPitchIdx(null)}
+                  className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-600 text-[9.5px] font-black cursor-pointer"
+                >
+                  閉じる
+                </button>
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-1">
+              {pendingPitchEditChoices.map((choice) => {
+                const pickoffBase: LiveReportBaseNum | null =
+                  choice.code === "pickoff_1b"
+                    ? 1
+                    : choice.code === "pickoff_2b"
+                    ? 2
+                    : choice.code === "pickoff_3b"
+                    ? 3
+                    : null;
+                const isDisabled =
+                  pickoffBase !== null &&
+                  !effectiveRunnersBefore.includes(pickoffBase);
+                const isCurrent = selectedItem.pitch === choice.code;
+                return (
+                  <button
+                    key={choice.code}
+                    type="button"
+                    disabled={isDisabled}
+                    onClick={() =>
+                      handleReplacePendingPitch(selectedItem.idx, choice.code)
+                    }
+                    className={cn(
+                      "px-2 py-0.5 rounded border text-[9.5px] font-black cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed",
+                      isCurrent
+                        ? "bg-primary text-white border-white"
+                        : "bg-slate-800 hover:bg-slate-700 text-slate-100 border-slate-600"
+                    )}
+                  >
+                    {choice.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  };
+
   return (
     <>
       <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
@@ -3577,7 +3875,9 @@ export function LiveAtBatPadCard({
           >
             {monitorMode === "inning" ? (
               <div className="space-y-0.5 font-sans text-[11.5px] leading-snug">
-                {currentInningLines.length === 0 && !previewLine ? (
+                {currentInningLines.length === 0 &&
+                !previewLine &&
+                pendingPitches.length === 0 ? (
                   <p className="text-[11px] font-bold text-slate-400 py-1">
                     下のボタンを選択（長押し・スライドで重盗や手前/ライン際等も選択可）➔「記録確定」。記録した行はタップで再入力できます
                   </p>
@@ -3590,7 +3890,7 @@ export function LiveAtBatPadCard({
                       return (
                         <div
                           key={line.id}
-                          className="my-0.5 px-2 py-1 rounded-lg bg-slate-800 border border-amber-400 space-y-0.5"
+                          className="my-0.5 px-2 py-1 rounded-lg bg-slate-800 border border-amber-400 space-y-1"
                         >
                           <div className="flex items-center justify-between gap-1.5">
                             <div className="flex items-center gap-1.5 min-w-0">
@@ -3624,11 +3924,16 @@ export function LiveAtBatPadCard({
                             <p className="text-[11.5px] font-black text-amber-300 break-all">
                               ➔ 修正後: {previewLine}
                             </p>
+                          ) : hasPadPitchEdits ? (
+                            <p className="text-[10.5px] font-black text-amber-300">
+                              ➔ 投球内容を修正中（下の「修正を反映」で確定）
+                            </p>
                           ) : (
                             <p className="text-[10px] font-bold text-amber-200">
                               下のパッドで方向・結果をタップすると再入力できます（確定で「修正を反映」）
                             </p>
                           )}
+                          {renderPendingPitchChipsSection("edit")}
                         </div>
                       );
                     }
@@ -3669,16 +3974,50 @@ export function LiveAtBatPadCard({
                   </div>
                 )}
 
-                {!isPadEditMode && previewLine && (
-                  <div className="mt-1 px-2 py-1 rounded-md bg-amber-400/15 border border-amber-400/60 flex items-center justify-between gap-2">
-                    <p className="text-[11.5px] font-black text-amber-300 break-all">
-                      ➕ {previewLine}
-                    </p>
-                    <span className="px-1.5 py-0.5 rounded bg-amber-400 text-slate-950 text-[9.5px] font-black shrink-0">
-                      確定待ち
-                    </span>
-                  </div>
-                )}
+                {!isPadEditMode &&
+                  (previewLine || pendingPitches.length > 0) && (
+                    <div
+                      className={cn(
+                        "mt-1 px-2 py-1 rounded-md border space-y-1",
+                        previewLine
+                          ? "bg-amber-400/15 border-amber-400/60"
+                          : "bg-sky-500/12 border-sky-400/50"
+                      )}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        {previewLine ? (
+                          <>
+                            <p className="text-[11.5px] font-black text-amber-300 break-all">
+                              ➕ {previewLine}
+                            </p>
+                            <span className="px-1.5 py-0.5 rounded bg-amber-400 text-slate-950 text-[9.5px] font-black shrink-0">
+                              確定待ち
+                            </span>
+                          </>
+                        ) : (
+                          <>
+                            <p className="text-[11px] font-black text-sky-200 break-all">
+                              ⚾ {displayedOrder}.
+                              {isMyAttack && displayedBatterName
+                                ? `${formatPlayerReportName(
+                                    displayedBatterName,
+                                    doc.showSurnameOnly
+                                  )} `
+                                : ""}
+                              打席中
+                            </p>
+                            <span className="px-1.5 py-0.5 rounded bg-[#0f172a] text-amber-300 border border-sky-400/50 text-[9.5px] font-black font-mono shrink-0 tabular-nums">
+                              B{pendingBallStrikeCount.balls}-S
+                              {pendingBallStrikeCount.strikes}
+                            </span>
+                          </>
+                        )}
+                      </div>
+                      {(pendingPitches.length > 0 ||
+                        projectedTerminalPitch) &&
+                        renderPendingPitchChipsSection("live")}
+                    </div>
+                  )}
               </div>
             ) : (
               <div className="font-sans text-[11px] leading-relaxed text-slate-100 whitespace-pre-wrap">
@@ -4981,6 +5320,45 @@ export function LiveAtBatPadCard({
                     editingRecordedEntry
                   );
                   const halfEntries = currentHalf?.entries || [];
+                  const modalPitches: LiveReportPitchType[] = Array.isArray(
+                    editingRecordedEntry.pitches
+                  )
+                    ? editingRecordedEntry.pitches
+                    : [];
+                  const modalPitchSummary =
+                    computeLiveReportBallStrikeCount(modalPitches);
+                  const updateModalEntryPitches = (
+                    next: LiveReportPitchType[]
+                  ) => {
+                    setEditingRecordedEntry({
+                      ...editingRecordedEntry,
+                      pitches: next.length > 0 ? next : undefined,
+                      pitchCount:
+                        next.length > 0
+                          ? countOfficialLiveReportPitches(next)
+                          : undefined,
+                    });
+                  };
+                  let modalOfficialSeqNum = 0;
+                  const numberedModalPitches = modalPitches.map(
+                    (pitch, idx) => {
+                      const isPickoff = isLiveReportPickoffEvent(pitch);
+                      if (!isPickoff) modalOfficialSeqNum += 1;
+                      return {
+                        pitch,
+                        idx,
+                        pitchNum: isPickoff ? null : modalOfficialSeqNum,
+                        isPickoff,
+                      };
+                    }
+                  );
+                  const selectedModalPitch =
+                    editingModalPitchIdx !== null &&
+                    editingModalPitchIdx >= 0 &&
+                    editingModalPitchIdx < numberedModalPitches.length
+                      ? numberedModalPitches[editingModalPitchIdx] ?? null
+                      : null;
+
                   return (
                     <>
                       <div className="p-4 overflow-y-auto space-y-3.5 flex-1">
@@ -5000,6 +5378,7 @@ export function LiveAtBatPadCard({
                                   setEditingRecordedEntry(
                                     cloneEntryForEdit(found)
                                   );
+                                  setEditingModalPitchIdx(null);
                                   setClearManualRunsOnEditSave(false);
                                 }
                               }}
@@ -5192,6 +5571,170 @@ export function LiveAtBatPadCard({
                                 )}
                               </div>
                             )}
+
+                            <div className="space-y-2 rounded-xl border border-border bg-muted/35 p-2.5">
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <span className="text-[11px] font-black text-muted-foreground shrink-0">
+                                    投球履歴
+                                  </span>
+                                  <span className="text-[10.5px] font-black font-mono text-foreground tabular-nums truncate">
+                                    B{modalPitchSummary.balls}-S
+                                    {modalPitchSummary.strikes}（計
+                                    {modalPitchSummary.officialPitchCount}球
+                                    {modalPitchSummary.pickoffCount > 0
+                                      ? `・牽${modalPitchSummary.pickoffCount}`
+                                      : ""}
+                                    ）
+                                  </span>
+                                </div>
+                                {modalPitches.length > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      updateModalEntryPitches([]);
+                                      setEditingModalPitchIdx(null);
+                                    }}
+                                    className="px-2 py-0.5 rounded-lg border border-border bg-card hover:bg-muted text-[10px] font-black text-muted-foreground hover:text-rose-600 cursor-pointer shrink-0"
+                                  >
+                                    全消去
+                                  </button>
+                                )}
+                              </div>
+
+                              {numberedModalPitches.length === 0 ? (
+                                <p className="text-[10.5px] font-bold text-muted-foreground">
+                                  投球履歴なし（下のボタンから追加できます）
+                                </p>
+                              ) : (
+                                <div className="flex flex-wrap items-center gap-1">
+                                  {numberedModalPitches.map((item) => (
+                                    <button
+                                      key={`modal-pitch-${item.pitch}-${item.idx}`}
+                                      type="button"
+                                      onClick={() =>
+                                        setEditingModalPitchIdx((prev) =>
+                                          prev === item.idx ? null : item.idx
+                                        )
+                                      }
+                                      title="タップしてこの1球を変更・削除"
+                                      className={cn(
+                                        "px-2 py-0.5 rounded-md border text-[10px] font-black leading-tight inline-flex items-center gap-0.5 cursor-pointer active:scale-95 transition-transform",
+                                        getPitchChipToneClass(item.pitch),
+                                        editingModalPitchIdx === item.idx &&
+                                          "ring-2 ring-[#0f172a] dark:ring-white"
+                                      )}
+                                    >
+                                      {!item.isPickoff &&
+                                        item.pitchNum !== null && (
+                                          <span className="opacity-80 font-mono text-[9px]">
+                                            {item.pitchNum}
+                                          </span>
+                                        )}
+                                      <span>
+                                        {getLiveReportPitchDisplayLabel(
+                                          item.pitch
+                                        )}
+                                      </span>
+                                    </button>
+                                  ))}
+                                </div>
+                              )}
+
+                              {selectedModalPitch && (
+                                <div className="rounded-lg bg-[#0f172a] text-slate-100 border border-slate-700 p-2 space-y-1.5">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="text-[10.5px] font-black text-amber-300">
+                                      {selectedModalPitch.isPickoff
+                                        ? "牽制イベント"
+                                        : `第${selectedModalPitch.pitchNum}球`}
+                                      「
+                                      {getLiveReportPitchDisplayLabel(
+                                        selectedModalPitch.pitch
+                                      )}
+                                      」を変更
+                                    </span>
+                                    <div className="flex items-center gap-1 shrink-0">
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          const next = modalPitches.filter(
+                                            (_, i) =>
+                                              i !== selectedModalPitch.idx
+                                          );
+                                          updateModalEntryPitches(next);
+                                          setEditingModalPitchIdx(null);
+                                        }}
+                                        className="px-2 py-0.5 rounded bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-black cursor-pointer"
+                                      >
+                                        削除
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setEditingModalPitchIdx(null)
+                                        }
+                                        className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-600 text-[10px] font-black cursor-pointer"
+                                      >
+                                        閉じる
+                                      </button>
+                                    </div>
+                                  </div>
+                                  <div className="flex flex-wrap gap-1">
+                                    {modalPitchEditChoices.map((choice) => {
+                                      const isCurrent =
+                                        selectedModalPitch.pitch === choice.code;
+                                      return (
+                                        <button
+                                          key={`modal-replace-${choice.code}`}
+                                          type="button"
+                                          onClick={() => {
+                                            const next = modalPitches.map(
+                                              (p, i) =>
+                                                i === selectedModalPitch.idx
+                                                  ? choice.code
+                                                  : p
+                                            );
+                                            updateModalEntryPitches(next);
+                                            setEditingModalPitchIdx(null);
+                                          }}
+                                          className={cn(
+                                            "px-2 py-0.5 rounded border text-[10px] font-black cursor-pointer",
+                                            isCurrent
+                                              ? "bg-primary text-white border-white"
+                                              : "bg-slate-800 hover:bg-slate-700 text-slate-100 border-slate-600"
+                                          )}
+                                        >
+                                          {choice.label}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+                              )}
+
+                              <div className="pt-1 border-t border-border/70 flex flex-wrap items-center gap-1">
+                                <span className="text-[10px] font-black text-muted-foreground mr-0.5">
+                                  追加:
+                                </span>
+                                {modalPitchEditChoices.map((choice) => (
+                                  <button
+                                    key={`modal-add-${choice.code}`}
+                                    type="button"
+                                    onClick={() => {
+                                      updateModalEntryPitches([
+                                        ...modalPitches,
+                                        choice.code,
+                                      ]);
+                                      setEditingModalPitchIdx(null);
+                                    }}
+                                    className="px-1.5 py-0.5 rounded border border-border bg-card hover:bg-muted text-foreground text-[10px] font-black cursor-pointer"
+                                  >
+                                    +{choice.label}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
 
                             <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                               <div className="flex items-center gap-1">

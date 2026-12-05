@@ -5570,6 +5570,73 @@ export function getLiveReportPitchShortLabel(p: LiveReportPitchType): string {
   }
 }
 
+export function getLiveReportPitchDisplayLabel(p: LiveReportPitchType): string {
+  switch (p) {
+    case "ball":
+      return "ボール";
+    case "strike":
+      return "見逃S";
+    case "swinging_strike":
+      return "空振S";
+    case "bunt_swinging":
+      return "バントS";
+    case "foul":
+      return "ファウル";
+    case "bunt_foul":
+      return "バントF";
+    case "pickoff_1b":
+      return "牽制1";
+    case "pickoff_2b":
+      return "牽制2";
+    case "pickoff_3b":
+      return "牽制3";
+    case "pickoff":
+      return "牽制";
+    case "in_play":
+      return "打球";
+  }
+}
+
+/**
+ * 打席途中の投球チップを別種別へ差し替える際の野球規則バリデーション。
+ * 3ボール・2ストライク上限および牽制塁の走者存在を検証する。
+ */
+export function validatePendingPitchReplacement(
+  pitches: ReadonlyArray<LiveReportPitchType>,
+  index: number,
+  nextType: LiveReportPitchType,
+  occupiedBases: ReadonlyArray<LiveReportBaseNum>
+):
+  | { ok: true; nextPitches: LiveReportPitchType[] }
+  | { ok: false; reason: string } {
+  if (index < 0 || index >= pitches.length) {
+    return { ok: false, reason: "対象の投球が見つかりません" };
+  }
+  if (nextType === "in_play") {
+    return { ok: false, reason: "打席途中の投球には設定できません" };
+  }
+  if (
+    nextType === "pickoff_1b" ||
+    nextType === "pickoff_2b" ||
+    nextType === "pickoff_3b"
+  ) {
+    const base: LiveReportBaseNum =
+      nextType === "pickoff_1b" ? 1 : nextType === "pickoff_2b" ? 2 : 3;
+    if (!occupiedBases.includes(base)) {
+      return { ok: false, reason: `${base}塁に走者がいないため変更できません` };
+    }
+  }
+  const nextPitches = pitches.map((p, i) => (i === index ? nextType : p));
+  const { balls, strikes } = computeLiveReportBallStrikeCount(nextPitches);
+  if (balls > 3 || strikes > 2) {
+    return {
+      ok: false,
+      reason: "打席途中のカウント上限（3ボール・2ストライク）を超えるため変更できません",
+    };
+  }
+  return { ok: true, nextPitches };
+}
+
 export function resolveActiveMyPitcherAtHalfInning(
   doc: LiveReportV2Document,
   inning: number,
