@@ -16,6 +16,8 @@ import { toast } from "sonner";
 import {
   AlertTriangle,
   ChevronLeft,
+  ChevronDown,
+  ChevronUp,
   Copy,
   Check,
   RotateCcw,
@@ -132,6 +134,9 @@ import { InningLogTimelineCard } from "./_components/InningLogTimelineCard";
 type ReportSourceMode = "match" | "free";
 type MatchAccessMode = "edit" | "view";
 type WorkspaceTab = "pad" | "lineup" | "preview" | "timeline" | "setup";
+
+// 上部スコアボード折りたたみ状態の保存キー（チームデータを含まない端末ローカルの表示設定）
+const SCOREBOARD_COLLAPSED_STORAGE_KEY = "iscore:news-generator:scoreboard-collapsed";
 
 interface CallerReporterInfo {
   memberName: string | null;
@@ -648,6 +653,28 @@ function LiffNewsGeneratorContent() {
   const [matchAccessMode, setMatchAccessMode] =
     useState<MatchAccessMode>("edit");
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("pad");
+  // 上部スコアボードの折りたたみ（1行サマリー表示）。端末ごとに localStorage で記憶
+  const [isScoreboardCollapsed, setIsScoreboardCollapsed] = useState(false);
+  useEffect(() => {
+    try {
+      setIsScoreboardCollapsed(
+        localStorage.getItem(SCOREBOARD_COLLAPSED_STORAGE_KEY) === "1"
+      );
+    } catch {
+      // localStorage 不可環境では既定（展開）のまま
+    }
+  }, []);
+  const toggleScoreboardCollapsed = () => {
+    setIsScoreboardCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(SCOREBOARD_COLLAPSED_STORAGE_KEY, next ? "1" : "0");
+      } catch {
+        // 保存失敗は無視（表示切替のみ反映）
+      }
+      return next;
+    });
+  };
 
   const [callerReporter, setCallerReporter] = useState<CallerReporterInfo>({
     memberName: null,
@@ -4285,14 +4312,51 @@ function LiffNewsGeneratorContent() {
             </button>
           </div>
 
-          {/* 3段目: 上部固定インタラクティブ・スコアボード（入力・速報 / 経過タブで常時固定表示） */}
-          {(activeTab === "pad" || activeTab === "timeline") && (
+          {/* 3段目: 上部固定インタラクティブ・スコアボード（入力・速報 / 経過タブで常時固定表示・1行サマリーへ折りたたみ可） */}
+          {(activeTab === "pad" || activeTab === "timeline") &&
+            (isScoreboardCollapsed ? (
+            <button
+              type="button"
+              onClick={toggleScoreboardCollapsed}
+              aria-expanded={false}
+              title="タップでスコアボードを展開"
+              className="w-full h-7 px-2 rounded-lg border border-slate-800 bg-slate-950 hover:bg-slate-900 flex items-center justify-between gap-2 cursor-pointer active:scale-[0.99]"
+            >
+              <span className="flex items-center gap-1.5 min-w-0">
+                <span className="px-1.5 py-0.5 rounded bg-primary text-white text-[10px] font-black shrink-0">
+                  {doc.activeInning}回{doc.activeIsBottom ? "裏" : "表"}
+                </span>
+                <span className="text-[10.5px] font-black text-slate-100 truncate">
+                  {doc.firstTeamShortName}
+                </span>
+                <span className="font-mono text-[12px] font-black text-amber-400 shrink-0">
+                  {scoreboardSummary.firstTotal} - {scoreboardSummary.secondTotal}
+                </span>
+                <span className="text-[10.5px] font-black text-slate-100 truncate">
+                  {doc.secondTeamShortName}
+                </span>
+              </span>
+              <span className="inline-flex items-center gap-0.5 text-[9.5px] font-black text-slate-400 shrink-0">
+                <span>スコア表</span>
+                <ChevronDown className="w-3.5 h-3.5" />
+              </span>
+            </button>
+          ) : (
             <div className="rounded-lg border border-slate-800 bg-slate-950 overflow-x-auto">
               <table className="w-full text-center font-mono text-[10.5px] border-collapse">
                 <thead>
                   <tr className="border-b border-slate-800 text-[9px] text-slate-400">
-                    <th className="py-0.5 px-2 text-left font-sans font-black min-w-[56px]">
-                      TEAM
+                    <th className="p-0 text-left font-sans font-black min-w-[56px]">
+                      <button
+                        type="button"
+                        onClick={toggleScoreboardCollapsed}
+                        aria-expanded={true}
+                        title="スコアボードを1行に折りたたむ"
+                        className="w-full py-0.5 px-2 inline-flex items-center gap-0.5 text-slate-400 hover:text-white cursor-pointer"
+                      >
+                        <ChevronUp className="w-3 h-3 shrink-0" />
+                        <span>TEAM</span>
+                      </button>
                     </th>
                     {Array.from(
                       { length: scoreboardSummary.maxInning },
@@ -4394,7 +4458,7 @@ function LiffNewsGeneratorContent() {
                 </tbody>
               </table>
             </div>
-          )}
+          ))}
         </section>
 
         {isReadOnlyViewer &&

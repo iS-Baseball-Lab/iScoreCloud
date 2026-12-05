@@ -1729,6 +1729,17 @@ export function LiveAtBatPadCard({
   const handleRecordAtBat = () => {
     if (readOnly || !finalPlayText) return;
 
+    // 確定の手応え（画面を見なくても入力できたと分かる軽い振動。得点・3アウト時は2回）
+    try {
+      if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+        navigator.vibrate(
+          totalPreviewRunsScored > 0 || finalOutsAfter >= 3 ? [18, 60, 18] : 15
+        );
+      }
+    } catch {
+      // Vibration API 非対応・ブロック時は無視
+    }
+
     const isPitchTrackingActive =
       pendingPitches.length > 0 ||
       editingEntryRecordedPitches > 0 ||
@@ -3200,7 +3211,7 @@ export function LiveAtBatPadCard({
             CENTER ZONE: 可変伸縮する速報ライブモニター（余白をフル活用・外枠スクロール0）
            ════════════════════════════════════════════════════════════════ */}
         <div className="flex-1 min-h-0 flex flex-col bg-slate-900 text-slate-100 overflow-hidden">
-          {/* モニター上部固定バー: 表示切替 ＆ ワンタップコピー・LINE送信 */}
+          {/* モニター上部固定バー: 表示切替 ＋ 攻守・得点（コピー・LINE送信は全文タブに集約） */}
           <div className="shrink-0 px-2.5 py-1 bg-slate-950 border-b border-slate-800 flex items-center justify-between gap-1.5">
             <div className="flex items-center gap-1 min-w-0">
               <button
@@ -3229,10 +3240,22 @@ export function LiveAtBatPadCard({
               </button>
 
               {monitorMode === "inning" ? (
-                <span className="ml-1 font-mono text-[10.5px] font-black text-amber-300 truncate">
-                  得点{Math.max(0, autoSituation.runs + pendingScoreDelta)} ｜{" "}
-                  {liveFirstTotal}-{liveSecondTotal}
-                </span>
+                <>
+                  <span
+                    className={cn(
+                      "ml-0.5 px-1.5 py-0.5 rounded text-[9.5px] font-black shrink-0",
+                      isMyAttack
+                        ? "bg-rose-600 text-white"
+                        : "bg-sky-700 text-white"
+                    )}
+                  >
+                    {isMyAttack ? "攻撃" : "守備"}
+                  </span>
+                  <span className="ml-0.5 font-mono text-[10.5px] font-black text-amber-300 truncate">
+                    得点{Math.max(0, autoSituation.runs + pendingScoreDelta)} ｜{" "}
+                    {liveFirstTotal}-{liveSecondTotal}
+                  </span>
+                </>
               ) : (
                 onChangeOutputMode && (
                   <div className="flex items-center gap-0.5 ml-0.5 bg-slate-900 rounded-md p-0.5 border border-slate-800 shrink-0">
@@ -3262,41 +3285,18 @@ export function LiveAtBatPadCard({
               )}
             </div>
 
+            {/* 右端: 試合終了出力ON表示 ＋ 全文タブへのショートカット（コピー・LINE送信は全文タブに集約） */}
             <div className="flex items-center gap-1 shrink-0">
-              {onCopyText && (
-                <button
-                  type="button"
-                  onClick={onCopyText}
-                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 text-[10px] font-black cursor-pointer active:scale-95"
-                >
-                  {copied ? (
-                    <>
-                      <Check className="w-3 h-3 text-emerald-400" />
-                      <span className="text-emerald-300">コピー済</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="w-3 h-3 text-sky-400" />
-                      <span>コピー</span>
-                    </>
-                  )}
-                </button>
-              )}
-              {onShareLine && (
-                <button
-                  type="button"
-                  onClick={onShareLine}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#06C755] hover:bg-[#05b34c] text-white text-[10px] font-black cursor-pointer active:scale-95"
-                >
-                  <Share2 className="w-3 h-3" />
-                  <span>LINE送信</span>
-                </button>
+              {doc.isGameFinished && (
+                <span className="px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[9.5px] font-black">
+                  終了ON
+                </span>
               )}
               {onOpenFullPreview && (
                 <button
                   type="button"
                   onClick={onOpenFullPreview}
-                  title="全文・出力形式の手直し画面を開く"
+                  title="全文タブ（コピー・LINE送信・手直し）を開く"
                   className="inline-flex items-center justify-center w-6 h-6 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 cursor-pointer"
                 >
                   <FileText className="w-3 h-3" />
@@ -3348,25 +3348,9 @@ export function LiveAtBatPadCard({
           >
             {monitorMode === "inning" ? (
               <div className="space-y-0.5 font-sans text-[11.5px] leading-snug">
-                <div className="flex items-center justify-between gap-2 text-[10px] font-black text-slate-400 pb-0.5">
-                  <span>
-                    {doc.activeInning}回{doc.activeIsBottom ? "裏" : "表"}（
-                    {isMyAttack ? "自チーム攻撃" : "相手攻撃"}）
-                    {currentInningLines.length > 0 &&
-                      (isPadEditMode
-                        ? " ｜ 選択行をパッドで再入力・修正中"
-                        : " ｜ 行タップでパッド再入力")}
-                  </span>
-                  {doc.isGameFinished && (
-                    <span className="px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[9.5px] font-black">
-                      試合終了出力ON
-                    </span>
-                  )}
-                </div>
-
                 {currentInningLines.length === 0 && !previewLine ? (
                   <p className="text-[11px] font-bold text-slate-400 py-1">
-                    下のボタンを選択（長押し・スライドで重盗や手前/ライン際等も選択可）➔「記録確定」
+                    下のボタンを選択（長押し・スライドで重盗や手前/ライン際等も選択可）➔「記録確定」。記録した行はタップで再入力できます
                   </p>
                 ) : (
                   currentInningLines.map((line) => {
