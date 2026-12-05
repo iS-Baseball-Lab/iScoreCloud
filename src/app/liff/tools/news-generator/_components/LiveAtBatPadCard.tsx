@@ -172,8 +172,129 @@ interface LiveAtBatPadCardProps {
   onOpenReactionPresetSetup?: (side?: "attack" | "defense") => void;
 }
 
-const INFIELD_DIRECTIONS = ["投", "捕", "一", "二", "三", "遊"] as const;
-const OUTFIELD_DIRECTIONS = ["左", "左中", "中", "右中", "右"] as const;
+type DirectionZone = "outfield" | "infield" | "battery";
+
+interface DirectionPadItem {
+  dir: string;
+  posNumber?: string;
+  zone: DirectionZone;
+  popupTitle: string;
+  colClassName?: string;
+}
+
+const OUTFIELD_DIRECTION_ROW: ReadonlyArray<DirectionPadItem> = [
+  {
+    dir: "左",
+    posNumber: "7",
+    zone: "outfield",
+    popupTitle: "外野方向「左」の詳細（手前・ライン際・越え）",
+  },
+  {
+    dir: "左中",
+    zone: "outfield",
+    popupTitle: "外野方向「左中」の詳細（破る・浅め・深め）",
+  },
+  {
+    dir: "中",
+    posNumber: "8",
+    zone: "outfield",
+    popupTitle: "外野方向「中」の詳細（手前・越え・浅め）",
+  },
+  {
+    dir: "右中",
+    zone: "outfield",
+    popupTitle: "外野方向「右中」の詳細（破る・浅め・深め）",
+  },
+  {
+    dir: "右",
+    posNumber: "9",
+    zone: "outfield",
+    popupTitle: "外野方向「右」の詳細（手前・ライン際・越え）",
+  },
+];
+
+const INFIELD_UPPER_DIRECTION_ROW: ReadonlyArray<DirectionPadItem> = [
+  {
+    dir: "遊",
+    posNumber: "6",
+    zone: "infield",
+    popupTitle: "打球方向「遊」の詳細（三遊間・二遊間・強襲）",
+    colClassName: "col-start-2 col-span-3",
+  },
+  {
+    dir: "投",
+    posNumber: "1",
+    zone: "battery",
+    popupTitle: "打球方向「投」の詳細（強襲・前・一/三塁側）",
+    colClassName: "col-start-5 col-span-4",
+  },
+  {
+    dir: "二",
+    posNumber: "4",
+    zone: "infield",
+    popupTitle: "打球方向「二」の詳細（一二間・二遊間・強襲）",
+    colClassName: "col-start-9 col-span-3",
+  },
+];
+
+const INFIELD_LOWER_DIRECTION_ROW: ReadonlyArray<DirectionPadItem> = [
+  {
+    dir: "三",
+    posNumber: "5",
+    zone: "infield",
+    popupTitle: "打球方向「三」の詳細（三線・三遊間・前・強襲）",
+    colClassName: "col-start-1 col-span-3",
+  },
+  {
+    dir: "捕",
+    posNumber: "2",
+    zone: "battery",
+    popupTitle: "打球方向「捕」の詳細（捕前・捕邪）",
+    colClassName: "col-start-5 col-span-4",
+  },
+  {
+    dir: "一",
+    posNumber: "3",
+    zone: "infield",
+    popupTitle: "打球方向「一」の詳細（一線・一二間・強襲）",
+    colClassName: "col-start-10 col-span-3",
+  },
+];
+
+function getDirectionPadToneClass(
+  zone: DirectionZone,
+  isSelected: boolean
+): string {
+  switch (zone) {
+    case "outfield":
+      return isSelected
+        ? "bg-emerald-600 text-white border-emerald-700 shadow-2xs ring-2 ring-emerald-300 dark:ring-emerald-400/60"
+        : "bg-emerald-50 dark:bg-emerald-950/85 text-emerald-950 dark:text-emerald-100 border-emerald-500/45 hover:bg-emerald-100 dark:hover:bg-emerald-900/80";
+    case "infield":
+      return isSelected
+        ? "bg-amber-600 text-white border-amber-700 shadow-2xs ring-2 ring-amber-300 dark:ring-amber-400/60"
+        : "bg-amber-50 dark:bg-amber-950/80 text-amber-950 dark:text-amber-100 border-amber-500/45 hover:bg-amber-100 dark:hover:bg-amber-900/80";
+    case "battery":
+      return isSelected
+        ? "bg-sky-600 text-white border-sky-700 shadow-2xs ring-2 ring-sky-300 dark:ring-sky-400/60"
+        : "bg-sky-50 dark:bg-sky-950/85 text-sky-950 dark:text-sky-100 border-sky-500/45 hover:bg-sky-100 dark:hover:bg-sky-900/80";
+  }
+}
+
+function getDirectionHintDotClass(
+  zone: DirectionZone,
+  isSelected: boolean
+): string {
+  if (isSelected) return "text-white/85";
+  switch (zone) {
+    case "outfield":
+      return "text-emerald-700/65 dark:text-emerald-300/70";
+    case "infield":
+      return "text-amber-700/65 dark:text-amber-300/70";
+    case "battery":
+      return "text-sky-700/65 dark:text-sky-300/70";
+  }
+}
 
 const DIRECTION_FLICK_OPTIONS: Record<
   string,
@@ -3857,6 +3978,48 @@ export function LiveAtBatPadCard({
     );
   };
 
+  const renderDirectionPadButton = (item: DirectionPadItem) => {
+    const isSelected =
+      selectedDirection !== "" &&
+      (selectedDirectionAnchor
+        ? selectedDirectionAnchor === item.dir
+        : selectedDirection === item.dir);
+    const showPosNumber =
+      Boolean(item.posNumber) && !(isSelected && selectedDirection !== item.dir);
+
+    return (
+      <FlickPadButton
+        key={item.dir}
+        label={item.dir}
+        activeLabel={isSelected ? selectedDirection : null}
+        isSelected={isSelected}
+        popupTitle={item.popupTitle}
+        options={DIRECTION_FLICK_OPTIONS[item.dir] || []}
+        onShortTap={() => selectDirection(item.dir)}
+        onSelectOption={(opt) => selectDirection(item.dir, opt.value)}
+        contextKey={padContextKey}
+        leadingIcon={
+          showPosNumber ? (
+            <span
+              className={cn(
+                "text-[9px] font-mono font-black leading-none shrink-0",
+                isSelected ? "text-white/85" : "opacity-60"
+              )}
+            >
+              {item.posNumber}
+            </span>
+          ) : undefined
+        }
+        hintDotClassName={getDirectionHintDotClass(item.zone, isSelected)}
+        className={cn(
+          "h-[27px] px-1 rounded-lg border text-xs font-black transition-all cursor-pointer active:scale-95 flex items-center justify-center gap-0.5",
+          item.colClassName,
+          getDirectionPadToneClass(item.zone, isSelected)
+        )}
+      />
+    );
+  };
+
   return (
     <>
       <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
@@ -5007,62 +5170,63 @@ export function LiveAtBatPadCard({
 
           {/* ③ 片手親指キーパッド（全主要ボタンで長押しフリック選択に対応！） */}
           <div className="space-y-1">
-            {/* 打球方向（内野6列 ＋ 外野5列） */}
-            <div className="grid grid-cols-6 gap-1">
-              {INFIELD_DIRECTIONS.map((dir) => {
-                const isSelected =
-                  selectedDirection !== "" &&
-                  (selectedDirectionAnchor
-                    ? selectedDirectionAnchor === dir
-                    : selectedDirection === dir);
-                return (
-                  <FlickPadButton
-                    key={dir}
-                    label={dir}
-                    activeLabel={isSelected ? selectedDirection : null}
-                    isSelected={isSelected}
-                    popupTitle={`打球方向「${dir}」の詳細（前・線・間・強襲）`}
-                    options={DIRECTION_FLICK_OPTIONS[dir] || []}
-                    onShortTap={() => selectDirection(dir)}
-                    onSelectOption={(opt) => selectDirection(dir, opt.value)}
-                    contextKey={padContextKey}
-                    className={cn(
-                      "h-[30px] px-0.5 rounded-lg border text-xs font-black transition-all cursor-pointer active:scale-95 flex items-center justify-center",
-                      isSelected
-                        ? "bg-primary text-primary-foreground border-primary shadow-2xs"
-                        : "bg-muted/65 text-foreground border-border hover:bg-muted"
-                    )}
-                  />
-                );
-              })}
-            </div>
-            <div className="grid grid-cols-5 gap-1">
-              {OUTFIELD_DIRECTIONS.map((dir) => {
-                const isSelected =
-                  selectedDirection !== "" &&
-                  (selectedDirectionAnchor
-                    ? selectedDirectionAnchor === dir
-                    : selectedDirection === dir);
-                return (
-                  <FlickPadButton
-                    key={dir}
-                    label={dir}
-                    activeLabel={isSelected ? selectedDirection : null}
-                    isSelected={isSelected}
-                    popupTitle={`外野方向「${dir}」の詳細（手前・ライン際・越え）`}
-                    options={DIRECTION_FLICK_OPTIONS[dir] || []}
-                    onShortTap={() => selectDirection(dir)}
-                    onSelectOption={(opt) => selectDirection(dir, opt.value)}
-                    contextKey={padContextKey}
-                    className={cn(
-                      "h-[30px] px-0.5 rounded-lg border text-xs font-black transition-all cursor-pointer active:scale-95 flex items-center justify-center",
-                      isSelected
-                        ? "bg-primary text-primary-foreground border-primary shadow-2xs"
-                        : "bg-muted/65 text-foreground border-border hover:bg-muted"
-                    )}
-                  />
-                );
-              })}
+            {/* 打球方向（バックネット裏視点の球場ダイヤモンド配置：上段 外野[緑] ／ 中段 遊・投・二 ／ 下段 三・捕・一） */}
+            <div className="relative rounded-xl border border-emerald-600/25 dark:border-emerald-500/30 bg-emerald-50/55 dark:bg-emerald-950/25 p-1 overflow-hidden">
+              <svg
+                aria-hidden="true"
+                viewBox="0 0 320 97"
+                preserveAspectRatio="none"
+                className="pointer-events-none absolute inset-0 w-full h-full"
+              >
+                <path
+                  d="M 8 18 Q 160 -2 312 18"
+                  fill="none"
+                  stroke="rgba(5, 150, 105, 0.22)"
+                  strokeWidth="1.2"
+                />
+                <line
+                  x1="160"
+                  y1="92"
+                  x2="8"
+                  y2="14"
+                  stroke="rgba(16, 185, 129, 0.25)"
+                  strokeWidth="1.2"
+                />
+                <line
+                  x1="160"
+                  y1="92"
+                  x2="312"
+                  y2="14"
+                  stroke="rgba(16, 185, 129, 0.25)"
+                  strokeWidth="1.2"
+                />
+                <polygon
+                  points="160,34 264,72 160,92 56,72"
+                  fill="rgba(217, 119, 6, 0.09)"
+                  stroke="rgba(217, 119, 6, 0.24)"
+                  strokeWidth="1.2"
+                />
+                <ellipse
+                  cx="160"
+                  cy="52"
+                  rx="18"
+                  ry="8"
+                  fill="rgba(14, 165, 233, 0.10)"
+                  stroke="rgba(14, 165, 233, 0.22)"
+                  strokeWidth="1"
+                />
+              </svg>
+              <div className="relative z-10 space-y-1">
+                <div className="grid grid-cols-5 gap-1">
+                  {OUTFIELD_DIRECTION_ROW.map(renderDirectionPadButton)}
+                </div>
+                <div className="grid grid-cols-12 gap-1">
+                  {INFIELD_UPPER_DIRECTION_ROW.map(renderDirectionPadButton)}
+                </div>
+                <div className="grid grid-cols-12 gap-1">
+                  {INFIELD_LOWER_DIRECTION_ROW.map(renderDirectionPadButton)}
+                </div>
+              </div>
             </div>
 
             {/* Row A: アウト系（6列） */}
