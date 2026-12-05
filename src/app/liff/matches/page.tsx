@@ -1957,6 +1957,7 @@ function MatchesContent() {
       bottomTotalErrors: isSecond
         ? activeDetailMatch.myErrors ?? 0
         : activeDetailMatch.opponentErrors ?? 0,
+      isMatchLive: activeDetailMatch.status === "live",
     };
   }, [activeDetailMatch, scoreTeamName]);
 

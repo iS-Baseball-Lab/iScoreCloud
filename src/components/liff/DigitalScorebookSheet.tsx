@@ -4310,6 +4310,7 @@ export function DigitalScorebookSheet({
             const botVal = matchMeta.bottomInningScores[idx];
             const lastPlayedTopIdx = matchMeta.topInningScores.length - 1;
             const isWalkOffOrX =
+              !matchMeta.isMatchLive &&
               lastPlayedTopIdx >= 0 &&
               idx === lastPlayedTopIdx &&
               botVal === undefined &&
@@ -5084,7 +5085,7 @@ export function DigitalScorebookSheet({
           {
             label: "残塁 (LOB)",
             getInningVal: (s: CompiledScorebookSheetModel["inningSummaries"][number]) =>
-              s.hasData ? String(s.leftOnBase) : "-",
+              s.hasData && !s.isInProgress ? String(s.leftOnBase) : "-",
             highlight: false,
           },
           {

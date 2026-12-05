@@ -2159,6 +2159,22 @@ export function buildLiveScorebookPreviewBundle(params: {
   const bottomTeamName =
     workingDoc.battingOrder === "first" ? oppTeamLabel : myTeamLabel;
 
+  const trimPlayedInningScores = (
+    scores: ReadonlyArray<number | null>
+  ): number[] => {
+    let lastPlayedIdx = -1;
+    for (let i = scores.length - 1; i >= 0; i -= 1) {
+      if (scores[i] !== null && scores[i] !== undefined) {
+        lastPlayedIdx = i;
+        break;
+      }
+    }
+    if (lastPlayedIdx < 0) return [];
+    return scores
+      .slice(0, lastPlayedIdx + 1)
+      .map((r) => (typeof r === "number" ? r : 0));
+  };
+
   const matchMeta: ScorebookMatchHeaderMeta = {
     matchId: workingDoc.matchId || "live-report-preview",
     date: workingDoc.dateText || "",
@@ -2169,19 +2185,70 @@ export function buildLiveScorebookPreviewBundle(params: {
     topTeamName,
     bottomTeamName,
     scheduledInnings: workingDoc.regulationInnings || 7,
-    topInningScores: scoreboard.firstInningScores.map((r) =>
-      r !== null ? r : 0
-    ),
-    bottomInningScores: scoreboard.secondInningScores.map((r) =>
-      r !== null ? r : 0
-    ),
+    topInningScores: trimPlayedInningScores(scoreboard.firstInningScores),
+    bottomInningScores: trimPlayedInningScores(scoreboard.secondInningScores),
     topTotalRuns: scoreboard.firstTotal,
     bottomTotalRuns: scoreboard.secondTotal,
     topTotalHits: draft.topStructure.totalHits,
     bottomTotalHits: draft.bottomStructure.totalHits,
     topTotalErrors: draft.topStructure.totalErrors,
     bottomTotalErrors: draft.bottomStructure.totalErrors,
+    isMatchLive: !workingDoc.isGameFinished,
   };
+
+  const toHalfRank = (inning: number, isBottom: boolean): number =>
+    inning * 2 + (isBottom ? 1 : 0);
+  const topInProgressInnings: number[] = [];
+  const bottomInProgressInnings: number[] = [];
+  if (!workingDoc.isGameFinished) {
+    const activeRank = toHalfRank(
+      workingDoc.activeInning || 1,
+      Boolean(workingDoc.activeIsBottom)
+    );
+    let latestPlayedRank = -1;
+    const candidateHalves: Array<{ inning: number; isBottom: boolean }> = [
+      {
+        inning: workingDoc.activeInning || 1,
+        isBottom: Boolean(workingDoc.activeIsBottom),
+      },
+    ];
+    for (const h of workingDoc.halfInnings) {
+      if (h.entries.length > 0 || h.manualRunsOverride !== null) {
+        latestPlayedRank = Math.max(
+          latestPlayedRank,
+          toHalfRank(h.inning, h.isBottom)
+        );
+        candidateHalves.push({ inning: h.inning, isBottom: h.isBottom });
+      }
+    }
+    if (isPitchesOnlyCase && pendingInput) {
+      latestPlayedRank = Math.max(
+        latestPlayedRank,
+        toHalfRank(pendingInput.inning, pendingInput.isBottom)
+      );
+      candidateHalves.push({
+        inning: pendingInput.inning,
+        isBottom: pendingInput.isBottom,
+      });
+    }
+    const topSet = new Set<number>();
+    const bottomSet = new Set<number>();
+    for (const ch of candidateHalves) {
+      const rank = toHalfRank(ch.inning, ch.isBottom);
+      if (
+        rank >= activeRank ||
+        (latestPlayedRank >= 0 && rank >= latestPlayedRank)
+      ) {
+        if (ch.isBottom) {
+          bottomSet.add(ch.inning);
+        } else {
+          topSet.add(ch.inning);
+        }
+      }
+    }
+    topInProgressInnings.push(...topSet);
+    bottomInProgressInnings.push(...bottomSet);
+  }
 
   const topModel = compileScorebookSheetModel(
     draft.topStructure,
@@ -2190,6 +2257,7 @@ export function buildLiveScorebookPreviewBundle(params: {
     {
       opponentAtBats: draft.bottomAtBats,
       opponentStructure: draft.bottomStructure,
+      inProgressInnings: topInProgressInnings,
     }
   );
   const bottomModel = compileScorebookSheetModel(
@@ -2199,6 +2267,7 @@ export function buildLiveScorebookPreviewBundle(params: {
     {
       opponentAtBats: draft.topAtBats,
       opponentStructure: draft.topStructure,
+      inProgressInnings: bottomInProgressInnings,
     }
   );
 

@@ -63,6 +63,8 @@ export interface ScorebookMatchHeaderMeta {
   bottomTotalHits: number;
   topTotalErrors: number;
   bottomTotalErrors: number;
+  /** 試合進行中（未終了）のライブ表示か。true の場合は途中の勝敗/完投/完封自動判定や途中回「x」表記を抑止 */
+  isMatchLive?: boolean;
 }
 
 export type BaseSegmentIndex = 1 | 2 | 3 | 4;
@@ -181,6 +183,8 @@ export interface CompiledInningSummary {
   leftOnBase: number;
   plateAppearances: number;
   hasData: boolean;
+  /** 攻撃進行中（3アウト未到達・試合未終了）のイニングか */
+  isInProgress?: boolean;
 }
 
 export interface CompiledBatterStatValues {
@@ -283,6 +287,8 @@ export interface CompiledPitcherTotals {
 export interface ScorebookDefenseContext {
   opponentAtBats: ScorebookV2AtBat[];
   opponentStructure?: ScorebookSheetStructure | null;
+  /** 試合進行中でまだ3アウト未到達のイニング番号一覧（該当回が3アウト未満の間は残塁マーク・残塁数を付与しない） */
+  inProgressInnings?: ReadonlyArray<number>;
 }
 
 export interface CompiledScorebookSheetModel {
@@ -618,6 +624,9 @@ export function compileScorebookSheetModel(
   const fieldingTeamName = isTop
     ? matchMeta.bottomTeamName
     : matchMeta.topTeamName;
+  const inProgressInningSet = new Set<number>(
+    defenseContext?.inProgressInnings ?? []
+  );
 
   // 1. 打順行（標準紙面に合わせて最低10番まで表示、全員打ち等で11人以上なら自動拡張）を構築
   const maxOrder = Math.max(
@@ -1046,6 +1055,10 @@ export function compileScorebookSheetModel(
       const hasNonZeroMeta = Boolean(
         innMeta && ((innMeta.runs ?? 0) > 0 || (innMeta.hits ?? 0) > 0)
       );
+      const hasData =
+        (typeof fallbackScore === "number" && fallbackScore >= 0) ||
+        inn <= maxPlayedInning ||
+        hasNonZeroMeta;
       inningSummaries.push({
         inning: inn,
         runs:
@@ -1058,10 +1071,10 @@ export function compileScorebookSheetModel(
         walksHbp: 0,
         leftOnBase: 0,
         plateAppearances: 0,
-        hasData:
-          (typeof fallbackScore === "number" && fallbackScore >= 0) ||
-          inn <= maxPlayedInning ||
-          hasNonZeroMeta,
+        hasData,
+        ...(hasData && inProgressInningSet.has(inn)
+          ? { isInProgress: true }
+          : {}),
       });
       continue;
     }
@@ -1906,43 +1919,51 @@ export function compileScorebookSheetModel(
         if (snap.isInningOver) {
           cell.isInningEndCell = true;
         }
+        const isLiveUnfinishedHalf =
+          !snap.isInningOver && inProgressInningSet.has(inn);
         if (!inningLobAndSummaryRecorded) {
           inningLobAndSummaryRecorded = true;
-          // 残塁走者マーク (ℓ) 付与 ＆ 個人残塁 (leftOnBase) 計上
+          // 残塁走者マーク (ℓ) 付与 ＆ 個人残塁 (leftOnBase) 計上（進行中の3アウト未満イニングは保留）
           let lobCount = 0;
-          for (const bKey of ["3B", "2B", "1B"] as const) {
-            const strandedKey = nextOrigins[bKey];
-            const strandedRunner = snap.basesAfterPlay[bKey];
-            if (strandedKey && cellsByKey[strandedKey]) {
-              cellsByKey[strandedKey].isResidual = true;
-              cellsByKey[strandedKey].residualBase = bKey;
-              lobCount += 1;
-              const lobOrder =
-                strandedRunner?.battingOrder ||
-                cellsByKey[strandedKey].battingOrder;
-              if (lobOrder > 0) {
-                const lobSubIdx = resolveSubRowIdxForPlayer(
-                  lobOrder,
-                  strandedRunner?.playerId,
-                  strandedRunner?.name,
-                  inn
-                );
-                applyStatMutation(lobOrder, lobSubIdx, (t) => {
-                  t.leftOnBase += 1;
-                });
-              }
-            } else if (strandedRunner) {
-              lobCount += 1;
-              if (strandedRunner.battingOrder > 0) {
-                const lobSubIdx = resolveSubRowIdxForPlayer(
-                  strandedRunner.battingOrder,
-                  strandedRunner.playerId,
-                  strandedRunner.name,
-                  inn
-                );
-                applyStatMutation(strandedRunner.battingOrder, lobSubIdx, (t) => {
-                  t.leftOnBase += 1;
-                });
+          if (!isLiveUnfinishedHalf) {
+            for (const bKey of ["3B", "2B", "1B"] as const) {
+              const strandedKey = nextOrigins[bKey];
+              const strandedRunner = snap.basesAfterPlay[bKey];
+              if (strandedKey && cellsByKey[strandedKey]) {
+                cellsByKey[strandedKey].isResidual = true;
+                cellsByKey[strandedKey].residualBase = bKey;
+                lobCount += 1;
+                const lobOrder =
+                  strandedRunner?.battingOrder ||
+                  cellsByKey[strandedKey].battingOrder;
+                if (lobOrder > 0) {
+                  const lobSubIdx = resolveSubRowIdxForPlayer(
+                    lobOrder,
+                    strandedRunner?.playerId,
+                    strandedRunner?.name,
+                    inn
+                  );
+                  applyStatMutation(lobOrder, lobSubIdx, (t) => {
+                    t.leftOnBase += 1;
+                  });
+                }
+              } else if (strandedRunner) {
+                lobCount += 1;
+                if (strandedRunner.battingOrder > 0) {
+                  const lobSubIdx = resolveSubRowIdxForPlayer(
+                    strandedRunner.battingOrder,
+                    strandedRunner.playerId,
+                    strandedRunner.name,
+                    inn
+                  );
+                  applyStatMutation(
+                    strandedRunner.battingOrder,
+                    lobSubIdx,
+                    (t) => {
+                      t.leftOnBase += 1;
+                    }
+                  );
+                }
               }
             }
           }
@@ -1960,6 +1981,7 @@ export function compileScorebookSheetModel(
             leftOnBase: lobCount,
             plateAppearances: innPa,
             hasData: true,
+            ...(isLiveUnfinishedHalf ? { isInProgress: true } : {}),
           });
         }
 
@@ -3044,30 +3066,33 @@ function compilePitcherRows(
     activeAccEntries.reduce((s, e) => s + e.p.runsAllowed, 0)
   );
 
-  const decisionEval = evaluateMatchPitcherDecisions({
-    isMyTeamBatFirst: pitchingSideIsBatFirst,
-    scheduledInnings: matchMeta.scheduledInnings || 7,
-    myFinalScore: pitchingSideFinalScore,
-    opponentFinalScore: battingSideFinalScore,
-    myInningScores: pitchingSideInningScores,
-    opponentInningScores: battingSideInningScores,
-    pitchers: activeAccEntries.map(({ p, origIdx }, idx) => ({
-      pitcherKey: String(origIdx),
-      pitcherName: p.name,
-      order: idx + 1,
-      outsRecorded: p.outsRecorded,
-      runsAllowed: p.runsAllowed,
-      earnedRunsAllowed: p.earnedRuns,
-      hitsAllowed: p.hitsAllowed,
-      walksAllowed: p.walks,
-      manualDecision: p.manualDecision,
-    })),
-    defenseInnings: defenseInningsChronology,
-  });
+  const suppressLiveDecisions = Boolean(matchMeta.isMatchLive);
+  const decisionEval = suppressLiveDecisions
+    ? null
+    : evaluateMatchPitcherDecisions({
+        isMyTeamBatFirst: pitchingSideIsBatFirst,
+        scheduledInnings: matchMeta.scheduledInnings || 7,
+        myFinalScore: pitchingSideFinalScore,
+        opponentFinalScore: battingSideFinalScore,
+        myInningScores: pitchingSideInningScores,
+        opponentInningScores: battingSideInningScores,
+        pitchers: activeAccEntries.map(({ p, origIdx }, idx) => ({
+          pitcherKey: String(origIdx),
+          pitcherName: p.name,
+          order: idx + 1,
+          outsRecorded: p.outsRecorded,
+          runsAllowed: p.runsAllowed,
+          earnedRunsAllowed: p.earnedRuns,
+          hitsAllowed: p.hitsAllowed,
+          walksAllowed: p.walks,
+          manualDecision: p.manualDecision,
+        })),
+        defenseInnings: defenseInningsChronology,
+      });
 
   const pitcherRows: CompiledPitcherRowStats[] = activeAccEntries.map(
     ({ p, origIdx }, idx) => {
-      const dec = decisionEval.byPitcherKey.get(String(origIdx));
+      const dec = decisionEval?.byPitcherKey.get(String(origIdx));
       return {
         order: idx + 1,
         name: p.name,
@@ -3134,8 +3159,8 @@ function compilePitcherRows(
     runsAllowed: pitcherRows.reduce((s, p) => s + p.runsAllowed, 0),
     earnedRuns: effectiveTeamEarned,
     individualEarnedRunsSum: totIndividualEarned,
-    teamShutout: decisionEval.teamShutout,
-    teamShutoutExplanation: decisionEval.teamShutoutExplanation,
+    teamShutout: decisionEval?.teamShutout ?? false,
+    teamShutoutExplanation: decisionEval?.teamShutoutExplanation,
     eraRegulationInnings,
     eraDisplay: formatRegulationEra(
       effectiveTeamEarned,

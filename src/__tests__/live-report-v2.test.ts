@@ -40,6 +40,9 @@ import {
   convertLiveReportToScorebookDraft,
   LIVE_PENDING_ATBAT_ID,
 } from "@/lib/liff/scorebook-live-converter";
+import { buildScorebookCellGuide } from "@/lib/liff/scorebook-cell-guide";
+import { compileScorebookSheetModel } from "@/lib/liff/scorebook-renderer-model";
+import { DEFAULT_TEAM_SCOREBOOK_SYMBOL_RULES } from "@/lib/liff/scorebook-symbol-rules";
 import type {
   LiveReportHalfInning,
   LiveReportPlayEntry,
@@ -1492,6 +1495,660 @@ describe("buildLiveScorebookPreviewBundle (リアルタイム清書スコアブ�
       isPendingPreview: false,
     });
     expect(res.topModel.totals.plateAppearances).toBe(0);
+  });
+
+  it("3アウト未満の進行中イニングでは残塁マーク(isResidual)・残塁数・解説モーダル残塁表記を付与しない（通常/LIVE/確定待・牽制除外を網羅検証）", () => {
+    const doc = createInitialLiveReportDocument({
+      myTeamName: "横浜ドリームズ",
+      opponentName: "湘南スターズ",
+      battingOrder: "first",
+    });
+    doc.activeInning = 1;
+    doc.activeIsBottom = false;
+    doc.isGameFinished = false;
+    doc.nextMyOrder = 3;
+    doc.halfInnings = [
+      {
+        inning: 1,
+        isBottom: false,
+        manualRunsOverride: null,
+        entries: [
+          makeBatterEntry({
+            id: "ab-1",
+            battingOrder: 1,
+            batterName: "1番打者",
+            playText: "レフト前ヒット",
+            outsAfter: 0,
+            runnersAfter: [1],
+            runsScored: 0,
+            pitches: ["ball", "in_play"],
+          }),
+          makeBatterEntry({
+            id: "ab-2",
+            battingOrder: 2,
+            batterName: "2番打者",
+            playText: "センターオーバー二塁打",
+            outsAfter: 0,
+            runnersAfter: [2, 3],
+            runsScored: 0,
+            pitches: ["strike", "in_play"],
+          }),
+        ],
+      },
+    ];
+
+    // (A) 確定済み2打席のみ（次打者待ち: pendingInput = null）
+    const resIdle = buildLiveScorebookPreviewBundle({
+      doc,
+      myTeamDisplayName: "横浜ドリームズ",
+      viewedInning: 1,
+      viewedIsBottom: false,
+      pendingInput: null,
+    });
+    const idleCell1 = resIdle.topModel.cellsByKey["1-1-1"]!;
+    const idleCell2 = resIdle.topModel.cellsByKey["1-1-2"]!;
+    expect(idleCell1.isResidual).toBe(false);
+    expect(idleCell1.residualBase).toBeUndefined();
+    expect(idleCell2.isResidual).toBe(false);
+    expect(idleCell2.residualBase).toBeUndefined();
+    expect(resIdle.topModel.totals.leftOnBase).toBe(0);
+    expect(resIdle.topModel.batterRows.every((r) => r.leftOnBase === 0)).toBe(
+      true
+    );
+    expect(resIdle.topModel.inningSummaries[0]?.hasData).toBe(true);
+    expect(resIdle.topModel.inningSummaries[0]?.isInProgress).toBe(true);
+    expect(resIdle.topModel.inningSummaries[0]?.leftOnBase).toBe(0);
+    const guideIdle1 = buildScorebookCellGuide(
+      idleCell1,
+      resIdle.topModel,
+      DEFAULT_TEAM_SCOREBOOK_SYMBOL_RULES
+    );
+    expect(
+      guideIdle1.diamondRows.some(
+        (r) => r.symbolText === "ℓ" || r.title.includes("残塁")
+      )
+    ).toBe(false);
+
+    // (B) 打席中投球・牽制のみ（LIVE）でも残塁を付けず、打者数・牽制除外も壊さない
+    const resLivePitches = buildLiveScorebookPreviewBundle({
+      doc,
+      myTeamDisplayName: "横浜ドリームズ",
+      viewedInning: 1,
+      viewedIsBottom: false,
+      pendingInput: {
+        inning: 1,
+        isBottom: false,
+        battingOrder: 3,
+        batterName: "3番打者",
+        playText: "",
+        outsBefore: 0,
+        outsAfter: 0,
+        runnersAfter: [2, 3],
+        runsScored: 0,
+        pitches: ["ball", "swinging_strike", "pickoff_1b"],
+      },
+    });
+    expect(resLivePitches.activeTarget?.badgeLabel).toBe("LIVE");
+    expect(resLivePitches.topModel.cellsByKey["1-1-1"]?.isResidual).toBe(false);
+    expect(resLivePitches.topModel.cellsByKey["1-1-2"]?.isResidual).toBe(false);
+    expect(resLivePitches.topModel.totals.leftOnBase).toBe(0);
+    expect(resLivePitches.topModel.inningSummaries[0]?.isInProgress).toBe(true);
+    expect(resLivePitches.topModel.pitcherTotals.battersFaced).toBe(2);
+    expect(resLivePitches.topModel.pitcherTotals.pitchesCount).toBe(6);
+
+    // (C) 結果選択済み・確定待（四球で無死満塁）でも3アウト未満なら残塁ゼロ
+    const resPendingWalk = buildLiveScorebookPreviewBundle({
+      doc,
+      myTeamDisplayName: "横浜ドリームズ",
+      viewedInning: 1,
+      viewedIsBottom: false,
+      pendingInput: {
+        inning: 1,
+        isBottom: false,
+        battingOrder: 3,
+        batterName: "3番打者",
+        playText: "四球",
+        outsBefore: 0,
+        outsAfter: 0,
+        runnersAfter: [1, 2, 3],
+        runsScored: 0,
+        resultCode: "walk",
+        pitches: ["ball", "ball", "ball", "ball"],
+      },
+    });
+    expect(resPendingWalk.activeTarget?.badgeLabel).toBe("確定待");
+    expect(resPendingWalk.topModel.cellsByKey["1-1-1"]?.isResidual).toBe(false);
+    expect(resPendingWalk.topModel.cellsByKey["1-1-2"]?.isResidual).toBe(false);
+    expect(resPendingWalk.topModel.cellsByKey["1-1-3"]?.isResidual).toBe(false);
+    expect(resPendingWalk.topModel.totals.leftOnBase).toBe(0);
+    expect(resPendingWalk.topModel.inningSummaries[0]?.isInProgress).toBe(true);
+  });
+
+  it("3アウト到達（確定待ち含む）の瞬間に残塁マーク・残塁数・イニング終了斜線・三者均衡が反映される", () => {
+    const doc = createInitialLiveReportDocument({
+      myTeamName: "横浜ドリームズ",
+      opponentName: "湘南スターズ",
+      battingOrder: "first",
+    });
+    doc.activeInning = 1;
+    doc.activeIsBottom = false;
+    doc.isGameFinished = false;
+    doc.nextMyOrder = 4;
+    doc.halfInnings = [
+      {
+        inning: 1,
+        isBottom: false,
+        manualRunsOverride: null,
+        entries: [
+          makeBatterEntry({
+            id: "ab-1",
+            battingOrder: 1,
+            batterName: "1番打者",
+            playText: "レフト前ヒット",
+            outsAfter: 0,
+            runnersAfter: [1],
+            runsScored: 0,
+          }),
+          makeBatterEntry({
+            id: "ab-2",
+            battingOrder: 2,
+            batterName: "2番打者",
+            playText: "空振り三振",
+            outsAfter: 1,
+            runnersAfter: [1],
+            runsScored: 0,
+          }),
+          makeBatterEntry({
+            id: "ab-3",
+            battingOrder: 3,
+            batterName: "3番打者",
+            playText: "センターフライ",
+            outsAfter: 2,
+            runnersAfter: [1],
+            runsScored: 0,
+          }),
+        ],
+      },
+    ];
+
+    const res = buildLiveScorebookPreviewBundle({
+      doc,
+      myTeamDisplayName: "横浜ドリームズ",
+      viewedInning: 1,
+      viewedIsBottom: false,
+      pendingInput: {
+        inning: 1,
+        isBottom: false,
+        battingOrder: 4,
+        batterName: "4番打者",
+        playText: "ショートゴロ",
+        outsBefore: 2,
+        outsAfter: 3,
+        runnersAfter: [],
+        runsScored: 0,
+        resultCode: "groundout",
+        battedDirection: "遊",
+        pitches: ["strike", "in_play"],
+      },
+    });
+
+    const runnerCell = res.topModel.cellsByKey["1-1-1"]!;
+    const outCell3 = res.topModel.cellsByKey["1-1-4"]!;
+    expect(runnerCell.isResidual).toBe(true);
+    expect(runnerCell.residualBase).toBe("1B");
+    expect(outCell3.outNumber).toBe(3);
+    expect(outCell3.isInningEndCell).toBe(true);
+    expect(res.topModel.totals.leftOnBase).toBe(1);
+    expect(res.topModel.inningSummaries[0]?.leftOnBase).toBe(1);
+    expect(res.topModel.inningSummaries[0]?.isInProgress).toBeFalsy();
+    expect(res.topModel.paBalanceVerified).toBe(true);
+    const guide = buildScorebookCellGuide(
+      runnerCell,
+      res.topModel,
+      DEFAULT_TEAM_SCOREBOOK_SYMBOL_RULES
+    );
+    expect(
+      guide.diamondRows.some(
+        (r) => r.symbolText === "ℓ" && r.title.includes("残塁")
+      )
+    ).toBe(true);
+  });
+
+  it("試合終了ON（サヨナラ・コールド等）では3アウト未満の最終回でも公式記録通り残塁マークが付与される", () => {
+    const doc = createInitialLiveReportDocument({
+      myTeamName: "横浜ドリームズ",
+      opponentName: "湘南スターズ",
+      battingOrder: "second",
+    });
+    doc.activeInning = 1;
+    doc.activeIsBottom = true;
+    doc.isGameFinished = true;
+    doc.halfInnings = [
+      {
+        inning: 1,
+        isBottom: false,
+        manualRunsOverride: null,
+        entries: [
+          makeBatterEntry({
+            id: "t-1",
+            battingOrder: 1,
+            batterName: "",
+            playText: "ショートゴロ",
+            outsAfter: 1,
+            runnersAfter: [],
+            runsScored: 0,
+          }),
+          makeBatterEntry({
+            id: "t-2",
+            battingOrder: 2,
+            batterName: "",
+            playText: "空振り三振",
+            outsAfter: 2,
+            runnersAfter: [],
+            runsScored: 0,
+          }),
+          makeBatterEntry({
+            id: "t-3",
+            battingOrder: 3,
+            batterName: "",
+            playText: "センターフライ",
+            outsAfter: 3,
+            runnersAfter: [],
+            runsScored: 0,
+          }),
+        ],
+      },
+      {
+        inning: 1,
+        isBottom: true,
+        manualRunsOverride: null,
+        entries: [
+          makeBatterEntry({
+            id: "b-1",
+            battingOrder: 1,
+            batterName: "1番打者",
+            playText: "センターオーバー二塁打",
+            outsAfter: 0,
+            runnersAfter: [2],
+            runsScored: 0,
+          }),
+          makeBatterEntry({
+            id: "b-2",
+            battingOrder: 2,
+            batterName: "2番打者",
+            playText: "空振り三振",
+            outsAfter: 1,
+            runnersAfter: [2],
+            runsScored: 0,
+          }),
+          makeBatterEntry({
+            id: "b-3",
+            battingOrder: 3,
+            batterName: "3番打者",
+            playText: "ライト前サヨナラヒット",
+            outsAfter: 1,
+            runnersAfter: [1],
+            runsScored: 1,
+          }),
+        ],
+      },
+    ];
+
+    const res = buildLiveScorebookPreviewBundle({
+      doc,
+      myTeamDisplayName: "横浜ドリームズ",
+      viewedInning: 1,
+      viewedIsBottom: true,
+      pendingInput: null,
+    });
+
+    expect(res.matchMeta.isMatchLive).toBe(false);
+    expect(res.bottomModel.cellsByKey["1-1-3"]?.isResidual).toBe(true);
+    expect(res.bottomModel.cellsByKey["1-1-3"]?.residualBase).toBe("1B");
+    expect(res.bottomModel.totals.leftOnBase).toBe(1);
+    expect(res.bottomModel.inningSummaries[0]?.isInProgress).toBeFalsy();
+  });
+
+  it("攻守切替時に空の後攻イニングを表示しても先攻の未3アウト残塁を誤付与せず、完了済み表と進行中裏を両立する", () => {
+    // ケースA: 1回表1死1塁のまま裏（空）を表示しても1回表の残塁は付かない
+    const docA = createInitialLiveReportDocument({
+      myTeamName: "横浜ドリームズ",
+      opponentName: "湘南スターズ",
+      battingOrder: "first",
+    });
+    docA.activeInning = 1;
+    docA.activeIsBottom = true;
+    docA.isGameFinished = false;
+    docA.halfInnings = [
+      {
+        inning: 1,
+        isBottom: false,
+        manualRunsOverride: null,
+        entries: [
+          makeBatterEntry({
+            id: "a-1",
+            battingOrder: 1,
+            batterName: "1番打者",
+            playText: "レフト前ヒット",
+            outsAfter: 0,
+            runnersAfter: [1],
+            runsScored: 0,
+          }),
+          makeBatterEntry({
+            id: "a-2",
+            battingOrder: 2,
+            batterName: "2番打者",
+            playText: "空振り三振",
+            outsAfter: 1,
+            runnersAfter: [1],
+            runsScored: 0,
+          }),
+        ],
+      },
+    ];
+
+    const resA = buildLiveScorebookPreviewBundle({
+      doc: docA,
+      myTeamDisplayName: "横浜ドリームズ",
+      viewedInning: 1,
+      viewedIsBottom: true,
+      pendingInput: null,
+    });
+    expect(resA.topModel.cellsByKey["1-1-1"]?.isResidual).toBe(false);
+    expect(resA.topModel.totals.leftOnBase).toBe(0);
+
+    // ケースB: 1回表が3アウト1残塁で完了、1回裏が1死2塁で攻撃中
+    const docB = createInitialLiveReportDocument({
+      myTeamName: "横浜ドリームズ",
+      opponentName: "湘南スターズ",
+      battingOrder: "first",
+    });
+    docB.activeInning = 1;
+    docB.activeIsBottom = true;
+    docB.isGameFinished = false;
+    docB.halfInnings = [
+      {
+        inning: 1,
+        isBottom: false,
+        manualRunsOverride: null,
+        entries: [
+          makeBatterEntry({
+            id: "bt-1",
+            battingOrder: 1,
+            batterName: "1番打者",
+            playText: "レフト前ヒット",
+            outsAfter: 0,
+            runnersAfter: [1],
+            runsScored: 0,
+          }),
+          makeBatterEntry({
+            id: "bt-2",
+            battingOrder: 2,
+            batterName: "2番打者",
+            playText: "空振り三振",
+            outsAfter: 1,
+            runnersAfter: [1],
+            runsScored: 0,
+          }),
+          makeBatterEntry({
+            id: "bt-3",
+            battingOrder: 3,
+            batterName: "3番打者",
+            playText: "センターフライ",
+            outsAfter: 2,
+            runnersAfter: [1],
+            runsScored: 0,
+          }),
+          makeBatterEntry({
+            id: "bt-4",
+            battingOrder: 4,
+            batterName: "4番打者",
+            playText: "ショートゴロ",
+            outsAfter: 3,
+            runnersAfter: [],
+            runsScored: 0,
+          }),
+        ],
+      },
+      {
+        inning: 1,
+        isBottom: true,
+        manualRunsOverride: null,
+        entries: [
+          makeBatterEntry({
+            id: "bb-1",
+            battingOrder: 1,
+            batterName: "",
+            playText: "センターオーバー二塁打",
+            outsAfter: 0,
+            runnersAfter: [2],
+            runsScored: 0,
+          }),
+          makeBatterEntry({
+            id: "bb-2",
+            battingOrder: 2,
+            batterName: "",
+            playText: "見逃し三振",
+            outsAfter: 1,
+            runnersAfter: [2],
+            runsScored: 0,
+          }),
+        ],
+      },
+    ];
+
+    const resB = buildLiveScorebookPreviewBundle({
+      doc: docB,
+      myTeamDisplayName: "横浜ドリームズ",
+      viewedInning: 1,
+      viewedIsBottom: true,
+      pendingInput: null,
+    });
+    expect(resB.topModel.cellsByKey["1-1-1"]?.isResidual).toBe(true);
+    expect(resB.topModel.totals.leftOnBase).toBe(1);
+    expect(resB.bottomModel.cellsByKey["1-1-1"]?.isResidual).toBe(false);
+    expect(resB.bottomModel.totals.leftOnBase).toBe(0);
+    expect(resB.bottomModel.inningSummaries[0]?.isInProgress).toBe(true);
+  });
+
+  it("試合進行中は未消化イニングに「0」を入れず、途中の勝敗・完投・完封判定も誤付与しない", () => {
+    const doc = createInitialLiveReportDocument({
+      myTeamName: "横浜ドリームズ",
+      opponentName: "湘南スターズ",
+      battingOrder: "first",
+    });
+    doc.activeInning = 2;
+    doc.activeIsBottom = true;
+    doc.isGameFinished = false;
+    const threeOuts = (prefix: string) => [
+      makeBatterEntry({
+        id: `${prefix}-1`,
+        battingOrder: 1,
+        batterName: "選手A",
+        playText: "ショートゴロ",
+        outsAfter: 1,
+        runnersAfter: [],
+        runsScored: 0,
+      }),
+      makeBatterEntry({
+        id: `${prefix}-2`,
+        battingOrder: 2,
+        batterName: "選手B",
+        playText: "空振り三振",
+        outsAfter: 2,
+        runnersAfter: [],
+        runsScored: 0,
+      }),
+      makeBatterEntry({
+        id: `${prefix}-3`,
+        battingOrder: 3,
+        batterName: "選手C",
+        playText: "センターフライ",
+        outsAfter: 3,
+        runnersAfter: [],
+        runsScored: 0,
+      }),
+    ];
+
+    doc.halfInnings = [
+      { inning: 1, isBottom: false, manualRunsOverride: null, entries: threeOuts("1t") },
+      {
+        inning: 1,
+        isBottom: true,
+        manualRunsOverride: null,
+        entries: [
+          makeBatterEntry({
+            id: "1b-1",
+            battingOrder: 1,
+            batterName: "",
+            playText: "レフトオーバー本塁打",
+            outsAfter: 0,
+            runnersAfter: [],
+            runsScored: 1,
+          }),
+          ...threeOuts("1b"),
+        ],
+      },
+      { inning: 2, isBottom: false, manualRunsOverride: null, entries: threeOuts("2t") },
+    ];
+
+    const res = buildLiveScorebookPreviewBundle({
+      doc,
+      myTeamDisplayName: "横浜ドリームズ",
+      viewedInning: 2,
+      viewedIsBottom: true,
+      pendingInput: null,
+    });
+
+    expect(res.matchMeta.isMatchLive).toBe(true);
+    expect(res.matchMeta.topInningScores).toEqual([0, 0]);
+    expect(res.matchMeta.bottomInningScores).toEqual([1]);
+    expect(res.topModel.inningSummaries.find((s) => s.inning === 3)?.hasData).toBe(
+      false
+    );
+    expect(
+      res.topModel.pitcherRows.every(
+        (p) => p.decision === "none" && !p.completeGame && !p.shutout
+      )
+    ).toBe(true);
+    expect(
+      res.bottomModel.pitcherRows.every(
+        (p) => p.decision === "none" && !p.completeGame && !p.shutout
+      )
+    ).toBe(true);
+    expect(res.topModel.pitcherTotals.teamShutout).toBe(false);
+    expect(res.bottomModel.pitcherTotals.teamShutout).toBe(false);
+  });
+
+  it("後方互換レグレッション：終了済みスコアブック(inProgressInnings/isMatchLive未指定)ではサヨナラ3アウト未満でも残塁・勝敗判定が従来通り動作する", () => {
+    const doc = createInitialLiveReportDocument({
+      myTeamName: "横浜ドリームズ",
+      opponentName: "湘南スターズ",
+      battingOrder: "second",
+    });
+    doc.halfInnings = [
+      {
+        inning: 1,
+        isBottom: false,
+        manualRunsOverride: null,
+        entries: [
+          makeBatterEntry({
+            id: "lt-1",
+            battingOrder: 1,
+            batterName: "",
+            playText: "ショートゴロ",
+            outsAfter: 1,
+            runnersAfter: [],
+            runsScored: 0,
+          }),
+          makeBatterEntry({
+            id: "lt-2",
+            battingOrder: 2,
+            batterName: "",
+            playText: "空振り三振",
+            outsAfter: 2,
+            runnersAfter: [],
+            runsScored: 0,
+          }),
+          makeBatterEntry({
+            id: "lt-3",
+            battingOrder: 3,
+            batterName: "",
+            playText: "センターフライ",
+            outsAfter: 3,
+            runnersAfter: [],
+            runsScored: 0,
+          }),
+        ],
+      },
+      {
+        inning: 1,
+        isBottom: true,
+        manualRunsOverride: null,
+        entries: [
+          makeBatterEntry({
+            id: "lb-1",
+            battingOrder: 1,
+            batterName: "1番打者",
+            playText: "センターオーバー二塁打",
+            outsAfter: 0,
+            runnersAfter: [2],
+            runsScored: 0,
+          }),
+          makeBatterEntry({
+            id: "lb-2",
+            battingOrder: 2,
+            batterName: "2番打者",
+            playText: "空振り三振",
+            outsAfter: 1,
+            runnersAfter: [2],
+            runsScored: 0,
+          }),
+          makeBatterEntry({
+            id: "lb-3",
+            battingOrder: 3,
+            batterName: "3番打者",
+            playText: "ライト前サヨナラヒット",
+            outsAfter: 1,
+            runnersAfter: [1],
+            runsScored: 1,
+          }),
+        ],
+      },
+    ];
+
+    const draft = convertLiveReportToScorebookDraft({ doc });
+    const matchMeta = {
+      matchId: "legacy-finished-match",
+      date: "2026-12-05",
+      matchTypeLabel: "公式戦",
+      topTeamName: "湘南スターズ",
+      bottomTeamName: "横浜ドリームズ",
+      scheduledInnings: 7,
+      topInningScores: [0],
+      bottomInningScores: [1],
+      topTotalRuns: 0,
+      bottomTotalRuns: 1,
+      topTotalHits: draft.topStructure.totalHits,
+      bottomTotalHits: draft.bottomStructure.totalHits,
+      topTotalErrors: draft.topStructure.totalErrors,
+      bottomTotalErrors: draft.bottomStructure.totalErrors,
+    };
+
+    const bottomModel = compileScorebookSheetModel(
+      draft.bottomStructure,
+      draft.bottomAtBats,
+      matchMeta,
+      {
+        opponentAtBats: draft.topAtBats,
+        opponentStructure: draft.topStructure,
+      }
+    );
+
+    expect(bottomModel.cellsByKey["1-1-3"]?.isResidual).toBe(true);
+    expect(bottomModel.cellsByKey["1-1-3"]?.residualBase).toBe("1B");
+    expect(bottomModel.totals.leftOnBase).toBe(1);
+    expect(bottomModel.pitcherRows[0]?.decision).toBe("loss");
   });
 });
 
