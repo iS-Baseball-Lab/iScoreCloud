@@ -268,16 +268,16 @@ function getDirectionPadToneClass(
   switch (zone) {
     case "outfield":
       return isSelected
-        ? "bg-emerald-600 text-white border-emerald-700 shadow-2xs ring-2 ring-emerald-300 dark:ring-emerald-400/60"
-        : "bg-emerald-50 dark:bg-emerald-950/85 text-emerald-950 dark:text-emerald-100 border-emerald-500/45 hover:bg-emerald-100 dark:hover:bg-emerald-900/80";
+        ? "bg-emerald-600 text-white border-emerald-800 shadow-2xs ring-2 ring-emerald-300 dark:ring-emerald-400/70"
+        : "bg-emerald-200/75 dark:bg-emerald-900/75 text-emerald-950 dark:text-emerald-100 border-emerald-500/70 hover:bg-emerald-200 dark:hover:bg-emerald-800/80";
     case "infield":
       return isSelected
-        ? "bg-amber-600 text-white border-amber-700 shadow-2xs ring-2 ring-amber-300 dark:ring-amber-400/60"
-        : "bg-amber-50 dark:bg-amber-950/80 text-amber-950 dark:text-amber-100 border-amber-500/45 hover:bg-amber-100 dark:hover:bg-amber-900/80";
+        ? "bg-amber-600 text-white border-amber-800 shadow-2xs ring-2 ring-amber-300 dark:ring-amber-400/70"
+        : "bg-amber-200/75 dark:bg-amber-900/75 text-amber-950 dark:text-amber-100 border-amber-500/70 hover:bg-amber-200 dark:hover:bg-amber-800/80";
     case "battery":
       return isSelected
-        ? "bg-sky-600 text-white border-sky-700 shadow-2xs ring-2 ring-sky-300 dark:ring-sky-400/60"
-        : "bg-sky-50 dark:bg-sky-950/85 text-sky-950 dark:text-sky-100 border-sky-500/45 hover:bg-sky-100 dark:hover:bg-sky-900/80";
+        ? "bg-sky-600 text-white border-sky-800 shadow-2xs ring-2 ring-sky-300 dark:ring-sky-400/70"
+        : "bg-sky-200/75 dark:bg-sky-900/75 text-sky-950 dark:text-sky-100 border-sky-500/70 hover:bg-sky-200 dark:hover:bg-sky-800/80";
   }
 }
 
@@ -288,11 +288,11 @@ function getDirectionHintDotClass(
   if (isSelected) return "text-white/85";
   switch (zone) {
     case "outfield":
-      return "text-emerald-700/65 dark:text-emerald-300/70";
+      return "text-emerald-800/80 dark:text-emerald-200/80";
     case "infield":
-      return "text-amber-700/65 dark:text-amber-300/70";
+      return "text-amber-800/80 dark:text-amber-200/80";
     case "battery":
-      return "text-sky-700/65 dark:text-sky-300/70";
+      return "text-sky-800/80 dark:text-sky-200/80";
   }
 }
 
@@ -5171,7 +5171,7 @@ export function LiveAtBatPadCard({
           {/* ③ 片手親指キーパッド（全主要ボタンで長押しフリック選択に対応！） */}
           <div className="space-y-1">
             {/* 打球方向（バックネット裏視点の球場ダイヤモンド配置：上段 外野[緑] ／ 中段 遊・投・二 ／ 下段 三・捕・一） */}
-            <div className="relative rounded-xl border border-emerald-600/25 dark:border-emerald-500/30 bg-emerald-50/55 dark:bg-emerald-950/25 p-1 overflow-hidden">
+            <div className="relative rounded-xl border border-emerald-600/35 dark:border-emerald-500/40 bg-emerald-100/50 dark:bg-emerald-950/35 p-1 overflow-hidden">
               <svg
                 aria-hidden="true"
                 viewBox="0 0 320 97"
