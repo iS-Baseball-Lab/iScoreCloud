@@ -1680,8 +1680,25 @@ export function LiveAtBatPadCard({
     : pitchSummary.opponentTotalPitches +
       (isMyAttack ? pendingPitches.length : 0);
 
+  // 野球規則に準拠した投球カウント上限（誤入力防止）
+  // - 打席中に保持できるのは最大 B3・S2 まで（4球目ボール＝四球、3ストライク目＝三振は「結果」側で確定する）
+  // - 2ストライク後のファウルはカウント不変のため、何球でも追加可能（粘りの球数は記録する）
+  const isBallCountFull = pendingBallStrikeCount.balls >= 3;
+  const isStrikeCountFull = pendingBallStrikeCount.strikes >= 2;
+
   const handleAppendPendingPitch = (pitchType: "ball" | "strike" | "foul") => {
     if (readOnly) return;
+    if (pitchType === "ball" && isBallCountFull) {
+      // 3ボールからの4球目は四球。結果ボタンを自動選択し、終端の1球は確定時に自動付与される
+      selectDirectOutcome("walk", null, null, true);
+      toast.info("4球目のボール → 「四球」を選択しました");
+      return;
+    }
+    if (pitchType === "strike" && isStrikeCountFull) {
+      // 空振り／見逃し／振り逃げの区別が必要なため自動選択はせず、結果ボタンへ誘導する
+      toast.info("2ストライクです。3球目のストライクは「空三振・見逃三振・振逃」から選んでください");
+      return;
+    }
     onChangePendingPitches((prev) => [...prev, pitchType]);
   };
 
@@ -3905,16 +3922,23 @@ export function LiveAtBatPadCard({
                 <button
                   type="button"
                   onClick={() => handleAppendPendingPitch("ball")}
+                  title={isBallCountFull ? "3ボール：次のボールは四球として結果を選択" : undefined}
                   className="h-6 px-1.5 rounded-lg border border-emerald-600 bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-black inline-flex items-center justify-center whitespace-nowrap cursor-pointer active:scale-95"
                 >
-                  ボール +1
+                  {isBallCountFull ? "ボール→四球" : "ボール +1"}
                 </button>
                 <button
                   type="button"
                   onClick={() => handleAppendPendingPitch("strike")}
-                  className="h-6 px-1.5 rounded-lg border border-amber-500 bg-amber-400 hover:bg-amber-500 text-slate-950 text-[10px] font-black inline-flex items-center justify-center whitespace-nowrap cursor-pointer active:scale-95"
+                  title={isStrikeCountFull ? "2ストライク：3球目は三振系の結果ボタンで確定" : undefined}
+                  className={cn(
+                    "h-6 px-1.5 rounded-lg border text-[10px] font-black inline-flex items-center justify-center whitespace-nowrap cursor-pointer active:scale-95",
+                    isStrikeCountFull
+                      ? "border-amber-500/50 bg-amber-400/30 text-amber-900 dark:text-amber-200"
+                      : "border-amber-500 bg-amber-400 hover:bg-amber-500 text-slate-950"
+                  )}
                 >
-                  ストライク +1
+                  {isStrikeCountFull ? "三振は結果へ" : "ストライク +1"}
                 </button>
                 <button
                   type="button"
