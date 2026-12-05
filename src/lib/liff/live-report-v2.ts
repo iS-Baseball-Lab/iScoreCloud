@@ -14,6 +14,7 @@ import type {
   LiveReportOutputMode,
   LiveReportPitchType,
   LiveReportPlayEntry,
+  LiveReportReactionPresets,
   LiveReportReentryRule,
   LiveReportSubType,
   LiveReportV2Document,
@@ -6882,6 +6883,97 @@ export function replaceHalfInningPlayEntry(
       : {}),
   };
 }
+
+// =========================================================
+// 11. 確定時「一言」攻守別プリセット（デフォルト・サニタイズ・候補合成）
+// =========================================================
+
+export const DEFAULT_LIVE_REPORT_REACTION_PRESETS: LiveReportReactionPresets = {
+  attack: [
+    "‼️ナイスバッティング‼️",
+    "ナイス得点❗️",
+    "先制❗️",
+    "追加点❗️",
+    "同点❗️",
+    "逆転❗️",
+    "ナイス選球眼❗️",
+    "惜しい❗️",
+    "❗️",
+    "‼️",
+  ],
+  defense: [
+    "ナイスピッチ❗️",
+    "ナイスキャッチ❗️",
+    "好守備❗️",
+    "ナイスプレー❗️",
+    "ナイス送球❗️",
+    "三者凡退❗️",
+    "無失点❗️",
+    "ナイスゲッツー❗️",
+    "ピンチ脱出❗️",
+    "❗️",
+    "‼️",
+  ],
+};
+
+function sanitizeReactionPresetList(
+  rawList: unknown,
+  fallback: ReadonlyArray<string>
+): string[] {
+  if (!Array.isArray(rawList)) {
+    return [...fallback];
+  }
+  const seen = new Set<string>();
+  const cleaned: string[] = [];
+  for (const item of rawList) {
+    if (typeof item !== "string" && typeof item !== "number") continue;
+    const text = String(item).trim().slice(0, 40);
+    if (!text || seen.has(text)) continue;
+    seen.add(text);
+    cleaned.push(text);
+    if (cleaned.length >= 30) break;
+  }
+  return cleaned;
+}
+
+export function sanitizeLiveReportReactionPresets(
+  raw: unknown
+): LiveReportReactionPresets {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return {
+      attack: [...DEFAULT_LIVE_REPORT_REACTION_PRESETS.attack],
+      defense: [...DEFAULT_LIVE_REPORT_REACTION_PRESETS.defense],
+    };
+  }
+  const obj = raw as Record<string, unknown>;
+  return {
+    attack: sanitizeReactionPresetList(
+      obj.attack,
+      DEFAULT_LIVE_REPORT_REACTION_PRESETS.attack
+    ),
+    defense: sanitizeReactionPresetList(
+      obj.defense,
+      DEFAULT_LIVE_REPORT_REACTION_PRESETS.defense
+    ),
+  };
+}
+
+export function buildReactionTraySuggestions(params: {
+  side: "attack" | "defense";
+  presets: LiveReportReactionPresets;
+  activeDefenderSurname?: string;
+}): string[] {
+  const { side, presets, activeDefenderSurname } = params;
+  if (side === "attack") {
+    return Array.from(new Set(presets.attack));
+  }
+  const surname = (activeDefenderSurname || "").trim();
+  const dynamicChips = surname
+    ? [`${surname}ナイスキャッチ❗️`, `${surname}好守備❗️`]
+    : [];
+  return Array.from(new Set([...dynamicChips, ...presets.defense]));
+}
+
 
 
 

@@ -31,6 +31,14 @@ export interface LiveReportGameRules {
   reentry: LiveReportReentryRule;
 }
 
+/** 確定時「一言」ボタンの攻守別プリセット（チームごとに端末へ保存・設定タブで編集可） */
+export interface LiveReportReactionPresets {
+  /** 攻撃時の一言プリセット */
+  attack: string[];
+  /** 守備時の一言プリセット */
+  defense: string[];
+}
+
 export interface LiveReportLineupSubRecord {
   id: string;
   inning: number;

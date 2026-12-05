@@ -1,7 +1,7 @@
 // filepath: src/app/liff/tools/news-generator/_components/MatchAndHeaderSetupCard.tsx
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import {
   Settings2,
   ChevronDown,
@@ -15,17 +15,31 @@ import {
   Snowflake,
   Trophy,
   ShieldCheck,
+  MessageCircle,
+  Plus,
+  Pencil,
+  Trash2,
+  ArrowUp,
+  ArrowDown,
+  RotateCcw,
+  Check,
+  X,
 } from "lucide-react";
+import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { LiffSelect } from "@/components/liff/LiffSelect";
 import {
+  DEFAULT_LIVE_REPORT_REACTION_PRESETS,
   deriveScoreboardShortName,
   formatPlayerReportName,
   getCurrentHmText,
   normalizeReportPositionCode,
   resolveLiveReportGameRules,
 } from "@/lib/liff/live-report-v2";
-import type { LiveReportV2Document } from "@/types/live-report-v2";
+import type {
+  LiveReportReactionPresets,
+  LiveReportV2Document,
+} from "@/types/live-report-v2";
 
 export interface MatchSetupTournamentRules {
   tournamentName?: string | null;
@@ -47,6 +61,12 @@ interface MatchAndHeaderSetupCardProps {
   readOnly?: boolean;
   tournamentRules?: MatchSetupTournamentRules | null;
   resolvedPitchRuleLabel?: string;
+  reactionPresets?: LiveReportReactionPresets;
+  onChangeReactionPresets?: (
+    updater: (prev: LiveReportReactionPresets) => LiveReportReactionPresets
+  ) => void;
+  focusSection?: "reactions" | "reactions-attack" | "reactions-defense" | null;
+  onConsumeFocusSection?: () => void;
 }
 
 const PITCH_LIMIT_OVERRIDE_OPTIONS = [
@@ -67,8 +87,24 @@ export function MatchAndHeaderSetupCard({
   readOnly = false,
   tournamentRules = null,
   resolvedPitchRuleLabel,
+  reactionPresets,
+  onChangeReactionPresets,
+  focusSection = null,
+  onConsumeFocusSection,
 }: MatchAndHeaderSetupCardProps) {
   const [isExpanded, setIsExpanded] = useState(defaultExpanded);
+  const reactionSectionRef = useRef<HTMLDivElement | null>(null);
+  const [reactionEditSide, setReactionEditSide] = useState<"attack" | "defense">(
+    "attack"
+  );
+  const [newReactionDraft, setNewReactionDraft] = useState("");
+  const [editingIdx, setEditingIdx] = useState<number | null>(null);
+  const [editingDraft, setEditingDraft] = useState("");
+
+  const effectiveReactionPresets =
+    reactionPresets ?? DEFAULT_LIVE_REPORT_REACTION_PRESETS;
+  const activeReactionList = effectiveReactionPresets[reactionEditSide];
+  const canEditReactions = Boolean(onChangeReactionPresets) && !readOnly;
 
   // SKILL.md 規約5: 対象試合切替・閲覧モード切替時に展開状態を安全にリセット
   useEffect(() => {
@@ -76,6 +112,127 @@ export function MatchAndHeaderSetupCard({
       setIsExpanded(false);
     }
   }, [activeContextKey, readOnly]);
+
+  useEffect(() => {
+    if (
+      focusSection === "reactions" ||
+      focusSection === "reactions-attack" ||
+      focusSection === "reactions-defense"
+    ) {
+      if (focusSection === "reactions-defense") {
+        setReactionEditSide("defense");
+      } else if (focusSection === "reactions-attack") {
+        setReactionEditSide("attack");
+      }
+      const rafId = requestAnimationFrame(() => {
+        reactionSectionRef.current?.scrollIntoView({
+          behavior: "smooth",
+          block: "start",
+        });
+      });
+      onConsumeFocusSection?.();
+      return () => cancelAnimationFrame(rafId);
+    }
+  }, [focusSection, onConsumeFocusSection]);
+
+  useEffect(() => {
+    setEditingIdx(null);
+    setEditingDraft("");
+  }, [reactionEditSide, activeContextKey, readOnly]);
+
+  const handleAddReactionPreset = () => {
+    if (!canEditReactions || !onChangeReactionPresets) return;
+    const trimmed = newReactionDraft.trim().slice(0, 40);
+    if (!trimmed) return;
+    if (activeReactionList.length >= 30) {
+      toast.info("一言は最大30件まで登録できます");
+      return;
+    }
+    if (activeReactionList.includes(trimmed)) {
+      toast.info("同じ一言がすでに登録されています");
+      return;
+    }
+    onChangeReactionPresets((prev) => ({
+      ...prev,
+      [reactionEditSide]: [...prev[reactionEditSide], trimmed],
+    }));
+    setNewReactionDraft("");
+  };
+
+  const handleStartEditReaction = (idx: number, text: string) => {
+    if (!canEditReactions) return;
+    setEditingIdx(idx);
+    setEditingDraft(text);
+  };
+
+  const handleSaveEditReaction = (idx: number) => {
+    if (!canEditReactions || !onChangeReactionPresets) return;
+    const trimmed = editingDraft.trim().slice(0, 40);
+    if (!trimmed) {
+      toast.info("一言を入力してください");
+      return;
+    }
+    if (activeReactionList.some((item, i) => i !== idx && item === trimmed)) {
+      toast.info("同じ一言がすでに登録されています");
+      return;
+    }
+    onChangeReactionPresets((prev) => ({
+      ...prev,
+      [reactionEditSide]: prev[reactionEditSide].map((item, i) =>
+        i === idx ? trimmed : item
+      ),
+    }));
+    setEditingIdx(null);
+    setEditingDraft("");
+  };
+
+  const handleMoveReactionPreset = (idx: number, delta: -1 | 1) => {
+    if (!canEditReactions || !onChangeReactionPresets) return;
+    const target = idx + delta;
+    if (target < 0 || target >= activeReactionList.length) return;
+    setEditingIdx(null);
+    setEditingDraft("");
+    onChangeReactionPresets((prev) => {
+      const list = [...prev[reactionEditSide]];
+      if (target < 0 || target >= list.length || idx < 0 || idx >= list.length) {
+        return prev;
+      }
+      const temp = list[idx]!;
+      list[idx] = list[target]!;
+      list[target] = temp;
+      return {
+        ...prev,
+        [reactionEditSide]: list,
+      };
+    });
+  };
+
+  const handleDeleteReactionPreset = (idx: number) => {
+    if (!canEditReactions || !onChangeReactionPresets) return;
+    setEditingIdx(null);
+    setEditingDraft("");
+    onChangeReactionPresets((prev) => ({
+      ...prev,
+      [reactionEditSide]: prev[reactionEditSide].filter((_, i) => i !== idx),
+    }));
+  };
+
+  const handleResetReactionPresets = () => {
+    if (!canEditReactions || !onChangeReactionPresets) return;
+    setEditingIdx(null);
+    setEditingDraft("");
+    onChangeReactionPresets((prev) => ({
+      ...prev,
+      [reactionEditSide]: [
+        ...DEFAULT_LIVE_REPORT_REACTION_PRESETS[reactionEditSide],
+      ],
+    }));
+    toast.success(
+      reactionEditSide === "attack"
+        ? "攻撃時の一言を初期値に戻しました"
+        : "守備時の一言を初期値に戻しました"
+    );
+  };
 
   const filledLineupCount =
     doc.lineup.filter((s) => s.playerName.trim().length > 0).length +
@@ -459,6 +616,227 @@ export function MatchAndHeaderSetupCard({
                   )}
                 </div>
               )}
+            </div>
+          </div>
+
+          {/* 💬 確定時「一言」プリセット設定（攻撃 / 守備・端末保存） */}
+          <div
+            ref={reactionSectionRef}
+            className="rounded-xl border border-border bg-card overflow-hidden scroll-mt-2"
+          >
+            <div className="px-3 py-1.5 bg-[#0f172a] text-slate-50 border-b-[2px] border-sky-500 flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1 text-[10.5px] font-black text-white">
+                <MessageCircle className="w-3 h-3 text-sky-400 shrink-0" />
+                <span>一言プリセット（攻撃 / 守備）</span>
+              </span>
+              {canEditReactions && (
+                <button
+                  type="button"
+                  onClick={handleResetReactionPresets}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10px] font-black text-slate-100 cursor-pointer active:scale-95"
+                >
+                  <RotateCcw className="w-2.5 h-2.5 shrink-0" />
+                  <span>初期値に戻す</span>
+                </button>
+              )}
+            </div>
+
+            <div className="p-2.5 space-y-2.5 bg-card">
+              <div className="grid grid-cols-2 gap-1 bg-muted p-1 rounded-xl border border-border">
+                <button
+                  type="button"
+                  onClick={() => setReactionEditSide("attack")}
+                  className={cn(
+                    "py-1.5 rounded-lg text-[11px] font-black transition-all cursor-pointer active:scale-95",
+                    reactionEditSide === "attack"
+                      ? "bg-rose-600 text-white shadow-2xs"
+                      : "text-muted-foreground hover:text-foreground"
+                  )}
+                >
+                  攻撃時 ({effectiveReactionPresets.attack.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setReactionEditSide("defense")}
+                  className={cn(
+                    "py-1.5 rounded-lg text-[11px] font-black transition-all cursor-pointer active:scale-95",
+                    reactionEditSide === "defense"
+                      ? "bg-sky-700 text-white shadow-2xs"
+                      : "text-muted-foreground hover:text-foreground"
+                  )}
+                >
+                  守備時 ({effectiveReactionPresets.defense.length})
+                </button>
+              </div>
+
+              {canEditReactions && (
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={newReactionDraft}
+                    onChange={(e) => setNewReactionDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                        e.preventDefault();
+                        handleAddReactionPreset();
+                      }
+                    }}
+                    maxLength={40}
+                    placeholder={
+                      reactionEditSide === "attack"
+                        ? "攻撃時の一言を追加（例: ナイスバント❗️）"
+                        : "守備時の一言を追加（例: ナイス牽制❗️）"
+                    }
+                    className="flex-1 min-w-0 h-9 px-2.5 rounded-lg border border-border bg-card text-base sm:text-xs font-bold text-foreground outline-none focus:border-primary"
+                  />
+                  <button
+                    type="button"
+                    disabled={!newReactionDraft.trim()}
+                    onClick={handleAddReactionPreset}
+                    className="h-9 px-3 rounded-lg bg-primary text-primary-foreground disabled:bg-muted disabled:text-muted-foreground text-xs font-black inline-flex items-center gap-1 shrink-0 cursor-pointer disabled:cursor-not-allowed active:scale-95"
+                  >
+                    <Plus className="w-3.5 h-3.5 shrink-0" />
+                    <span>追加</span>
+                  </button>
+                </div>
+              )}
+
+              <div className="space-y-1">
+                {activeReactionList.length === 0 ? (
+                  <p className="text-[11px] font-bold text-muted-foreground py-2 px-2 rounded-lg bg-muted/40 border border-border/70">
+                    登録されている一言はありません。上の入力欄から追加するか「初期値に戻す」を押してください。
+                  </p>
+                ) : (
+                  activeReactionList.map((text, idx) => {
+                    const isEditingThis = editingIdx === idx && canEditReactions;
+                    return (
+                      <div
+                        key={`${reactionEditSide}-${idx}`}
+                        className="flex items-center gap-1.5 rounded-lg border border-border bg-muted/35 px-2 py-1"
+                      >
+                        <span className="w-5 text-center text-[10px] font-mono font-black text-muted-foreground shrink-0">
+                          {idx + 1}
+                        </span>
+                        {isEditingThis ? (
+                          <>
+                            <input
+                              type="text"
+                              value={editingDraft}
+                              onChange={(e) => setEditingDraft(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (
+                                  e.key === "Enter" &&
+                                  !e.nativeEvent.isComposing
+                                ) {
+                                  e.preventDefault();
+                                  handleSaveEditReaction(idx);
+                                } else if (e.key === "Escape") {
+                                  e.preventDefault();
+                                  setEditingIdx(null);
+                                  setEditingDraft("");
+                                }
+                              }}
+                              maxLength={40}
+                              autoFocus
+                              className="flex-1 min-w-0 h-8 px-2 rounded-md border border-primary bg-card text-base sm:text-xs font-bold text-foreground outline-none"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => handleSaveEditReaction(idx)}
+                              aria-label="保存"
+                              className="w-7 h-7 rounded-md bg-primary text-primary-foreground flex items-center justify-center shrink-0 cursor-pointer active:scale-95"
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingIdx(null);
+                                setEditingDraft("");
+                              }}
+                              aria-label="キャンセル"
+                              className="w-7 h-7 rounded-md border border-border bg-card text-muted-foreground hover:text-foreground flex items-center justify-center shrink-0 cursor-pointer active:scale-95"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            {canEditReactions ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleStartEditReaction(idx, text)
+                                }
+                                className="flex-1 min-w-0 text-left text-xs font-black text-foreground truncate py-1 hover:text-primary cursor-pointer"
+                                title="タップして編集"
+                              >
+                                {text}
+                              </button>
+                            ) : (
+                              <span className="flex-1 min-w-0 text-xs font-black text-foreground truncate py-1">
+                                {text}
+                              </span>
+                            )}
+                            {canEditReactions && (
+                              <div className="flex items-center gap-0.5 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleStartEditReaction(idx, text)
+                                  }
+                                  aria-label="編集"
+                                  className="w-7 h-7 rounded-md border border-border bg-card hover:bg-muted text-muted-foreground hover:text-foreground flex items-center justify-center cursor-pointer active:scale-95"
+                                >
+                                  <Pencil className="w-3 h-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={idx === 0}
+                                  onClick={() =>
+                                    handleMoveReactionPreset(idx, -1)
+                                  }
+                                  aria-label="上へ"
+                                  className="w-7 h-7 rounded-md border border-border bg-card hover:bg-muted text-muted-foreground hover:text-foreground disabled:opacity-35 disabled:cursor-not-allowed flex items-center justify-center cursor-pointer active:scale-95"
+                                >
+                                  <ArrowUp className="w-3 h-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={
+                                    idx === activeReactionList.length - 1
+                                  }
+                                  onClick={() =>
+                                    handleMoveReactionPreset(idx, 1)
+                                  }
+                                  aria-label="下へ"
+                                  className="w-7 h-7 rounded-md border border-border bg-card hover:bg-muted text-muted-foreground hover:text-foreground disabled:opacity-35 disabled:cursor-not-allowed flex items-center justify-center cursor-pointer active:scale-95"
+                                >
+                                  <ArrowDown className="w-3 h-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleDeleteReactionPreset(idx)
+                                  }
+                                  aria-label="削除"
+                                  className="w-7 h-7 rounded-md border border-border bg-card hover:bg-rose-50 hover:border-rose-300 text-rose-600 flex items-center justify-center cursor-pointer active:scale-95"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                </button>
+                              </div>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              <p className="text-[10px] font-bold text-muted-foreground leading-relaxed">
+                ※ 攻撃回・守備回に応じて自動で切り替わり、入力トレイからも手動で切替できます。編集内容はこの端末のチーム設定として保存されます（守備時は打球方向の守備者名付きチップも自動表示）。
+              </p>
             </div>
           </div>
 

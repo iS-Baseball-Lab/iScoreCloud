@@ -96,6 +96,7 @@ import {
   computeScoreboardSummary,
   createDefaultEmptyLineup,
   createInitialLiveReportDocument,
+  DEFAULT_LIVE_REPORT_REACTION_PRESETS,
   extractLineupEditorStateFromDoc,
   formatJapaneseMatchDateLabel,
   formatLiveReportText,
@@ -106,6 +107,7 @@ import {
   mergeSavedMatchLineupIntoDoc,
   resolveDisplayedLiveReportText,
   sanitizeLiveReportDocument,
+  sanitizeLiveReportReactionPresets,
   serializeDocLineupForMatchStorage,
   splitLoadedMyLineupSlots,
   type LegacyPlayLogRow,
@@ -119,6 +121,7 @@ import type {
   LiveReportMatchOption,
   LiveReportOutputMode,
   LiveReportPitchType,
+  LiveReportReactionPresets,
   LiveReportRosterPlayer,
   LiveReportV2Document,
 } from "@/types/live-report-v2";
@@ -403,6 +406,50 @@ function getLocalReporterStorageKey(teamId: string): string {
   return `iscore_liff_news_v2_rep_${teamId}`;
 }
 
+function getLocalReactionPresetsStorageKey(teamId: string): string {
+  return `iscore_liff_news_v2_reaction_presets_v1_${teamId}`;
+}
+
+function loadLocalReactionPresets(teamId: string): LiveReportReactionPresets {
+  if (typeof window === "undefined") {
+    return {
+      attack: [...DEFAULT_LIVE_REPORT_REACTION_PRESETS.attack],
+      defense: [...DEFAULT_LIVE_REPORT_REACTION_PRESETS.defense],
+    };
+  }
+  try {
+    const raw = localStorage.getItem(getLocalReactionPresetsStorageKey(teamId));
+    if (!raw) {
+      return {
+        attack: [...DEFAULT_LIVE_REPORT_REACTION_PRESETS.attack],
+        defense: [...DEFAULT_LIVE_REPORT_REACTION_PRESETS.defense],
+      };
+    }
+    const parsed = JSON.parse(raw) as unknown;
+    return sanitizeLiveReportReactionPresets(parsed);
+  } catch {
+    return {
+      attack: [...DEFAULT_LIVE_REPORT_REACTION_PRESETS.attack],
+      defense: [...DEFAULT_LIVE_REPORT_REACTION_PRESETS.defense],
+    };
+  }
+}
+
+function saveLocalReactionPresets(
+  teamId: string,
+  presets: LiveReportReactionPresets
+): void {
+  if (typeof window === "undefined") return;
+  try {
+    localStorage.setItem(
+      getLocalReactionPresetsStorageKey(teamId),
+      JSON.stringify(presets)
+    );
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
 function resolvePersonalOwnerKey(userId?: string | null): string {
   const cleanedUser = (userId || "").trim().replace(/[^a-zA-Z0-9_-]/g, "");
   if (cleanedUser && cleanedUser !== "demo-user") {
@@ -677,6 +724,33 @@ function LiffNewsGeneratorContent() {
       return next;
     });
   };
+
+  // 攻守別「一言」プリセット（チームごとに端末の localStorage へ保存・設定タブで編集可）
+  const [reactionPresets, setReactionPresets] =
+    useState<LiveReportReactionPresets>(() => ({
+      attack: [...DEFAULT_LIVE_REPORT_REACTION_PRESETS.attack],
+      defense: [...DEFAULT_LIVE_REPORT_REACTION_PRESETS.defense],
+    }));
+  const [setupFocusSection, setSetupFocusSection] = useState<
+    "reactions-attack" | "reactions-defense" | null
+  >(null);
+
+  useEffect(() => {
+    setReactionPresets(loadLocalReactionPresets(resolvedTeamId));
+  }, [resolvedTeamId]);
+
+  const handleChangeReactionPresets = useCallback(
+    (
+      updater: (prev: LiveReportReactionPresets) => LiveReportReactionPresets
+    ) => {
+      setReactionPresets((prev) => {
+        const next = sanitizeLiveReportReactionPresets(updater(prev));
+        saveLocalReactionPresets(resolvedTeamId, next);
+        return next;
+      });
+    },
+    [resolvedTeamId]
+  );
 
   const [callerReporter, setCallerReporter] = useState<CallerReporterInfo>({
     memberName: null,
@@ -4541,6 +4615,13 @@ function LiffNewsGeneratorContent() {
             onConsumeExternalPadEditRequest={() =>
               setExternalPadEditRequest(null)
             }
+            reactionPresets={reactionPresets}
+            onOpenReactionPresetSetup={(side) => {
+              setSetupFocusSection(
+                side === "defense" ? "reactions-defense" : "reactions-attack"
+              );
+              setActiveTab("setup");
+            }}
           />
         </div>
 
@@ -4890,6 +4971,10 @@ function LiffNewsGeneratorContent() {
                 readOnly={isReadOnlyViewer}
                 tournamentRules={activeTournamentRules}
                 resolvedPitchRuleLabel={pitchSpec.ruleLabel}
+                reactionPresets={reactionPresets}
+                onChangeReactionPresets={handleChangeReactionPresets}
+                focusSection={setupFocusSection}
+                onConsumeFocusSection={() => setSetupFocusSection(null)}
               />
             </div>
 

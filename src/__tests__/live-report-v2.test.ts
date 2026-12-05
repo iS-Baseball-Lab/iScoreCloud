@@ -4,6 +4,7 @@ import {
   applyFinalStateToPlayEntry,
   applyLineupEditorStateToDoc,
   buildAttachedPitchesForAtBat,
+  buildReactionTraySuggestions,
   computeHalfInningSituation,
   computeLiveReportBallStrikeCount,
   computeLiveReportPitchCounts,
@@ -11,6 +12,7 @@ import {
   computeSituationBeforeEntry,
   countOfficialLiveReportPitches,
   createInitialLiveReportDocument,
+  DEFAULT_LIVE_REPORT_REACTION_PRESETS,
   extractEditablePendingPitches,
   extractLineupEditorStateFromDoc,
   formatLiveReportText,
@@ -25,6 +27,7 @@ import {
   replaceHalfInningPlayEntry,
   resolveDisplayedLiveReportText,
   sanitizeLiveReportDocument,
+  sanitizeLiveReportReactionPresets,
   serializeDocLineupForMatchStorage,
   splitLoadedMyLineupSlots,
   validatePendingPitchReplacement,
@@ -1023,6 +1026,80 @@ describe("live-report-v2 extended pitch types (pickoff, bunt strike, bunt foul, 
     expect(invalidInPlay.ok).toBe(false);
   });
 });
+
+describe("確定時「一言」攻守別プリセット", () => {
+  it("不正値・欠損時は攻撃・守備のデフォルトプリセットを複製して返す", () => {
+    expect(sanitizeLiveReportReactionPresets(null)).toEqual(
+      DEFAULT_LIVE_REPORT_REACTION_PRESETS
+    );
+    expect(sanitizeLiveReportReactionPresets("invalid")).toEqual(
+      DEFAULT_LIVE_REPORT_REACTION_PRESETS
+    );
+    expect(sanitizeLiveReportReactionPresets(["not-an-object"])).toEqual(
+      DEFAULT_LIVE_REPORT_REACTION_PRESETS
+    );
+  });
+
+  it("トリミング・重複排除・40文字制限・最大30件制限を行い、空配列[]は意図的空として保持する", () => {
+    const overLong = "あ".repeat(50);
+    const overCount = Array.from({ length: 40 }, (_, i) => `守備${i}`);
+    const sanitized = sanitizeLiveReportReactionPresets({
+      attack: ["  先制❗️ ", "先制❗️", "", "   ", overLong],
+      defense: overCount,
+    });
+    expect(sanitized.attack).toEqual(["先制❗️", "あ".repeat(40)]);
+    expect(sanitized.defense).toHaveLength(30);
+    expect(sanitized.defense[0]).toBe("守備0");
+    expect(sanitized.defense[29]).toBe("守備29");
+
+    expect(
+      sanitizeLiveReportReactionPresets({
+        attack: [],
+        defense: [],
+      })
+    ).toEqual({
+      attack: [],
+      defense: [],
+    });
+  });
+
+  it("攻撃時は守備者名を付与せず攻撃プリセットのみを返し、守備時は守備者名付きチップを先頭付与して重複除去する", () => {
+    const presets = {
+      attack: ["ナイスバッティング❗️", "先制❗️", "ナイスバッティング❗️"],
+      defense: ["佐藤好守備❗️", "ナイスピッチ❗️", "無失点❗️"],
+    };
+
+    expect(
+      buildReactionTraySuggestions({
+        side: "attack",
+        presets,
+        activeDefenderSurname: "佐藤",
+      })
+    ).toEqual(["ナイスバッティング❗️", "先制❗️"]);
+
+    expect(
+      buildReactionTraySuggestions({
+        side: "defense",
+        presets,
+        activeDefenderSurname: "佐藤",
+      })
+    ).toEqual([
+      "佐藤ナイスキャッチ❗️",
+      "佐藤好守備❗️",
+      "ナイスピッチ❗️",
+      "無失点❗️",
+    ]);
+
+    expect(
+      buildReactionTraySuggestions({
+        side: "defense",
+        presets,
+        activeDefenderSurname: "   ",
+      })
+    ).toEqual(["佐藤好守備❗️", "ナイスピッチ❗️", "無失点❗️"]);
+  });
+});
+
 
 
 
