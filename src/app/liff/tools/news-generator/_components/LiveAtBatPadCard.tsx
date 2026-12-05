@@ -17,7 +17,7 @@ import {
   Trash2,
   X,
   Footprints,
-  Sparkles,
+  MessageCircle,
   Copy,
   Check,
   Share2,
@@ -785,14 +785,15 @@ const OTHER_BATTED_OUTCOMES: ReadonlyArray<{
   { code: "fc", label: "野選", group: "err" },
 ];
 
-const REACTION_PRESETS = [
-  "❗️",
-  "‼️",
-  "‼️ナイスバッティング‼️",
+// 確定前「一言」トレイの状況連動プリセット（攻撃時 / 守備時 / 共通）
+const REACTION_PRESETS_ATTACK_SCORED = ["ナイス得点❗️", "先制❗️", "追加点❗️"] as const;
+const REACTION_PRESETS_ATTACK = ["‼️ナイスバッティング‼️", "惜しい❗️"] as const;
+const REACTION_PRESETS_DEFENSE = [
   "ナイスキャッチ❗️",
   "好守備❗️",
-  "惜しい❗️",
+  "ナイスピッチ❗️",
 ] as const;
+const REACTION_PRESETS = ["❗️", "‼️"] as const;
 
 export function LiveAtBatPadCard({
   doc,
@@ -868,6 +869,8 @@ export function LiveAtBatPadCard({
   >(null);
   const [selectedCandidateIdx, setSelectedCandidateIdx] = useState<number>(0);
   const [reactionText, setReactionText] = useState<string>("");
+  // 記録確定バー内の「一言」トレイ（必要な時だけ展開してキーパッド縦幅を節約）
+  const [showReactionTray, setShowReactionTray] = useState(false);
 
   // 詳細手動微調整モーダル（① 記録済み行の修正 / ② 今回の打席記録 / ③ 現在のアウト・走者・イニング得点調整）
   const [showCustomOverride, setShowCustomOverride] = useState(false);
@@ -940,6 +943,7 @@ export function LiveAtBatPadCard({
     setSelectedBattedActiveChip(null);
     setSelectedCandidateIdx(0);
     setReactionText("");
+    setShowReactionTray(false);
     setCustomPlayText(null);
     setCustomOutsAfter(null);
     setCustomRunnersAfter(null);
@@ -1356,6 +1360,7 @@ export function LiveAtBatPadCard({
     setSelectedBattedActiveChip(inferred.battedActiveChip);
     setSelectedCandidateIdx(inferred.candidateIdx);
     setReactionText(target.reactionText || "");
+    setShowReactionTray(Boolean((target.reactionText || "").trim()));
     setCustomPlayText(inferred.customPlayText);
     setCustomOutsAfter(inferred.customOutsAfter);
     setCustomRunnersAfter(inferred.customRunnersAfter);
@@ -3167,6 +3172,27 @@ export function LiveAtBatPadCard({
     );
   }
 
+  // 確定前「一言」トレイの状況連動チップ（攻撃時は得点有無、守備時は打球方向の守備者名を優先）
+  const reactionSuggestions: string[] = Array.from(
+    new Set<string>([
+      ...(isMyAttack
+        ? [
+            ...(totalPreviewRunsScored > 0 ? REACTION_PRESETS_ATTACK_SCORED : []),
+            ...REACTION_PRESETS_ATTACK,
+          ]
+        : [
+            ...(activeDefenderSurname
+              ? [
+                  `${activeDefenderSurname}ナイスキャッチ❗️`,
+                  `${activeDefenderSurname}好守備❗️`,
+                ]
+              : []),
+            ...REACTION_PRESETS_DEFENSE,
+          ]),
+      ...REACTION_PRESETS,
+    ])
+  );
+
   return (
     <>
       <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
@@ -4022,6 +4048,25 @@ export function LiveAtBatPadCard({
                     <X className="w-3.5 h-3.5" />
                   </button>
                 )}
+                {finalPlayText && (
+                  <button
+                    type="button"
+                    onClick={() => setShowReactionTray((v) => !v)}
+                    aria-expanded={showReactionTray}
+                    className={cn(
+                      "h-8 px-2 rounded-xl border text-[10.5px] font-black inline-flex items-center justify-center gap-0.5 transition-all active:scale-95 cursor-pointer",
+                      reactionText.trim()
+                        ? "bg-amber-400 text-slate-950 border-amber-500"
+                        : showReactionTray
+                        ? "bg-[#0f172a] text-white border-[#0f172a]"
+                        : "bg-card text-foreground border-border hover:bg-muted"
+                    )}
+                    title="この打席に一言コメントを添えて確定する"
+                  >
+                    <MessageCircle className="w-3.5 h-3.5 shrink-0" />
+                    <span>一言</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   disabled={!finalPlayText}
@@ -4047,6 +4092,58 @@ export function LiveAtBatPadCard({
                 </button>
               </div>
             </div>
+
+            {/* 確定前の「一言」トレイ（ボタン押下時のみ展開・状況連動チップ＋自由入力） */}
+            {finalPlayText && showReactionTray && (
+              <div className="space-y-1 pt-0.5 border-t border-border/70">
+                <div className="flex items-center gap-1 overflow-x-auto no-scrollbar pt-1">
+                  {reactionSuggestions.map((chip) => {
+                    const isSelected = reactionText === chip;
+                    return (
+                      <button
+                        key={chip}
+                        type="button"
+                        onClick={() => setReactionText(isSelected ? "" : chip)}
+                        className={cn(
+                          "px-2 h-[26px] rounded-lg border text-[10.5px] font-black whitespace-nowrap transition-all cursor-pointer shrink-0 active:scale-95",
+                          isSelected
+                            ? "bg-amber-400 text-slate-950 border-amber-500"
+                            : "bg-card text-foreground border-border hover:bg-muted"
+                        )}
+                      >
+                        {chip}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="flex items-center gap-1">
+                  <input
+                    type="text"
+                    value={reactionText}
+                    onChange={(e) => setReactionText(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                        e.preventDefault();
+                        (e.target as HTMLInputElement).blur();
+                      }
+                    }}
+                    maxLength={40}
+                    enterKeyHint="done"
+                    placeholder="一言を自由入力（例: 先制タイムリー❗️）"
+                    className="flex-1 min-w-0 h-8 px-2 rounded-lg border border-border bg-card text-base sm:text-xs font-bold text-foreground outline-none focus:border-primary"
+                  />
+                  {reactionText && (
+                    <button
+                      type="button"
+                      onClick={() => setReactionText("")}
+                      className="h-8 px-2 rounded-lg border border-border bg-card hover:bg-muted text-[10.5px] font-black text-muted-foreground shrink-0 cursor-pointer"
+                    >
+                      消す
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
 
           {/* ③ 片手親指キーパッド（全主要ボタンで長押しフリック選択に対応！） */}
@@ -4251,74 +4348,6 @@ export function LiveAtBatPadCard({
                         : "bg-slate-100 dark:bg-slate-800 text-foreground border-border hover:bg-muted"
                     )}
                   />
-                );
-              })}
-            </div>
-
-            {/* 一言リアクション・好守備ワンタップ付与（横スクロール1行） */}
-            <div className="flex items-center gap-1 overflow-x-auto no-scrollbar pt-0.5">
-              <span className="text-[10px] font-black text-muted-foreground flex items-center gap-0.5 shrink-0 mr-0.5">
-                <Sparkles className="w-3 h-3 text-amber-500" />
-                <span>一言:</span>
-              </span>
-
-              {activeDefenderSurname && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setReactionText((prev) =>
-                        prev === `${activeDefenderSurname}ナイスキャッチ❗️`
-                          ? ""
-                          : `${activeDefenderSurname}ナイスキャッチ❗️`
-                      )
-                    }
-                    className={cn(
-                      "px-2 h-[26px] rounded-lg border text-[10px] font-black whitespace-nowrap transition-all cursor-pointer shrink-0",
-                      reactionText === `${activeDefenderSurname}ナイスキャッチ❗️`
-                        ? "bg-amber-400 text-slate-950 border-amber-500"
-                        : "bg-amber-500/12 text-amber-900 dark:text-amber-300 border-amber-500/35"
-                    )}
-                  >
-                    ＋{activeDefenderSurname}ナイスキャッチ❗️
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setReactionText((prev) =>
-                        prev === `${activeDefenderSurname}好守備❗️`
-                          ? ""
-                          : `${activeDefenderSurname}好守備❗️`
-                      )
-                    }
-                    className={cn(
-                      "px-2 h-[26px] rounded-lg border text-[10px] font-black whitespace-nowrap transition-all cursor-pointer shrink-0",
-                      reactionText === `${activeDefenderSurname}好守備❗️`
-                        ? "bg-amber-400 text-slate-950 border-amber-500"
-                        : "bg-amber-500/12 text-amber-900 dark:text-amber-300 border-amber-500/35"
-                    )}
-                  >
-                    ＋{activeDefenderSurname}好守備❗️
-                  </button>
-                </>
-              )}
-
-              {REACTION_PRESETS.map((chip) => {
-                const isSelected = reactionText === chip;
-                return (
-                  <button
-                    key={chip}
-                    type="button"
-                    onClick={() => setReactionText(isSelected ? "" : chip)}
-                    className={cn(
-                      "px-2 h-[26px] rounded-lg border text-[10px] font-black whitespace-nowrap transition-all cursor-pointer shrink-0",
-                      isSelected
-                        ? "bg-amber-400 text-slate-950 border-amber-500"
-                        : "bg-muted/60 text-foreground border-border hover:bg-muted"
-                    )}
-                  >
-                    {chip}
-                  </button>
                 );
               })}
             </div>

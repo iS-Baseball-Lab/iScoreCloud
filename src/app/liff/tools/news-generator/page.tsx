@@ -44,7 +44,6 @@ import {
   X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { LiffHeader } from "@/components/liff/LiffHeader";
 import {
   LiffSelect,
   type LiffSelectBadgeTone,
@@ -3984,11 +3983,10 @@ function LiffNewsGeneratorContent() {
     <>
       <div className="flex flex-col flex-1 min-h-0 overflow-hidden bg-background">
         {/* ════════════════════════════════════════════════════════════════
-            FIXED TOP ZONE: コンパクトヘッダー ＋ 対象切替 ＋ 4タブ ＋ スコアボード
+            FIXED TOP ZONE: 対象切替 ＋ 4タブ ＋ スコアボード
+            （アプリタイトルヘッダー LiffHeader は非表示にして速報モニターの縦幅を最大化）
            ════════════════════════════════════════════════════════════════ */}
-        <LiffHeader compact />
-
-        <section className="shrink-0 bg-[#0f172a] text-slate-50 border-b-[2px] border-primary px-2.5 py-1.5 space-y-1.5">
+        <section className="shrink-0 bg-[#0f172a] text-slate-50 border-b-[2px] border-primary px-2.5 pt-[max(env(safe-area-inset-top),0.375rem)] pb-1.5 space-y-1.5">
           {/* 1段目: 戻るボタン ＋ [連動|フリー] ＋ 対象セレクタ ＋ 担当/閲覧・同期アクション */}
           <div className="flex items-center gap-1.5 min-w-0">
             <button
@@ -5380,7 +5378,6 @@ export default function LiffNewsGeneratorPage() {
     <Suspense
       fallback={
         <div className="flex flex-col flex-1 min-h-0 overflow-hidden bg-background">
-          <LiffHeader compact />
           <div className="h-28 bg-[#0f172a] animate-pulse shrink-0" />
           <div className="flex-1 bg-slate-900 animate-pulse" />
           <div className="h-80 bg-card border-t-2 border-[#0f172a] animate-pulse shrink-0" />
