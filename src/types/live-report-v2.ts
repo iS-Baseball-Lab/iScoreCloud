@@ -92,7 +92,18 @@ export interface LiveReportChainedPlay {
   runsScored: number;
 }
 
-export type LiveReportPitchType = "ball" | "strike" | "foul" | "in_play";
+export type LiveReportPitchType =
+  | "ball"
+  | "strike"
+  | "swinging_strike"
+  | "bunt_swinging"
+  | "foul"
+  | "bunt_foul"
+  | "pickoff_1b"
+  | "pickoff_2b"
+  | "pickoff_3b"
+  | "pickoff"
+  | "in_play";
 
 export interface LiveReportPlayEntry {
   id: string;
@@ -122,9 +133,9 @@ export interface LiveReportPlayEntry {
   battedDirection?: string;
   rbi?: number;
   subMeta?: LiveReportSubMeta;
-  /** 1球ごと球数カウント配列（"ball" | "strike" | "foul" | "in_play"） */
+  /** 1球ごと球数カウント・牽制イベント配列 */
   pitches?: LiveReportPitchType[];
-  /** この打席で投じた球数合計（pitches.length または手動補正値） */
+  /** この打席で投じた正式球数合計（牽制球を除く pitches の件数、または手動補正値） */
   pitchCount?: number;
   /** 投球した投手ID（主に自チーム守備イニングでの肩肘保護・球数集計用） */
   pitcherPlayerId?: string | null;

@@ -32,6 +32,10 @@ interface FlickPadButtonProps<T = string> {
   className?: string;
   leadingIcon?: React.ReactNode;
   hideFlickHintDot?: boolean;
+  /** true のとき、短押しでもサブ選択肢ポップアップを pinned 状態で開く（複数走者時の牽制ボタン等） */
+  openPopupOnShortTap?: boolean;
+  /** 右上「••」ヒントドットの文字色クラス上書き */
+  hintDotClassName?: string;
 }
 
 const HOLD_DELAY_MS = 185;
@@ -52,6 +56,8 @@ export function FlickPadButton<T = string>({
   className,
   leadingIcon,
   hideFlickHintDot = false,
+  openPopupOnShortTap = false,
+  hintDotClassName,
 }: FlickPadButtonProps<T>) {
   const [mounted, setMounted] = useState(false);
   const [popupMode, setPopupMode] = useState<"closed" | "dragging" | "pinned">(
@@ -74,16 +80,23 @@ export function FlickPadButton<T = string>({
   const optionsRef = useRef<ReadonlyArray<FlickSubOption<T>>>(options);
   const onShortTapRef = useRef(onShortTap);
   const onSelectOptionRef = useRef(onSelectOption);
+  const openPopupOnShortTapRef = useRef(openPopupOnShortTap);
 
   optionsRef.current = options;
   onShortTapRef.current = onShortTap;
   onSelectOptionRef.current = onSelectOption;
+  openPopupOnShortTapRef.current = openPopupOnShortTap;
 
   const hasSubOptions = options.length > 0 && Boolean(onSelectOption);
 
   useEffect(() => {
     setMounted(true);
   }, []);
+
+  const suppressBackdropClickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null
+  );
+  const suppressBackdropClickRef = useRef(false);
 
   const clearHoldTimer = useCallback(() => {
     if (holdTimerRef.current !== null) {
@@ -94,6 +107,11 @@ export function FlickPadButton<T = string>({
 
   const closePopup = useCallback(() => {
     clearHoldTimer();
+    if (suppressBackdropClickTimerRef.current !== null) {
+      clearTimeout(suppressBackdropClickTimerRef.current);
+      suppressBackdropClickTimerRef.current = null;
+    }
+    suppressBackdropClickRef.current = false;
     activePointerIdRef.current = null;
     startCoordRef.current = null;
     popupModeRef.current = "closed";
@@ -113,29 +131,49 @@ export function FlickPadButton<T = string>({
     }
   }, [disabled, closePopup]);
 
-  const openDraggingPopup = useCallback(() => {
-    const el = buttonRef.current;
-    if (!el) return;
-    const rect = el.getBoundingClientRect();
-    setAnchorRect({
-      top: rect.top,
-      bottom: rect.bottom,
-      left: rect.left,
-      width: rect.width,
-    });
-    popupModeRef.current = "dragging";
-    hoveredOptionIdRef.current = null;
-    setPopupMode("dragging");
-    setHoveredOptionId(null);
-
-    if (typeof navigator !== "undefined" && "vibrate" in navigator) {
-      try {
-        navigator.vibrate(10);
-      } catch {
-        // ignore vibration restriction
-      }
+  const armBackdropClickGuard = useCallback(() => {
+    suppressBackdropClickRef.current = true;
+    if (suppressBackdropClickTimerRef.current !== null) {
+      clearTimeout(suppressBackdropClickTimerRef.current);
     }
+    suppressBackdropClickTimerRef.current = setTimeout(() => {
+      suppressBackdropClickRef.current = false;
+      suppressBackdropClickTimerRef.current = null;
+    }, 80);
   }, []);
+
+  const openPopup = useCallback(
+    (mode: "dragging" | "pinned") => {
+      const el = buttonRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      setAnchorRect({
+        top: rect.top,
+        bottom: rect.bottom,
+        left: rect.left,
+        width: rect.width,
+      });
+      popupModeRef.current = mode;
+      hoveredOptionIdRef.current = null;
+      setPopupMode(mode);
+      setHoveredOptionId(null);
+
+      if (mode === "pinned") {
+        armBackdropClickGuard();
+      } else if (typeof navigator !== "undefined" && "vibrate" in navigator) {
+        try {
+          navigator.vibrate(10);
+        } catch {
+          // ignore vibration restriction
+        }
+      }
+    },
+    [armBackdropClickGuard]
+  );
+
+  const openDraggingPopup = useCallback(() => {
+    openPopup("dragging");
+  }, [openPopup]);
 
   const resolveOptionIdAtPoint = useCallback(
     (clientX: number, clientY: number): string | null => {
@@ -195,6 +233,10 @@ export function FlickPadButton<T = string>({
       startCoordRef.current = null;
 
       if (popupModeRef.current === "closed") {
+        if (openPopupOnShortTapRef.current && hasSubOptions) {
+          openPopup("pinned");
+          return;
+        }
         // 短押し（通常タップ）として即座に実行
         onShortTapRef.current();
         return;
@@ -216,6 +258,7 @@ export function FlickPadButton<T = string>({
         }
 
         // ボタン上で長押し後にそのまま指を離した場合は、ポップアップを開いたまま固定（タップ選択可能に）
+        armBackdropClickGuard();
         popupModeRef.current = "pinned";
         setPopupMode("pinned");
       }
@@ -245,6 +288,8 @@ export function FlickPadButton<T = string>({
     hasSubOptions,
     clearHoldTimer,
     openDraggingPopup,
+    openPopup,
+    armBackdropClickGuard,
     resolveOptionIdAtPoint,
     closePopup,
   ]);
@@ -285,7 +330,11 @@ export function FlickPadButton<T = string>({
     if (disabled) return;
     if (hasSubOptions && (e.key === "Enter" || e.key === " ")) {
       e.preventDefault();
-      onShortTap();
+      if (openPopupOnShortTapRef.current) {
+        openPopup("pinned");
+      } else {
+        onShortTap();
+      }
     }
   };
 
@@ -360,7 +409,11 @@ export function FlickPadButton<T = string>({
             aria-hidden="true"
             className={cn(
               "pointer-events-none absolute top-0.5 right-1 text-[7px] leading-none font-black",
-              isSelected ? "text-current opacity-80" : "text-muted-foreground/70"
+              hintDotClassName
+                ? hintDotClassName
+                : isSelected
+                ? "text-current opacity-80"
+                : "text-muted-foreground/70"
             )}
           >
             ••
@@ -377,7 +430,10 @@ export function FlickPadButton<T = string>({
             {popupMode === "pinned" && (
               <div
                 className="fixed inset-0 bg-slate-950/35 pointer-events-auto"
-                onClick={closePopup}
+                onClick={() => {
+                  if (suppressBackdropClickRef.current) return;
+                  closePopup();
+                }}
               />
             )}
 

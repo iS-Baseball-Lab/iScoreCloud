@@ -11,6 +11,7 @@ import {
 import {
   compareHalfInningOrder,
   getHalfInningRuns,
+  isLiveReportPickoffEvent,
   isMyTeamBattingHalf,
   normalizeReportPositionCode,
   normalizeRunnersList,
@@ -22,19 +23,20 @@ import type {
   LiveReportPlayEntry,
   LiveReportV2Document,
 } from "@/types/live-report-v2";
-import type {
-  AdvanceMethodCode,
-  CanonicalAtBatResult,
-  CanonicalPitchResult,
-  ScorebookBatterSlot,
-  ScorebookInningMeta,
-  ScorebookPinchRunnerEntry,
-  ScorebookPitcherStint,
-  ScorebookRosterPlayer,
-  ScorebookSheetStructure,
-  ScorebookSubstitution,
-  ScorebookV2Advance,
-  ScorebookV2AtBat,
+import {
+  isNonPitchMoundEvent,
+  type AdvanceMethodCode,
+  type CanonicalAtBatResult,
+  type CanonicalPitchResult,
+  type ScorebookBatterSlot,
+  type ScorebookInningMeta,
+  type ScorebookPinchRunnerEntry,
+  type ScorebookPitcherStint,
+  type ScorebookRosterPlayer,
+  type ScorebookSheetStructure,
+  type ScorebookSubstitution,
+  type ScorebookV2Advance,
+  type ScorebookV2AtBat,
 } from "@/types/scorebook-v2";
 
 export interface SavedMatchLineupInput {
@@ -1524,15 +1526,30 @@ export function convertLiveReportToScorebookDraft(params: {
           if (recordedSeq.length > 0) {
             mapped = recordedSeq.map((pt: LiveReportPitchType, idx: number) => {
               const isLast = idx === recordedSeq.length - 1;
-              if (isLast && basePitches.length > 0) {
+              if (
+                isLast &&
+                !isLiveReportPickoffEvent(pt) &&
+                basePitches.length > 0
+              ) {
                 return terminalPitch;
               }
               if (pt === "ball") return "ball";
               if (pt === "strike") return "strike";
-              return "foul";
+              if (pt === "swinging_strike") return "swinging_strike";
+              if (pt === "bunt_swinging") return "bunt_swinging";
+              if (pt === "foul") return "foul";
+              if (pt === "bunt_foul") return "bunt_foul";
+              if (pt === "pickoff_1b") return "pickoff_1b";
+              if (pt === "pickoff_2b") return "pickoff_2b";
+              if (pt === "pickoff_3b") return "pickoff_3b";
+              if (pt === "pickoff") return "pickoff";
+              return terminalPitch;
             });
-            if (explicitCount !== null && explicitCount > mapped.length) {
-              const padCount = explicitCount - mapped.length;
+            const mappedOfficialCount = mapped.filter(
+              (p) => !isNonPitchMoundEvent(p)
+            ).length;
+            if (explicitCount !== null && explicitCount > mappedOfficialCount) {
+              const padCount = explicitCount - mappedOfficialCount;
               const prefix = mapped.slice(0, Math.max(0, mapped.length - 1));
               const tail =
                 mapped.length > 0 ? [mapped[mapped.length - 1]] : [terminalPitch];
@@ -1572,7 +1589,11 @@ export function convertLiveReportToScorebookDraft(params: {
             const code = mapped[i];
             if (code === "ball") {
               balls = Math.min(3, balls + 1);
-            } else if (code === "strike" || code === "swinging_strike") {
+            } else if (
+              code === "strike" ||
+              code === "swinging_strike" ||
+              code === "bunt_swinging"
+            ) {
               strikes = Math.min(2, strikes + 1);
             } else if (code === "foul" || code === "bunt_foul") {
               if (strikes < 2) strikes += 1;

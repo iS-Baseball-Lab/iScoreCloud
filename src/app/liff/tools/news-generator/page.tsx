@@ -92,6 +92,7 @@ import {
   applyLineupEditorStateToDoc,
   resolveLiveReportGameRules,
   computeLiveReportPitchCounts,
+  countOfficialLiveReportPitches,
   computeScoreboardSummary,
   createDefaultEmptyLineup,
   createInitialLiveReportDocument,
@@ -3735,7 +3736,7 @@ function LiffNewsGeneratorContent() {
 
   const liveMyPitcherTotal =
     pitchSummary.activeMyPitcherPitches +
-    (!isMyTeamBatting ? pendingPitches.length : 0);
+    (!isMyTeamBatting ? countOfficialLiveReportPitches(pendingPitches) : 0);
 
   const liveMyPitcherDailyTotal =
     activePitcherTodayPriorPitches + liveMyPitcherTotal;

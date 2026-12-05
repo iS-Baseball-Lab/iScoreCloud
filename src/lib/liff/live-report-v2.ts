@@ -1511,6 +1511,7 @@ export type DirectOutcomeCode =
 
 export type DirectPlayVariant =
   | "so_foul_tip"
+  | "so_three_bunt"
   | "walk_four_pitch"
   | "walk_full_count"
   | "walk_wp_2b"
@@ -1652,7 +1653,12 @@ export function simulateDirectOutcome(
 
   if (code === "strikeout_swing") {
     const nextOuts = Math.min(3, outsBefore + 1);
-    const label = variant === "so_foul_tip" ? "ファウルチップ三振" : "空三振";
+    const label =
+      variant === "so_foul_tip"
+        ? "ファウルチップ三振"
+        : variant === "so_three_bunt"
+        ? "スリーバント失敗"
+        : "空三振";
     return {
       id: variant || "so_swing",
       chipLabel: label,
@@ -4002,21 +4008,13 @@ export function sanitizeLiveReportDocument(
       }
 
       const rawPitches = Array.isArray(e.pitches)
-        ? e.pitches.filter(
-            (
-              p
-            ): p is "ball" | "strike" | "foul" | "in_play" =>
-              p === "ball" ||
-              p === "strike" ||
-              p === "foul" ||
-              p === "in_play"
-          )
+        ? e.pitches.filter(isLiveReportPitchType)
         : undefined;
       const rawPitchCount =
         typeof e.pitchCount === "number" && Number.isFinite(e.pitchCount)
           ? Math.max(0, Math.min(60, Math.round(e.pitchCount)))
           : rawPitches
-          ? rawPitches.length
+          ? countOfficialLiveReportPitches(rawPitches)
           : undefined;
 
       return {
@@ -5464,6 +5462,114 @@ export function toLivePitcherKey(
   return "id:__my_default_pitcher__";
 }
 
+export function isLiveReportPitchType(v: unknown): v is LiveReportPitchType {
+  return (
+    v === "ball" ||
+    v === "strike" ||
+    v === "swinging_strike" ||
+    v === "bunt_swinging" ||
+    v === "foul" ||
+    v === "bunt_foul" ||
+    v === "pickoff_1b" ||
+    v === "pickoff_2b" ||
+    v === "pickoff_3b" ||
+    v === "pickoff" ||
+    v === "in_play"
+  );
+}
+
+/** 牽制球イベントかどうか（投手の正式球数および B/S カウントには含めない） */
+export function isLiveReportPickoffEvent(p: LiveReportPitchType): boolean {
+  return (
+    p === "pickoff_1b" ||
+    p === "pickoff_2b" ||
+    p === "pickoff_3b" ||
+    p === "pickoff"
+  );
+}
+
+/** 牽制球を除いた正式投球数を返す */
+export function countOfficialLiveReportPitches(
+  pitches: ReadonlyArray<LiveReportPitchType> | undefined | null
+): number {
+  if (!Array.isArray(pitches) || pitches.length === 0) return 0;
+  let count = 0;
+  for (const p of pitches) {
+    if (!isLiveReportPickoffEvent(p)) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+/**
+ * 投球履歴配列から公認野球規則準拠の B/S カウント・正式球数・牽制数を算出する。
+ * - バントファウル (`bunt_foul`) は通常ファウルと異なり 2 ストライク後もストライクに加算される（スリーバント失敗）。
+ * - 牽制球 (`pickoff_*`) は B/S カウントにも正式球数にも加算しない。
+ */
+export function computeLiveReportBallStrikeCount(
+  pitches: ReadonlyArray<LiveReportPitchType>
+): {
+  balls: number;
+  strikes: number;
+  officialPitchCount: number;
+  pickoffCount: number;
+} {
+  let balls = 0;
+  let strikes = 0;
+  let officialPitchCount = 0;
+  let pickoffCount = 0;
+
+  for (const p of pitches) {
+    if (isLiveReportPickoffEvent(p)) {
+      pickoffCount += 1;
+      continue;
+    }
+    officialPitchCount += 1;
+    if (p === "ball") {
+      balls += 1;
+    } else if (
+      p === "strike" ||
+      p === "swinging_strike" ||
+      p === "bunt_swinging" ||
+      p === "bunt_foul"
+    ) {
+      strikes += 1;
+    } else if (p === "foul" && strikes < 2) {
+      strikes += 1;
+    }
+  }
+
+  return { balls, strikes, officialPitchCount, pickoffCount };
+}
+
+export function getLiveReportPitchShortLabel(p: LiveReportPitchType): string {
+  switch (p) {
+    case "ball":
+      return "B";
+    case "strike":
+      return "見S";
+    case "swinging_strike":
+      return "空S";
+    case "bunt_swinging":
+      return "バS";
+    case "foul":
+      return "F";
+    case "bunt_foul":
+      return "バF";
+    case "pickoff_1b":
+      return "牽1";
+    case "pickoff_2b":
+      return "牽2";
+    case "pickoff_3b":
+      return "牽3";
+    case "pickoff":
+      return "牽";
+    case "in_play":
+      return "打";
+  }
+}
+
 export function resolveActiveMyPitcherAtHalfInning(
   doc: LiveReportV2Document,
   inning: number,
@@ -5603,7 +5709,7 @@ export function computeLiveReportPitchCounts(
       const abPitches =
         typeof ent.pitchCount === "number" && ent.pitchCount > 0
           ? ent.pitchCount
-          : ent.pitches?.length ?? 0;
+          : countOfficialLiveReportPitches(ent.pitches);
       if (abPitches <= 0) continue;
 
       if (isMyBatting) {
@@ -5698,7 +5804,7 @@ export function computeSituationBeforeEntry(
 }
 
 /**
- * 1打席確定時に付与する最終球数配列（終端の in_play / 4球目ball / 3球目strike を含む）を組み立てる。
+ * 1打席確定時に付与する最終球数配列（終端の in_play / 4球目ball / 3球目strike 系を含む）を組み立てる。
  */
 export function buildAttachedPitchesForAtBat(params: {
   pendingPitches: ReadonlyArray<LiveReportPitchType>;
@@ -5706,6 +5812,7 @@ export function buildAttachedPitchesForAtBat(params: {
   selectedDirect: DirectOutcomeCode | null;
   selectedBatted: BattedOutcomeCode | null;
   selectedBattedVariant: BattedPlayVariant | null;
+  selectedDirectVariant?: DirectPlayVariant | null;
   finalPlayText: string;
 }): LiveReportPitchType[] | undefined {
   const {
@@ -5714,23 +5821,14 @@ export function buildAttachedPitchesForAtBat(params: {
     selectedDirect,
     selectedBatted,
     selectedBattedVariant,
+    selectedDirectVariant,
     finalPlayText,
   } = params;
 
   if (!isPitchTrackingActive) return undefined;
 
   const finalPitches: LiveReportPitchType[] = [...pendingPitches];
-  let balls = 0;
-  let strikes = 0;
-  for (const p of pendingPitches) {
-    if (p === "ball") {
-      balls += 1;
-    } else if (p === "strike") {
-      strikes += 1;
-    } else if (p === "foul" && strikes < 2) {
-      strikes += 1;
-    }
-  }
+  const { balls, strikes } = computeLiveReportBallStrikeCount(pendingPitches);
 
   const isIntentionalWalk =
     selectedDirect === "ibb" ||
@@ -5739,11 +5837,16 @@ export function buildAttachedPitchesForAtBat(params: {
     !isIntentionalWalk &&
     (selectedDirect === "walk" ||
       (!selectedDirect && !selectedBatted && finalPlayText.includes("四球")));
+  const isThreeBuntOut =
+    selectedDirectVariant === "so_three_bunt" ||
+    finalPlayText.includes("スリーバント") ||
+    finalPlayText.includes("3バント");
   const isStrikeout =
     selectedDirect === "strikeout_swing" ||
     selectedDirect === "strikeout_look" ||
     selectedDirect === "dropped_3rd_out" ||
     selectedDirect === "dropped_3rd_safe" ||
+    isThreeBuntOut ||
     (selectedBatted === "double_play" &&
       selectedBattedVariant === "dp_strikeout_cs") ||
     (!selectedDirect &&
@@ -5758,7 +5861,12 @@ export function buildAttachedPitchesForAtBat(params: {
     }
   } else if (isStrikeout) {
     if (strikes < 3) {
-      finalPitches.push("strike");
+      const terminalStrike: LiveReportPitchType = isThreeBuntOut
+        ? "bunt_foul"
+        : selectedDirect === "strikeout_look" || finalPlayText.includes("見逃")
+        ? "strike"
+        : "swinging_strike";
+      finalPitches.push(terminalStrike);
     }
   } else {
     finalPitches.push("in_play");
@@ -5768,7 +5876,7 @@ export function buildAttachedPitchesForAtBat(params: {
 }
 
 /**
- * 記録済み打席の pitches から自動付与された終端1球（in_play / 4球目ball / 3球目strike）を除き、
+ * 記録済み打席の pitches から自動付与された終端1球（in_play / 4球目ball / 3球目strike 系）を除き、
  * パッド再編集用の pendingPitches を復元する（そのまま再確定しても球数が+1膨張しない）。
  */
 export function extractEditablePendingPitches(
@@ -5793,7 +5901,9 @@ export function extractEditablePendingPitches(
     entry.resultCode === "dropped_3rd_out" ||
     entry.resultCode === "dropped_3rd_safe" ||
     rawText.includes("三振") ||
-    rawText.includes("振逃");
+    rawText.includes("振逃") ||
+    rawText.includes("スリーバント") ||
+    rawText.includes("3バント");
 
   if (last === "in_play") {
     copy.pop();
@@ -5802,12 +5912,14 @@ export function extractEditablePendingPitches(
     if (ballCount <= 4) {
       copy.pop();
     }
-  } else if (last === "strike" && isStrikeout) {
-    let strikes = 0;
-    for (const p of copy) {
-      if (p === "strike") strikes += 1;
-      else if (p === "foul" && strikes < 2) strikes += 1;
-    }
+  } else if (
+    isStrikeout &&
+    (last === "strike" ||
+      last === "swinging_strike" ||
+      last === "bunt_swinging" ||
+      last === "bunt_foul")
+  ) {
+    const { strikes } = computeLiveReportBallStrikeCount(copy);
     if (strikes <= 3) {
       copy.pop();
     }
@@ -5815,7 +5927,7 @@ export function extractEditablePendingPitches(
 
   return copy.filter(
     (p): p is LiveReportPitchType =>
-      p === "ball" || p === "strike" || p === "foul"
+      isLiveReportPitchType(p) && p !== "in_play"
   );
 }
 
@@ -5998,6 +6110,8 @@ function inferDirectFromEntry(
     } else if (
       rawText.includes("ファウルチップ三振") ||
       rawText.includes("空三振") ||
+      rawText.includes("スリーバント") ||
+      rawText.includes("3バント") ||
       rawText === "三振"
     ) {
       code = "strikeout_swing";
@@ -6019,9 +6133,17 @@ function inferDirectFromEntry(
 
   let variant: DirectPlayVariant | null = null;
   let activeChip: string | null = null;
-  if (code === "strikeout_swing" && rawText.includes("ファウルチップ")) {
-    variant = "so_foul_tip";
-    activeChip = "チップ三振";
+  if (code === "strikeout_swing") {
+    if (rawText.includes("ファウルチップ")) {
+      variant = "so_foul_tip";
+      activeChip = "チップ三振";
+    } else if (
+      rawText.includes("スリーバント") ||
+      rawText.includes("3バント")
+    ) {
+      variant = "so_three_bunt";
+      activeChip = "3バント";
+    }
   } else if (code === "walk") {
     if (rawText.includes("ストレート四球")) {
       variant = "walk_four_pitch";

@@ -5,9 +5,11 @@ import {
   applyLineupEditorStateToDoc,
   buildAttachedPitchesForAtBat,
   computeHalfInningSituation,
+  computeLiveReportBallStrikeCount,
   computeLiveReportPitchCounts,
   computeScoreboardSummary,
   computeSituationBeforeEntry,
+  countOfficialLiveReportPitches,
   createInitialLiveReportDocument,
   extractEditablePendingPitches,
   extractLineupEditorStateFromDoc,
@@ -25,6 +27,7 @@ import {
   serializeDocLineupForMatchStorage,
   splitLoadedMyLineupSlots,
 } from "@/lib/liff/live-report-v2";
+import { convertLiveReportToScorebookDraft } from "@/lib/liff/scorebook-live-converter";
 import type {
   LiveReportHalfInning,
   LiveReportPlayEntry,
@@ -708,5 +711,231 @@ describe("live-report-v2 input-pad re-entry & cascade reconciliation", () => {
     expect(getHalfInningRuns(reconciled)).toBe(1);
   });
 });
+
+describe("live-report-v2 extended pitch types (pickoff, bunt strike, bunt foul, swinging strike)", () => {
+  it("computes B/S counts and official pitch counts excluding pickoffs and treating 2-strike bunt foul as 3rd strike", () => {
+    const seq = [
+      "ball",
+      "pickoff_1b",
+      "bunt_swinging",
+      "swinging_strike",
+      "foul",
+      "pickoff_2b",
+      "bunt_foul",
+    ] as const;
+
+    expect(computeLiveReportBallStrikeCount(seq)).toEqual({
+      balls: 1,
+      strikes: 3,
+      officialPitchCount: 5,
+      pickoffCount: 2,
+    });
+    expect(countOfficialLiveReportPitches(seq)).toBe(5);
+  });
+
+  it("round-trips so_three_bunt, pickoffs, and bunt_swinging without inflating terminal pitches", () => {
+    // 1) スリーバント失敗 (B0-S2 -> スリーバント失敗で終端 bunt_foul が1球だけ付与される)
+    const threeBuntAttached = buildAttachedPitchesForAtBat({
+      pendingPitches: ["bunt_swinging", "foul"],
+      isPitchTrackingActive: true,
+      selectedDirect: "strikeout_swing",
+      selectedBatted: null,
+      selectedBattedVariant: null,
+      selectedDirectVariant: "so_three_bunt",
+      finalPlayText: "スリーバント失敗",
+    });
+    expect(threeBuntAttached).toEqual(["bunt_swinging", "foul", "bunt_foul"]);
+
+    const restoredThreeBunt = extractEditablePendingPitches(
+      makeBatterEntry({
+        resultCode: "strikeout_swing",
+        playText: "スリーバント失敗",
+        pitches: threeBuntAttached,
+        pitchCount: countOfficialLiveReportPitches(threeBuntAttached),
+      })
+    );
+    expect(restoredThreeBunt).toEqual(["bunt_swinging", "foul"]);
+
+    // 2) 牽制込みの安打・四球往復で牽制球が消えず終端も膨張しない
+    const hitWithPickoff = buildAttachedPitchesForAtBat({
+      pendingPitches: ["ball", "pickoff_1b", "bunt_foul"],
+      isPitchTrackingActive: true,
+      selectedDirect: null,
+      selectedBatted: "front_hit",
+      selectedBattedVariant: null,
+      finalPlayText: "中前ヒット",
+    });
+    expect(hitWithPickoff).toEqual(["ball", "pickoff_1b", "bunt_foul", "in_play"]);
+    expect(countOfficialLiveReportPitches(hitWithPickoff)).toBe(3);
+
+    expect(
+      extractEditablePendingPitches(
+        makeBatterEntry({
+          resultCode: "front_hit",
+          playText: "中前ヒット",
+          pitches: hitWithPickoff,
+          pitchCount: 3,
+        })
+      )
+    ).toEqual(["ball", "pickoff_1b", "bunt_foul"]);
+
+    const walkWithPickoff = buildAttachedPitchesForAtBat({
+      pendingPitches: ["ball", "pickoff_1b", "ball", "strike", "ball"],
+      isPitchTrackingActive: true,
+      selectedDirect: "walk",
+      selectedBatted: null,
+      selectedBattedVariant: null,
+      finalPlayText: "四球",
+    });
+    expect(walkWithPickoff).toEqual([
+      "ball",
+      "pickoff_1b",
+      "ball",
+      "strike",
+      "ball",
+      "ball",
+    ]);
+    expect(
+      extractEditablePendingPitches(
+        makeBatterEntry({
+          resultCode: "walk",
+          playText: "四球",
+          pitches: walkWithPickoff,
+          pitchCount: 5,
+        })
+      )
+    ).toEqual(["ball", "pickoff_1b", "ball", "strike", "ball"]);
+  });
+
+  it("preserves pickoffs in sanitizeLiveReportDocument while excluding them from computeLiveReportPitchCounts", () => {
+    const doc = createInitialLiveReportDocument({
+      myTeamName: "横浜ドリームズ",
+      opponentName: "湘南スターズ",
+      battingOrder: "first",
+    });
+    doc.lineup = doc.lineup.map((s) =>
+      s.order === 1
+        ? { ...s, playerId: "p-1", playerName: "伊藤 投手", position: "1" }
+        : s
+    );
+    doc.halfInnings = [
+      {
+        inning: 1,
+        isBottom: true,
+        manualRunsOverride: null,
+        entries: [
+          makeBatterEntry({
+            id: "opp-1",
+            batterName: "",
+            playText: "空三振",
+            resultCode: "strikeout_swing",
+            outsAfter: 1,
+            runnersAfter: [],
+            pitches: ["pickoff_1b", "bunt_swinging", "pickoff_2b", "swinging_strike", "swinging_strike"],
+          }),
+        ],
+      },
+    ];
+
+    const sanitized = sanitizeLiveReportDocument(doc);
+    expect(sanitized?.halfInnings[0]?.entries[0]?.pitches).toEqual([
+      "pickoff_1b",
+      "bunt_swinging",
+      "pickoff_2b",
+      "swinging_strike",
+      "swinging_strike",
+    ]);
+    expect(sanitized?.halfInnings[0]?.entries[0]?.pitchCount).toBe(3);
+
+    const summary = computeLiveReportPitchCounts(sanitized!);
+    expect(summary.activeMyPitcherPitches).toBe(3);
+  });
+
+  it("infers スリーバント失敗 pad selection cleanly as so_three_bunt", () => {
+    const inferred = inferPadSelectionFromPlayEntry(
+      makeBatterEntry({
+        resultCode: "strikeout_swing",
+        playText: "スリーバント失敗",
+        outsAfter: 1,
+        runnersAfter: [1],
+      }),
+      0,
+      [1]
+    );
+    expect(inferred.directCode).toBe("strikeout_swing");
+    expect(inferred.directVariant).toBe("so_three_bunt");
+    expect(inferred.directActiveChip).toBe("3バント");
+    expect(inferred.customPlayText).toBeNull();
+  });
+
+  it("preserves pickoff_1b, bunt_swinging, and bunt_foul cleanly in convertLiveReportToScorebookDraft", () => {
+    const doc = createInitialLiveReportDocument({
+      myTeamName: "横浜ドリームズ",
+      opponentName: "湘南スターズ",
+      battingOrder: "first",
+    });
+    doc.lineup = doc.lineup.map((s) => ({
+      ...s,
+      playerId: `p-${s.order}`,
+      playerName: `選手${s.order}`,
+      position: String(s.order),
+    }));
+    doc.halfInnings = [
+      {
+        inning: 1,
+        isBottom: false,
+        manualRunsOverride: null,
+        entries: [
+          makeBatterEntry({
+            id: "ab-walk",
+            battingOrder: 1,
+            batterName: "選手1",
+            resultCode: "walk",
+            playText: "四球",
+            outsAfter: 0,
+            runnersAfter: [1],
+            pitches: ["ball", "ball", "ball", "ball"],
+            pitchCount: 4,
+          }),
+          makeBatterEntry({
+            id: "ab-bunt",
+            battingOrder: 2,
+            batterName: "選手2",
+            resultCode: "front_hit",
+            battedDirection: "中",
+            playText: "中前ヒット",
+            outsAfter: 0,
+            runnersAfter: [1, 2],
+            pitches: ["pickoff_1b", "bunt_swinging", "bunt_foul", "in_play"],
+            pitchCount: 3,
+          }),
+          makeBatterEntry({
+            id: "ab-3bunt",
+            battingOrder: 3,
+            batterName: "選手3",
+            resultCode: "strikeout_swing",
+            playText: "スリーバント失敗",
+            outsAfter: 1,
+            runnersAfter: [1, 2],
+            pitches: ["strike", "foul", "bunt_foul"],
+            pitchCount: 3,
+          }),
+        ],
+      },
+    ];
+
+    const draft = convertLiveReportToScorebookDraft({ doc });
+    const abBunt = draft.topAtBats.find((a) => a.battingOrder === 2);
+    expect(abBunt?.pitches).toEqual(["pickoff_1b", "bunt_swinging", "bunt_foul", "hit"]);
+    expect(abBunt?.balls).toBe(0);
+    expect(abBunt?.strikes).toBe(2);
+
+    const ab3Bunt = draft.topAtBats.find((a) => a.battingOrder === 3);
+    expect(ab3Bunt?.resultLabel).toBe("スリーバント失敗");
+    expect(ab3Bunt?.pitches).toEqual(["strike", "foul", "bunt_foul"]);
+    expect(ab3Bunt?.strikes).toBe(3);
+  });
+});
+
 
 

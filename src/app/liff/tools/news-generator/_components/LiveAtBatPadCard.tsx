@@ -42,8 +42,10 @@ import {
   buildAttachedPitchesForAtBat,
   buildBattedPlayCandidates,
   computeHalfInningSituation,
+  computeLiveReportBallStrikeCount,
   computeScoreboardSummary,
   computeSituationBeforeEntry,
+  countOfficialLiveReportPitches,
   evaluateLiveReportReentry,
   extractEditablePendingPitches,
   findActiveDefenderByDirection,
@@ -52,6 +54,7 @@ import {
   formatSinglePlayEntryLine,
   getCurrentHmText,
   getEffectiveEntryFinalState,
+  getLiveReportPitchShortLabel,
   inferPadSelectionFromPlayEntry,
   isMyTeamBattingHalf,
   normalizeReportPositionCode,
@@ -623,6 +626,13 @@ const DIRECT_FLICK_OPTIONS: Partial<
       label: "ファウルチップ三振",
       shortActiveLabel: "チップ三振",
       value: { code: "strikeout_swing", variant: "so_foul_tip", activeChip: "チップ三振" },
+    },
+    {
+      id: "so_3bunt",
+      label: "スリーバント失敗",
+      sublabel: "2ストライク後のバントファウル（三振）",
+      shortActiveLabel: "3バント",
+      value: { code: "strikeout_swing", variant: "so_three_bunt", activeChip: "3バント" },
     },
   ],
   walk: [
@@ -1595,20 +1605,10 @@ export function LiveAtBatPadCard({
     });
   };
 
-  const pendingBallStrikeCount = useMemo(() => {
-    let balls = 0;
-    let strikes = 0;
-    for (const p of pendingPitches) {
-      if (p === "ball") {
-        balls += 1;
-      } else if (p === "strike") {
-        strikes += 1;
-      } else if (p === "foul" && strikes < 2) {
-        strikes += 1;
-      }
-    }
-    return { balls, strikes };
-  }, [pendingPitches]);
+  const pendingBallStrikeCount = useMemo(
+    () => computeLiveReportBallStrikeCount(pendingPitches),
+    [pendingPitches]
+  );
 
   const hasExistingPitchesExcludingEdit = useMemo(
     () =>
@@ -1630,7 +1630,7 @@ export function LiveAtBatPadCard({
     ? typeof padEditingEntry.pitchCount === "number" &&
       padEditingEntry.pitchCount > 0
       ? padEditingEntry.pitchCount
-      : padEditingEntry.pitches?.length ?? 0
+      : countOfficialLiveReportPitches(padEditingEntry.pitches)
     : 0;
 
   const projectedEditPitchCount = useMemo(() => {
@@ -1640,25 +1640,30 @@ export function LiveAtBatPadCard({
       editingEntryRecordedPitches > 0 ||
       hasExistingPitchesExcludingEdit;
     if (!isTracking) return 0;
-    if (!finalPlayText) return pendingPitches.length;
+    if (!finalPlayText) return pendingBallStrikeCount.officialPitchCount;
     const built = buildAttachedPitchesForAtBat({
       pendingPitches,
       isPitchTrackingActive: true,
       selectedDirect,
       selectedBatted,
       selectedBattedVariant,
+      selectedDirectVariant,
       finalPlayText,
     });
-    return built ? built.length : pendingPitches.length;
+    return built
+      ? countOfficialLiveReportPitches(built)
+      : pendingBallStrikeCount.officialPitchCount;
   }, [
     isPadEditMode,
     pendingPitches,
+    pendingBallStrikeCount.officialPitchCount,
     editingEntryRecordedPitches,
     hasExistingPitchesExcludingEdit,
     finalPlayText,
     selectedDirect,
     selectedBatted,
     selectedBattedVariant,
+    selectedDirectVariant,
   ]);
 
   const editPitchDelta = isPadEditMode
@@ -1671,32 +1676,98 @@ export function LiveAtBatPadCard({
         pitchSummary.activeMyPitcherPitches + (!isMyAttack ? editPitchDelta : 0)
       )
     : pitchSummary.activeMyPitcherPitches +
-      (!isMyAttack ? pendingPitches.length : 0);
+      (!isMyAttack ? pendingBallStrikeCount.officialPitchCount : 0);
   const liveOpponentPitchTotal = isPadEditMode
     ? Math.max(
         0,
         pitchSummary.opponentTotalPitches + (isMyAttack ? editPitchDelta : 0)
       )
     : pitchSummary.opponentTotalPitches +
-      (isMyAttack ? pendingPitches.length : 0);
+      (isMyAttack ? pendingBallStrikeCount.officialPitchCount : 0);
 
   // 野球規則に準拠した投球カウント上限（誤入力防止）
   // - 打席中に保持できるのは最大 B3・S2 まで（4球目ボール＝四球、3ストライク目＝三振は「結果」側で確定する）
-  // - 2ストライク後のファウルはカウント不変のため、何球でも追加可能（粘りの球数は記録する）
+  // - 2ストライク後の通常ファウルはカウント不変で何球でも追加可能
+  // - 2ストライク後のバントファウルは公認野球規則 5.09(a)(4) によりスリーバント失敗（三振）を自動選択する
+  // - 牽制球は該当塁に走者がいる場合のみ入力可能で、正式球数・B/S カウントには加算しない
   const isBallCountFull = pendingBallStrikeCount.balls >= 3;
   const isStrikeCountFull = pendingBallStrikeCount.strikes >= 2;
 
-  const handleAppendPendingPitch = (pitchType: "ball" | "strike" | "foul") => {
+  const handleAppendPendingPitch = (
+    pitchType:
+      | "ball"
+      | "strike"
+      | "swinging_strike"
+      | "bunt_swinging"
+      | "foul"
+      | "bunt_foul"
+      | "pickoff_1b"
+      | "pickoff_2b"
+      | "pickoff_3b",
+    fromExplicitFlick = false
+  ) => {
     if (readOnly) return;
-    if (pitchType === "ball" && isBallCountFull) {
-      // 3ボールからの4球目は四球。結果ボタンを自動選択し、終端の1球は確定時に自動付与される
-      selectDirectOutcome("walk", null, null, true);
-      toast.info("4球目のボール → 「四球」を選択しました");
+    if (pitchType === "ball") {
+      if (isBallCountFull) {
+        // 3ボールからの4球目は四球。結果ボタンを自動選択し、終端の1球は確定時に自動付与される
+        selectDirectOutcome("walk", null, null, true);
+        toast.info("4球目のボール → 「四球」を選択しました");
+        return;
+      }
+      onChangePendingPitches((prev) => [...prev, "ball"]);
       return;
     }
-    if (pitchType === "strike" && isStrikeCountFull) {
-      // 空振り／見逃し／振り逃げの区別が必要なため自動選択はせず、結果ボタンへ誘導する
-      toast.info("2ストライクです。3球目のストライクは「空三振・見逃三振・振逃」から選んでください");
+
+    if (
+      pitchType === "strike" ||
+      pitchType === "swinging_strike" ||
+      pitchType === "bunt_swinging"
+    ) {
+      if (isStrikeCountFull) {
+        if (!fromExplicitFlick) {
+          toast.info(
+            "2ストライクです。3球目のストライクは「空三振・見逃三振・振逃」または長押しから選んでください"
+          );
+          return;
+        }
+        if (pitchType === "strike") {
+          selectDirectOutcome("strikeout_look", null, null, true);
+          toast.info("3球目の見逃し → 「見三振」を選択しました");
+        } else {
+          selectDirectOutcome("strikeout_swing", null, null, true);
+          toast.info(
+            pitchType === "bunt_swinging"
+              ? "2ストライク後のバント空振り → 「空三振」を選択しました"
+              : "3球目の空振り → 「空三振」を選択しました"
+          );
+        }
+        return;
+      }
+      onChangePendingPitches((prev) => [...prev, pitchType]);
+      return;
+    }
+
+    if (pitchType === "foul") {
+      onChangePendingPitches((prev) => [...prev, "foul"]);
+      return;
+    }
+
+    if (pitchType === "bunt_foul") {
+      if (isStrikeCountFull) {
+        selectDirectOutcome("strikeout_swing", "so_three_bunt", "3バント", true);
+        toast.info(
+          "2ストライク後のバントファウル → 「スリーバント失敗」を選択しました"
+        );
+        return;
+      }
+      onChangePendingPitches((prev) => [...prev, "bunt_foul"]);
+      return;
+    }
+
+    const targetBase: LiveReportBaseNum =
+      pitchType === "pickoff_1b" ? 1 : pitchType === "pickoff_2b" ? 2 : 3;
+    if (!effectiveRunnersBefore.includes(targetBase)) {
+      toast.info(`${targetBase}塁に走者がいないため牽制を記録できません`);
       return;
     }
     onChangePendingPitches((prev) => [...prev, pitchType]);
@@ -1769,6 +1840,7 @@ export function LiveAtBatPadCard({
       selectedDirect,
       selectedBatted,
       selectedBattedVariant,
+      selectedDirectVariant,
       finalPlayText,
     });
 
@@ -1794,7 +1866,7 @@ export function LiveAtBatPadCard({
         ...(attachedPitches !== undefined
           ? {
               pitches: attachedPitches,
-              pitchCount: attachedPitches.length,
+              pitchCount: countOfficialLiveReportPitches(attachedPitches),
               ...(!isMyAttack
                 ? {
                     pitcherPlayerId:
@@ -1854,7 +1926,7 @@ export function LiveAtBatPadCard({
       ...(attachedPitches !== undefined
         ? {
             pitches: attachedPitches,
-            pitchCount: attachedPitches.length,
+            pitchCount: countOfficialLiveReportPitches(attachedPitches),
             ...(!isMyAttack
               ? {
                   pitcherPlayerId: pitchSummary.activeMyPitcherId,
@@ -2893,6 +2965,133 @@ export function LiveAtBatPadCard({
     doc.activeIsBottom ? "b" : "t"
   }-${padEditingEntryId || "new"}`;
 
+  const hasRunner1B = effectiveRunnersBefore.includes(1);
+  const hasRunner2B = effectiveRunnersBefore.includes(2);
+  const hasRunner3B = effectiveRunnersBefore.includes(3);
+
+  const activePickoffBases = useMemo<LiveReportBaseNum[]>(() => {
+    const list: LiveReportBaseNum[] = [];
+    if (hasRunner1B) list.push(1);
+    if (hasRunner2B) list.push(2);
+    if (hasRunner3B) list.push(3);
+    return list;
+  }, [hasRunner1B, hasRunner2B, hasRunner3B]);
+
+  const strikeFlickOptions = useMemo<
+    ReadonlyArray<FlickSubOption<"strike" | "swinging_strike" | "bunt_swinging">>
+  >(
+    () => [
+      {
+        id: "st_looking",
+        label: isStrikeCountFull ? "見逃し三振を選択" : "見逃しストライク",
+        sublabel: isStrikeCountFull
+          ? "3球目 見逃し → 結果「見三振」"
+          : "ストライク (+1)",
+        badge: isStrikeCountFull ? "三振!" : "S+1",
+        value: "strike",
+      },
+      {
+        id: "st_swinging",
+        label: isStrikeCountFull ? "空振り三振を選択" : "空振りストライク",
+        sublabel: isStrikeCountFull
+          ? "3球目 空振り → 結果「空三振」"
+          : "空振り (+1)",
+        badge: isStrikeCountFull ? "三振!" : "S+1",
+        value: "swinging_strike",
+      },
+      {
+        id: "st_bunt",
+        label: isStrikeCountFull ? "バント空振り三振" : "バントストライク",
+        sublabel: isStrikeCountFull
+          ? "2S後のバント空振り → 結果「空三振」"
+          : "バント構え・空振り (+1)",
+        badge: isStrikeCountFull ? "三振!" : "S+1",
+        value: "bunt_swinging",
+      },
+    ],
+    [isStrikeCountFull]
+  );
+
+  const foulFlickOptions = useMemo<
+    ReadonlyArray<FlickSubOption<"foul" | "bunt_foul">>
+  >(
+    () => [
+      {
+        id: "fl_normal",
+        label: "ファウル（通常）",
+        sublabel: isStrikeCountFull
+          ? "2ストライク後はカウント不変・球数のみ +1"
+          : "カウント増 (+1) ＆ 球数 +1",
+        badge: isStrikeCountFull ? "粘り" : "S+1",
+        value: "foul",
+      },
+      {
+        id: "fl_bunt",
+        label: isStrikeCountFull
+          ? "バントファウル（3バント失敗）"
+          : "バントファウル",
+        sublabel: isStrikeCountFull
+          ? "規則5.09(a)(4): 2S後は即スリーバント失敗三振"
+          : "2S未満：ストライク (+1) ＆ 球数 +1",
+        badge: isStrikeCountFull ? "三振!" : "S+1",
+        value: "bunt_foul",
+      },
+    ],
+    [isStrikeCountFull]
+  );
+
+  const pickoffFlickOptions = useMemo<
+    ReadonlyArray<FlickSubOption<"pickoff_1b" | "pickoff_2b" | "pickoff_3b">>
+  >(
+    () => [
+      {
+        id: "po_1b",
+        label: "1塁牽制",
+        sublabel: hasRunner1B
+          ? "1塁走者へ牽制（球数・カウント対象外）"
+          : "1塁走者なし",
+        badge: "牽制",
+        value: "pickoff_1b",
+        disabled: !hasRunner1B,
+      },
+      {
+        id: "po_2b",
+        label: "2塁牽制",
+        sublabel: hasRunner2B
+          ? "2塁走者へ牽制（球数・カウント対象外）"
+          : "2塁走者なし",
+        badge: "牽制",
+        value: "pickoff_2b",
+        disabled: !hasRunner2B,
+      },
+      {
+        id: "po_3b",
+        label: "3塁牽制",
+        sublabel: hasRunner3B
+          ? "3塁走者へ牽制（球数・カウント対象外）"
+          : "3塁走者なし",
+        badge: "牽制",
+        value: "pickoff_3b",
+        disabled: !hasRunner3B,
+      },
+    ],
+    [hasRunner1B, hasRunner2B, hasRunner3B]
+  );
+
+  const lastSpecialPitchTag = useMemo(() => {
+    if (pendingPitches.length === 0) return null;
+    const last = pendingPitches[pendingPitches.length - 1]!;
+    if (
+      last === "ball" ||
+      last === "strike" ||
+      last === "foul" ||
+      last === "in_play"
+    ) {
+      return null;
+    }
+    return getLiveReportPitchShortLabel(last);
+  }, [pendingPitches]);
+
   // ════════════════════════════════════════════════════════════════
   // 👀 閲覧モード（担当以外のメンバー向けライブ速報ビューア — 入力パッド完全非表示・書き込み0）
   // ════════════════════════════════════════════════════════════════
@@ -3869,15 +4068,33 @@ export function LiveAtBatPadCard({
                     </span>
                   )}
                   {isMyAttack &&
-                    (liveOpponentPitchTotal > 0 || pendingPitches.length > 0) && (
+                    (liveOpponentPitchTotal > 0 ||
+                      pendingBallStrikeCount.officialPitchCount > 0) && (
                       <span className="text-[9.5px] font-bold text-muted-foreground shrink-0 tabular-nums">
                         ｜相手投:{liveOpponentPitchTotal}球
                       </span>
                     )}
                   {pendingPitches.length > 0 && (
-                    <span className="px-1.5 py-0.5 rounded bg-[#0f172a] text-amber-300 text-[9px] font-black font-mono leading-none shrink-0 tabular-nums">
-                      B{pendingBallStrikeCount.balls}-S{pendingBallStrikeCount.strikes}(
-                      {pendingPitches.length}球)
+                    <span
+                      title={pendingPitches
+                        .map(getLiveReportPitchShortLabel)
+                        .join(" → ")}
+                      className="px-1.5 py-0.5 rounded bg-[#0f172a] text-amber-300 text-[9px] font-black font-mono leading-none shrink-0 tabular-nums inline-flex items-center gap-1"
+                    >
+                      <span>
+                        B{pendingBallStrikeCount.balls}-S
+                        {pendingBallStrikeCount.strikes}(
+                        {pendingBallStrikeCount.officialPitchCount}球
+                        {pendingBallStrikeCount.pickoffCount > 0
+                          ? `・牽${pendingBallStrikeCount.pickoffCount}`
+                          : ""}
+                        )
+                      </span>
+                      {lastSpecialPitchTag && (
+                        <span className="px-1 py-0.2 rounded bg-slate-700 text-sky-200 text-[8px] font-sans font-black leading-none">
+                          {lastSpecialPitchTag}
+                        </span>
+                      )}
                     </span>
                   )}
                 </div>
@@ -3917,41 +4134,103 @@ export function LiveAtBatPadCard({
                 </div>
               </div>
 
-              {/* 1行球数入力バー: [ボール +1] [ストライク +1] [ファウル +1] [+1] [-1] */}
-              <div className="grid grid-cols-[1fr_1.15fr_1.05fr_auto_auto] gap-1">
+              {/* 1行球数入力バー: [ボール] [ストライク(長押し)] [ファウル(長押し)] [牽制(タップ/長押し)] [+1] [-1] */}
+              <div className="grid grid-cols-[minmax(0,0.95fr)_minmax(0,1.2fr)_minmax(0,1.02fr)_minmax(0,0.82fr)_auto_auto] gap-1">
                 <button
                   type="button"
                   onClick={() => handleAppendPendingPitch("ball")}
-                  title={isBallCountFull ? "3ボール：次のボールは四球として結果を選択" : undefined}
-                  className="h-6 px-1.5 rounded-lg border border-emerald-600 bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-black inline-flex items-center justify-center whitespace-nowrap cursor-pointer active:scale-95"
+                  title={
+                    isBallCountFull
+                      ? "3ボール：次のボールは四球として結果を選択"
+                      : "ボール (+1)"
+                  }
+                  className="h-6 px-1 rounded-lg border border-emerald-600 bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-black inline-flex items-center justify-center whitespace-nowrap cursor-pointer active:scale-95"
                 >
-                  {isBallCountFull ? "ボール→四球" : "ボール +1"}
+                  {isBallCountFull ? "B→四球" : "ボール"}
                 </button>
-                <button
-                  type="button"
-                  onClick={() => handleAppendPendingPitch("strike")}
-                  title={isStrikeCountFull ? "2ストライク：3球目は三振系の結果ボタンで確定" : undefined}
+                <FlickPadButton
+                  label={isStrikeCountFull ? "三振へ" : "ストライク"}
+                  contextKey={padContextKey}
+                  popupTitle="ストライク種別（長押し／フリック）"
+                  options={strikeFlickOptions}
+                  onShortTap={() => handleAppendPendingPitch("strike")}
+                  onSelectOption={(opt) =>
+                    handleAppendPendingPitch(opt.value, true)
+                  }
+                  hintDotClassName={
+                    isStrikeCountFull
+                      ? "text-amber-800/80 dark:text-amber-200/80"
+                      : "text-slate-900/75"
+                  }
+                  title={
+                    isStrikeCountFull
+                      ? "2ストライク：長押しで見逃し/空振り/バント三振を選択、または結果ボタンで確定"
+                      : "短押しで見逃し・長押しで空振り/バントストライク"
+                  }
                   className={cn(
                     "h-6 px-1.5 rounded-lg border text-[10px] font-black inline-flex items-center justify-center whitespace-nowrap cursor-pointer active:scale-95",
                     isStrikeCountFull
                       ? "border-amber-500/50 bg-amber-400/30 text-amber-900 dark:text-amber-200"
                       : "border-amber-500 bg-amber-400 hover:bg-amber-500 text-slate-950"
                   )}
-                >
-                  {isStrikeCountFull ? "三振は結果へ" : "ストライク +1"}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleAppendPendingPitch("foul")}
+                />
+                <FlickPadButton
+                  label="ファウル"
+                  contextKey={padContextKey}
+                  popupTitle="ファウル種別（長押し／フリック）"
+                  options={foulFlickOptions}
+                  onShortTap={() => handleAppendPendingPitch("foul")}
+                  onSelectOption={(opt) =>
+                    handleAppendPendingPitch(opt.value, true)
+                  }
+                  hintDotClassName="text-slate-200/80"
+                  title={
+                    isStrikeCountFull
+                      ? "短押しで通常ファウル（粘り）・長押しでバントファウル（スリーバント失敗）"
+                      : "短押しで通常ファウル・長押しでバントファウル"
+                  }
                   className="h-6 px-1.5 rounded-lg border border-slate-600 bg-slate-700 hover:bg-slate-800 text-white text-[10px] font-black inline-flex items-center justify-center whitespace-nowrap cursor-pointer active:scale-95"
-                >
-                  ファウル +1
-                </button>
+                />
+                <FlickPadButton
+                  label={
+                    activePickoffBases.length === 1
+                      ? `牽制${activePickoffBases[0]}`
+                      : "牽制"
+                  }
+                  disabled={activePickoffBases.length === 0}
+                  openPopupOnShortTap={activePickoffBases.length >= 2}
+                  contextKey={padContextKey}
+                  popupTitle="牽制塁を選択"
+                  options={pickoffFlickOptions}
+                  onShortTap={() => {
+                    if (activePickoffBases.length !== 1) return;
+                    const singleBase = activePickoffBases[0];
+                    handleAppendPendingPitch(
+                      singleBase === 1
+                        ? "pickoff_1b"
+                        : singleBase === 2
+                        ? "pickoff_2b"
+                        : "pickoff_3b"
+                    );
+                  }}
+                  onSelectOption={(opt) =>
+                    handleAppendPendingPitch(opt.value, true)
+                  }
+                  hintDotClassName="text-cyan-100/80"
+                  title={
+                    activePickoffBases.length === 0
+                      ? "走者がいないため牽制は記録できません"
+                      : activePickoffBases.length === 1
+                      ? `${activePickoffBases[0]}塁へ牽制（球数・カウント対象外）`
+                      : "タップ／長押しで牽制する塁を選択（球数・カウント対象外）"
+                  }
+                  className="h-6 px-1 rounded-lg border border-cyan-700 bg-cyan-700 hover:bg-cyan-800 disabled:border-border disabled:bg-muted disabled:text-muted-foreground disabled:opacity-45 disabled:cursor-not-allowed text-white text-[10px] font-black inline-flex items-center justify-center whitespace-nowrap cursor-pointer active:scale-95"
+                />
                 <button
                   type="button"
                   onClick={() => handleQuickPitchDelta(1)}
                   title="打席内訳なしで球数のみ+1加算"
-                  className="h-6 px-2 rounded-lg border border-border bg-card hover:bg-muted text-foreground text-[10px] font-black font-mono tabular-nums inline-flex items-center justify-center cursor-pointer active:scale-95"
+                  className="h-6 px-1.5 rounded-lg border border-border bg-card hover:bg-muted text-foreground text-[10px] font-black font-mono tabular-nums inline-flex items-center justify-center cursor-pointer active:scale-95"
                 >
                   +1
                 </button>
@@ -3964,8 +4243,8 @@ export function LiveAtBatPadCard({
                       : pitchSummary.activeMyPitcherPitches <= 0)
                   }
                   onClick={() => handleQuickPitchDelta(-1)}
-                  title="直前の1球または球数補正を-1減算"
-                  className="h-6 px-2 rounded-lg border border-border bg-card hover:bg-muted disabled:opacity-40 text-foreground text-[10px] font-black font-mono tabular-nums inline-flex items-center justify-center cursor-pointer active:scale-95 disabled:cursor-not-allowed"
+                  title="直前の1球・牽制または球数補正を-1減算"
+                  className="h-6 px-1.5 rounded-lg border border-border bg-card hover:bg-muted disabled:opacity-40 text-foreground text-[10px] font-black font-mono tabular-nums inline-flex items-center justify-center cursor-pointer active:scale-95 disabled:cursor-not-allowed"
                 >
                   -1
                 </button>
