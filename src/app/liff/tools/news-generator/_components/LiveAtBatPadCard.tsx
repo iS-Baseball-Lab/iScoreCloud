@@ -2029,41 +2029,6 @@ export function LiveAtBatPadCard({
     setEditingPendingPitchIdx(null);
   };
 
-  const handleQuickPitchDelta = (delta: 1 | -1) => {
-    if (readOnly) return;
-    const targetKey = isMyAttack
-      ? "__opponent__"
-      : pitchSummary.activeMyPitcherKey;
-
-    if (delta === -1 && pendingPitches.length > 0) {
-      setEditingPendingPitchIdx(null);
-      onChangePendingPitches((prev) => prev.slice(0, -1));
-      return;
-    }
-
-    const currentBaseTotal = isMyAttack
-      ? pitchSummary.opponentTotalPitches
-      : pitchSummary.activeMyPitcherPitches;
-    if (delta === -1 && currentBaseTotal <= 0) {
-      return;
-    }
-
-    onChangeDoc((prev) => {
-      const nextAdj = { ...(prev.pitcherPitchAdjustments || {}) };
-      const cur = typeof nextAdj[targetKey] === "number" ? nextAdj[targetKey] : 0;
-      const updated = cur + delta;
-      if (updated === 0) {
-        delete nextAdj[targetKey];
-      } else {
-        nextAdj[targetKey] = updated;
-      }
-      return {
-        ...prev,
-        pitcherPitchAdjustments: nextAdj,
-      };
-    });
-  };
-
   const handleQuickSwitchPitchRule = (target: 70 | 100 | "none") => {
     if (readOnly) return;
     onChangeDoc((prev) => ({
@@ -4334,7 +4299,7 @@ export function LiveAtBatPadCard({
             BOTTOM DOCK: ボトムナビの代わりに最下部へ固定配置する片手操作パッド
            ════════════════════════════════════════════════════════════════ */}
         <div className="shrink-0 bg-card border-t-2 border-[#0f172a] shadow-[0_-4px_12px_rgba(15,23,42,0.08)] px-2 pt-1.5 pb-[max(env(safe-area-inset-bottom),8px)] space-y-1 select-none">
-          {/* ① 状況・打者・サブ操作コンパクトボックス */}
+          {/* ① 状況・打者・4列投球バー */}
           <div
             className={cn(
               "rounded-xl border px-2 py-1 space-y-1",
@@ -4792,8 +4757,8 @@ export function LiveAtBatPadCard({
                 </div>
               </div>
 
-              {/* 1行球数入力バー: [ボール] [ストライク(長押し)] [ファウル(長押し)] [牽制(タップ/長押し)] [+1] [-1] */}
-              <div className="grid grid-cols-[minmax(0,0.95fr)_minmax(0,1.2fr)_minmax(0,1.02fr)_minmax(0,0.82fr)_auto_auto] gap-1">
+              {/* 1行球数入力バー（4列広幅）: [ボール] [ストライク(長押し)] [ファウル(長押し)] [牽制(タップ/長押し)] */}
+              <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)_minmax(0,1.05fr)_minmax(0,0.9fr)] gap-1">
                 <button
                   type="button"
                   onClick={() => handleAppendPendingPitch("ball")}
@@ -4802,7 +4767,7 @@ export function LiveAtBatPadCard({
                       ? "3ボール：次のボールは四球として結果を選択"
                       : "ボール (+1)"
                   }
-                  className="h-6 px-1 rounded-lg border border-emerald-600 bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-black inline-flex items-center justify-center whitespace-nowrap cursor-pointer active:scale-95"
+                  className="h-[26px] px-1 rounded-lg border border-emerald-600 bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-black inline-flex items-center justify-center whitespace-nowrap cursor-pointer active:scale-95"
                 >
                   {isBallCountFull ? "B→四球" : "ボール"}
                 </button>
@@ -4826,7 +4791,7 @@ export function LiveAtBatPadCard({
                       : "短押しで見逃し・長押しで空振り/バントストライク"
                   }
                   className={cn(
-                    "h-6 px-1.5 rounded-lg border text-[10px] font-black inline-flex items-center justify-center whitespace-nowrap cursor-pointer active:scale-95",
+                    "h-[26px] px-1.5 rounded-lg border text-[10px] font-black inline-flex items-center justify-center whitespace-nowrap cursor-pointer active:scale-95",
                     isStrikeCountFull
                       ? "border-amber-500/50 bg-amber-400/30 text-amber-900 dark:text-amber-200"
                       : "border-amber-500 bg-amber-400 hover:bg-amber-500 text-slate-950"
@@ -4847,7 +4812,7 @@ export function LiveAtBatPadCard({
                       ? "短押しで通常ファウル（粘り）・長押しでバントファウル（スリーバント失敗）"
                       : "短押しで通常ファウル・長押しでバントファウル"
                   }
-                  className="h-6 px-1.5 rounded-lg border border-slate-600 bg-slate-700 hover:bg-slate-800 text-white text-[10px] font-black inline-flex items-center justify-center whitespace-nowrap cursor-pointer active:scale-95"
+                  className="h-[26px] px-1.5 rounded-lg border border-slate-600 bg-slate-700 hover:bg-slate-800 text-white text-[10px] font-black inline-flex items-center justify-center whitespace-nowrap cursor-pointer active:scale-95"
                 />
                 <FlickPadButton
                   label={
@@ -4882,293 +4847,13 @@ export function LiveAtBatPadCard({
                       ? `${activePickoffBases[0]}塁へ牽制（球数・カウント対象外）`
                       : "タップ／長押しで牽制する塁を選択（球数・カウント対象外）"
                   }
-                  className="h-6 px-1 rounded-lg border border-cyan-700 bg-cyan-700 hover:bg-cyan-800 disabled:border-border disabled:bg-muted disabled:text-muted-foreground disabled:opacity-45 disabled:cursor-not-allowed text-white text-[10px] font-black inline-flex items-center justify-center whitespace-nowrap cursor-pointer active:scale-95"
+                  className="h-[26px] px-1 rounded-lg border border-cyan-700 bg-cyan-700 hover:bg-cyan-800 disabled:border-border disabled:bg-muted disabled:text-muted-foreground disabled:opacity-45 disabled:cursor-not-allowed text-white text-[10px] font-black inline-flex items-center justify-center whitespace-nowrap cursor-pointer active:scale-95"
                 />
-                <button
-                  type="button"
-                  onClick={() => handleQuickPitchDelta(1)}
-                  title="打席内訳なしで球数のみ+1加算"
-                  className="h-6 px-1.5 rounded-lg border border-border bg-card hover:bg-muted text-foreground text-[10px] font-black font-mono tabular-nums inline-flex items-center justify-center cursor-pointer active:scale-95"
-                >
-                  +1
-                </button>
-                <button
-                  type="button"
-                  disabled={
-                    pendingPitches.length === 0 &&
-                    (isMyAttack
-                      ? pitchSummary.opponentTotalPitches <= 0
-                      : pitchSummary.activeMyPitcherPitches <= 0)
-                  }
-                  onClick={() => handleQuickPitchDelta(-1)}
-                  title="直前の1球・牽制または球数補正を-1減算"
-                  className="h-6 px-1.5 rounded-lg border border-border bg-card hover:bg-muted disabled:opacity-40 text-foreground text-[10px] font-black font-mono tabular-nums inline-flex items-center justify-center cursor-pointer active:scale-95 disabled:cursor-not-allowed"
-                >
-                  -1
-                </button>
               </div>
             </div>
           </div>
 
-          {/* ② プレビュー ＆ 記録確定 / 修正反映バー */}
-          <div
-            className={cn(
-              "rounded-xl border px-2 py-1 transition-all space-y-1",
-              isPadEditMode
-                ? "border-amber-500 bg-amber-500/12 shadow-2xs"
-                : finalPlayText
-                ? "border-primary bg-primary/8 shadow-2xs"
-                : "border-border bg-muted/40"
-            )}
-          >
-            {/* 走者がいる場合の自動進塁パターン切替ピル */}
-            {candidates.length > 1 && (
-              <div className="flex items-center gap-1 overflow-x-auto no-scrollbar pb-0.5">
-                <span
-                  className={cn(
-                    "text-[10px] font-black shrink-0",
-                    isPadEditMode
-                      ? "text-amber-800 dark:text-amber-300"
-                      : "text-primary"
-                  )}
-                >
-                  走者:
-                </span>
-                {candidates.map((cand, idx) => {
-                  const active = idx === selectedCandidateIdx;
-                  return (
-                    <button
-                      key={cand.id}
-                      type="button"
-                      onClick={() => {
-                        setSelectedCandidateIdx(idx);
-                        setCustomPlayText(null);
-                        setCustomOutsAfter(null);
-                        setCustomRunnersAfter(null);
-                        setCustomRunsScored(null);
-                      }}
-                      className={cn(
-                        "px-2 py-0.5 rounded-lg border text-[10px] font-black whitespace-nowrap transition-all cursor-pointer",
-                        active
-                          ? isPadEditMode
-                            ? "bg-[#0f172a] text-white border-[#0f172a] shadow-2xs"
-                            : "bg-primary text-primary-foreground border-primary shadow-2xs"
-                          : "bg-card text-foreground border-border hover:bg-muted"
-                      )}
-                    >
-                      {cand.chipLabel}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-
-            <div className="flex items-center justify-between gap-1.5">
-              <div className="min-w-0 flex-1 flex items-center gap-1.5">
-                {isPadEditMode && (
-                  <span className="px-1.5 py-0.5 rounded bg-[#0f172a] text-amber-300 text-[9.5px] font-black shrink-0">
-                    修正
-                  </span>
-                )}
-                {previewLine ? (
-                  <>
-                    {totalPreviewRunsScored > 0 && (
-                      <span className="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[10px] font-black shrink-0">
-                        +{totalPreviewRunsScored}点
-                      </span>
-                    )}
-                    <p className="text-xs font-black text-foreground truncate">
-                      {previewLine}
-                    </p>
-                  </>
-                ) : (
-                  <p className="text-[10.5px] font-bold text-muted-foreground truncate">
-                    {selectedDirection
-                      ? `方向「${selectedDirection}」選択中 ➔ 結果を選択（長押しで詳細）`
-                      : isPadEditMode
-                      ? "新しい打球方向・結果をタップ ➔「修正を反映」"
-                      : "ボタン選択（長押しスライドで詳細打球・重盗）➔「記録確定」"}
-                  </p>
-                )}
-              </div>
-
-              <div className="flex items-center gap-1 shrink-0">
-                {(selectedDirection ||
-                  selectedBatted ||
-                  selectedDirect ||
-                  hasCustomOverride) && (
-                  <button
-                    type="button"
-                    onClick={resetPadSelection}
-                    className="w-7 h-8 rounded-xl border border-border bg-card hover:bg-muted text-muted-foreground flex items-center justify-center cursor-pointer"
-                    title="打球・結果の選択をクリアして選び直す"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                )}
-                {finalPlayText && (
-                  <button
-                    type="button"
-                    onClick={() => setShowReactionTray((v) => !v)}
-                    aria-expanded={showReactionTray}
-                    className={cn(
-                      "h-8 px-2 rounded-xl border text-[10.5px] font-black inline-flex items-center justify-center gap-0.5 transition-all active:scale-95 cursor-pointer",
-                      reactionText.trim()
-                        ? "bg-amber-400 text-slate-950 border-amber-500"
-                        : showReactionTray
-                        ? "bg-[#0f172a] text-white border-[#0f172a]"
-                        : "bg-card text-foreground border-border hover:bg-muted"
-                    )}
-                    title="この打席に一言コメントを添えて確定する"
-                  >
-                    <MessageCircle className="w-3.5 h-3.5 shrink-0" />
-                    <span>一言</span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  disabled={!finalPlayText}
-                  onClick={handleRecordAtBat}
-                  className={cn(
-                    "h-8 px-3.5 rounded-xl disabled:bg-muted disabled:text-muted-foreground text-xs font-black inline-flex items-center justify-center gap-1 shadow-xs transition-all active:scale-95 cursor-pointer disabled:cursor-not-allowed",
-                    isPadEditMode
-                      ? "bg-amber-500 hover:bg-amber-600 text-slate-950"
-                      : "bg-primary hover:bg-primary/90 text-primary-foreground"
-                  )}
-                >
-                  {isPadEditMode ? (
-                    <>
-                      <Check className="w-3.5 h-3.5" />
-                      <span>修正を反映</span>
-                    </>
-                  ) : (
-                    <>
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>記録確定</span>
-                    </>
-                  )}
-                </button>
-              </div>
-            </div>
-
-            {/* 確定前の「一言」トレイ（ボタン押下時のみ展開・攻守自動/手動切替＋カスタムプリセット＋自由入力） */}
-            {finalPlayText && showReactionTray && (
-              <div className="space-y-1 pt-0.5 border-t border-border/70">
-                <div className="flex items-center justify-between gap-1.5 pt-1">
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    <div className="inline-flex items-center bg-muted p-0.5 rounded-lg border border-border shrink-0">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setReactionSideOverride(isMyAttack ? null : "attack")
-                        }
-                        className={cn(
-                          "px-2 py-0.5 rounded-md text-[10px] font-black transition-all cursor-pointer active:scale-95",
-                          activeReactionSide === "attack"
-                            ? "bg-rose-600 text-white shadow-2xs"
-                            : "text-muted-foreground hover:text-foreground"
-                        )}
-                      >
-                        攻撃
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setReactionSideOverride(!isMyAttack ? null : "defense")
-                        }
-                        className={cn(
-                          "px-2 py-0.5 rounded-md text-[10px] font-black transition-all cursor-pointer active:scale-95",
-                          activeReactionSide === "defense"
-                            ? "bg-sky-700 text-white shadow-2xs"
-                            : "text-muted-foreground hover:text-foreground"
-                        )}
-                      >
-                        守備
-                      </button>
-                    </div>
-                    <span className="text-[10px] font-black text-muted-foreground truncate">
-                      {activeReactionSide === "attack" ? "攻撃用" : "守備用"}
-                      {reactionSideOverride ? "（手動）" : ""}
-                    </span>
-                  </div>
-                  {onOpenReactionPresetSetup && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onOpenReactionPresetSetup(activeReactionSide)
-                      }
-                      className="inline-flex items-center gap-0.5 px-2 h-6 rounded-md border border-border bg-card hover:bg-muted text-[10px] font-black text-foreground shrink-0 cursor-pointer active:scale-95"
-                    >
-                      <Pencil className="w-2.5 h-2.5 text-primary shrink-0" />
-                      <span>一言編集</span>
-                    </button>
-                  )}
-                </div>
-
-                <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
-                  {reactionSuggestions.length > 0 ? (
-                    reactionSuggestions.map((chip) => {
-                      const isSelected = reactionText === chip;
-                      return (
-                        <button
-                          key={chip}
-                          type="button"
-                          onClick={() =>
-                            setReactionText(isSelected ? "" : chip)
-                          }
-                          className={cn(
-                            "px-2 h-[26px] rounded-lg border text-[10.5px] font-black whitespace-nowrap transition-all cursor-pointer shrink-0 active:scale-95",
-                            isSelected
-                              ? "bg-amber-400 text-slate-950 border-amber-500"
-                              : "bg-card text-foreground border-border hover:bg-muted"
-                          )}
-                        >
-                          {chip}
-                        </button>
-                      );
-                    })
-                  ) : (
-                    <span className="text-[10.5px] font-bold text-muted-foreground py-1">
-                      プリセット未登録（設定から追加できます）
-                    </span>
-                  )}
-                </div>
-
-                <div className="flex items-center gap-1">
-                  <input
-                    type="text"
-                    value={reactionText}
-                    onChange={(e) => setReactionText(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" && !e.nativeEvent.isComposing) {
-                        e.preventDefault();
-                        (e.target as HTMLInputElement).blur();
-                      }
-                    }}
-                    maxLength={40}
-                    enterKeyHint="done"
-                    placeholder={
-                      activeReactionSide === "attack"
-                        ? "攻撃の一言を自由入力（例: 先制タイムリー❗️）"
-                        : "守備の一言を自由入力（例: ナイスピッチ❗️ / 好守備❗️）"
-                    }
-                    className="flex-1 min-w-0 h-8 px-2 rounded-lg border border-border bg-card text-base sm:text-xs font-bold text-foreground outline-none focus:border-primary"
-                  />
-                  {reactionText && (
-                    <button
-                      type="button"
-                      onClick={() => setReactionText("")}
-                      className="h-8 px-2 rounded-lg border border-border bg-card hover:bg-muted text-[10.5px] font-black text-muted-foreground shrink-0 cursor-pointer"
-                    >
-                      消す
-                    </button>
-                  )}
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* ③ 片手親指キーパッド（全主要ボタンで長押しフリック選択に対応！） */}
+          {/* ② 片手親指キーパッド（バックネット裏ダイヤモンド ＋ 打球結果・三振/四死球） */}
           <div className="space-y-1">
             {/* 打球方向（バックネット裏視点の球場ダイヤモンド配置：上段 外野[緑] ／ 中段 遊・投・二 ／ 下段 三・捕・一） */}
             <div className="relative rounded-xl border border-emerald-600/35 dark:border-emerald-500/40 bg-emerald-100/50 dark:bg-emerald-950/35 p-1 overflow-hidden">
@@ -5373,6 +5058,265 @@ export function LiveAtBatPadCard({
                   />
                 );
               })}
+            </div>
+          </div>
+
+          {/* ③ 最下部・プレビュー ＆ 記録確定 / 修正反映バー（人間工学的ボトム固定・一言/走者切替は直上展開） */}
+          <div
+            className={cn(
+              "rounded-xl border px-2 py-1.5 transition-all space-y-1.5",
+              isPadEditMode
+                ? "border-amber-500 bg-amber-500/12 shadow-2xs"
+                : finalPlayText
+                ? "border-primary bg-primary/8 shadow-2xs"
+                : "border-border bg-muted/40"
+            )}
+          >
+            {/* 走者がいる場合の自動進塁パターン切替ピル（確定バー直上に展開） */}
+            {candidates.length > 1 && (
+              <div className="flex items-center gap-1 overflow-x-auto no-scrollbar pb-1 border-b border-border/70">
+                <span
+                  className={cn(
+                    "text-[10px] font-black shrink-0",
+                    isPadEditMode
+                      ? "text-amber-800 dark:text-amber-300"
+                      : "text-primary"
+                  )}
+                >
+                  走者:
+                </span>
+                {candidates.map((cand, idx) => {
+                  const active = idx === selectedCandidateIdx;
+                  return (
+                    <button
+                      key={cand.id}
+                      type="button"
+                      onClick={() => {
+                        setSelectedCandidateIdx(idx);
+                        setCustomPlayText(null);
+                        setCustomOutsAfter(null);
+                        setCustomRunnersAfter(null);
+                        setCustomRunsScored(null);
+                      }}
+                      className={cn(
+                        "px-2 py-0.5 rounded-lg border text-[10px] font-black whitespace-nowrap transition-all cursor-pointer",
+                        active
+                          ? isPadEditMode
+                            ? "bg-[#0f172a] text-white border-[#0f172a] shadow-2xs"
+                            : "bg-primary text-primary-foreground border-primary shadow-2xs"
+                          : "bg-card text-foreground border-border hover:bg-muted"
+                      )}
+                    >
+                      {cand.chipLabel}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* 確定前の「一言」トレイ（ボタン押下時のみ確定バー直上に展開・攻守自動/手動切替＋カスタムプリセット＋自由入力） */}
+            {finalPlayText && showReactionTray && (
+              <div className="space-y-1 pb-1.5 border-b border-border/70">
+                <div className="flex items-center justify-between gap-1.5">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <div className="inline-flex items-center bg-muted p-0.5 rounded-lg border border-border shrink-0">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setReactionSideOverride(isMyAttack ? null : "attack")
+                        }
+                        className={cn(
+                          "px-2 py-0.5 rounded-md text-[10px] font-black transition-all cursor-pointer active:scale-95",
+                          activeReactionSide === "attack"
+                            ? "bg-rose-600 text-white shadow-2xs"
+                            : "text-muted-foreground hover:text-foreground"
+                        )}
+                      >
+                        攻撃
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setReactionSideOverride(!isMyAttack ? null : "defense")
+                        }
+                        className={cn(
+                          "px-2 py-0.5 rounded-md text-[10px] font-black transition-all cursor-pointer active:scale-95",
+                          activeReactionSide === "defense"
+                            ? "bg-sky-700 text-white shadow-2xs"
+                            : "text-muted-foreground hover:text-foreground"
+                        )}
+                      >
+                        守備
+                      </button>
+                    </div>
+                    <span className="text-[10px] font-black text-muted-foreground truncate">
+                      {activeReactionSide === "attack" ? "攻撃用" : "守備用"}
+                      {reactionSideOverride ? "（手動）" : ""}
+                    </span>
+                  </div>
+                  {onOpenReactionPresetSetup && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onOpenReactionPresetSetup(activeReactionSide)
+                      }
+                      className="inline-flex items-center gap-0.5 px-2 h-6 rounded-md border border-border bg-card hover:bg-muted text-[10px] font-black text-foreground shrink-0 cursor-pointer active:scale-95"
+                    >
+                      <Pencil className="w-2.5 h-2.5 text-primary shrink-0" />
+                      <span>一言編集</span>
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+                  {reactionSuggestions.length > 0 ? (
+                    reactionSuggestions.map((chip) => {
+                      const isSelected = reactionText === chip;
+                      return (
+                        <button
+                          key={chip}
+                          type="button"
+                          onClick={() =>
+                            setReactionText(isSelected ? "" : chip)
+                          }
+                          className={cn(
+                            "px-2 h-[26px] rounded-lg border text-[10.5px] font-black whitespace-nowrap transition-all cursor-pointer shrink-0 active:scale-95",
+                            isSelected
+                              ? "bg-amber-400 text-slate-950 border-amber-500"
+                              : "bg-card text-foreground border-border hover:bg-muted"
+                          )}
+                        >
+                          {chip}
+                        </button>
+                      );
+                    })
+                  ) : (
+                    <span className="text-[10.5px] font-bold text-muted-foreground py-1">
+                      プリセット未登録（設定から追加できます）
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-1">
+                  <input
+                    type="text"
+                    value={reactionText}
+                    onChange={(e) => setReactionText(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                        e.preventDefault();
+                        (e.target as HTMLInputElement).blur();
+                      }
+                    }}
+                    maxLength={40}
+                    enterKeyHint="done"
+                    placeholder={
+                      activeReactionSide === "attack"
+                        ? "攻撃の一言を自由入力（例: 先制タイムリー❗️）"
+                        : "守備の一言を自由入力（例: ナイスピッチ❗️ / 好守備❗️）"
+                    }
+                    className="flex-1 min-w-0 h-8 px-2 rounded-lg border border-border bg-card text-base sm:text-xs font-bold text-foreground outline-none focus:border-primary"
+                  />
+                  {reactionText && (
+                    <button
+                      type="button"
+                      onClick={() => setReactionText("")}
+                      className="h-8 px-2 rounded-lg border border-border bg-card hover:bg-muted text-[10.5px] font-black text-muted-foreground shrink-0 cursor-pointer"
+                    >
+                      消す
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* 最下部固定アクション行（親指が往復せず常に同じ位置で押せる） */}
+            <div className="flex items-center justify-between gap-1.5">
+              <div className="min-w-0 flex-1 flex items-center gap-1.5">
+                {isPadEditMode && (
+                  <span className="px-1.5 py-0.5 rounded bg-[#0f172a] text-amber-300 text-[9.5px] font-black shrink-0">
+                    修正
+                  </span>
+                )}
+                {previewLine ? (
+                  <>
+                    {totalPreviewRunsScored > 0 && (
+                      <span className="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[10px] font-black shrink-0">
+                        +{totalPreviewRunsScored}点
+                      </span>
+                    )}
+                    <p className="text-xs font-black text-foreground truncate">
+                      {previewLine}
+                    </p>
+                  </>
+                ) : (
+                  <p className="text-[10.5px] font-bold text-muted-foreground truncate">
+                    {selectedDirection
+                      ? `方向「${selectedDirection}」選択中 ➔ 結果を選択（長押しで詳細）`
+                      : isPadEditMode
+                      ? "新しい打球方向・結果をタップ ➔「修正を反映」"
+                      : "ボタン選択（長押しスライドで詳細打球・重盗）➔「記録確定」"}
+                  </p>
+                )}
+              </div>
+
+              <div className="flex items-center gap-1 shrink-0">
+                {(selectedDirection ||
+                  selectedBatted ||
+                  selectedDirect ||
+                  hasCustomOverride) && (
+                  <button
+                    type="button"
+                    onClick={resetPadSelection}
+                    className="w-8 h-9 rounded-xl border border-border bg-card hover:bg-muted text-muted-foreground flex items-center justify-center cursor-pointer active:scale-95"
+                    title="打球・結果の選択をクリアして選び直す"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+                {finalPlayText && (
+                  <button
+                    type="button"
+                    onClick={() => setShowReactionTray((v) => !v)}
+                    aria-expanded={showReactionTray}
+                    className={cn(
+                      "h-9 px-2.5 rounded-xl border text-[10.5px] font-black inline-flex items-center justify-center gap-0.5 transition-all active:scale-95 cursor-pointer",
+                      reactionText.trim()
+                        ? "bg-amber-400 text-slate-950 border-amber-500"
+                        : showReactionTray
+                        ? "bg-[#0f172a] text-white border-[#0f172a]"
+                        : "bg-card text-foreground border-border hover:bg-muted"
+                    )}
+                    title="この打席に一言コメントを添えて確定する"
+                  >
+                    <MessageCircle className="w-3.5 h-3.5 shrink-0" />
+                    <span>一言</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={!finalPlayText}
+                  onClick={handleRecordAtBat}
+                  className={cn(
+                    "h-9 px-4 rounded-xl disabled:bg-muted disabled:text-muted-foreground text-xs font-black inline-flex items-center justify-center gap-1 shadow-xs transition-all active:scale-95 cursor-pointer disabled:cursor-not-allowed",
+                    isPadEditMode
+                      ? "bg-amber-500 hover:bg-amber-600 text-slate-950"
+                      : "bg-primary hover:bg-primary/90 text-primary-foreground"
+                  )}
+                >
+                  {isPadEditMode ? (
+                    <>
+                      <Check className="w-3.5 h-3.5" />
+                      <span>修正を反映</span>
+                    </>
+                  ) : (
+                    <>
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>記録確定</span>
+                    </>
+                  )}
+                </button>
+              </div>
             </div>
           </div>
         </div>
