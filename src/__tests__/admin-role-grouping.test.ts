@@ -12,6 +12,7 @@ import {
 import {
   classifyTeamAttendanceRosters,
   isMemberAttendanceTarget,
+  resolveInitialAttendanceBoardGroup,
 } from "@/lib/liff/group-attendance";
 import { buildTeamNoticeRecipients } from "@/lib/liff/notices-schema";
 import {
@@ -777,5 +778,61 @@ describe("IT管理者 (admin) group classification & concurrent role resolution"
     expect(rosterOverride.fatherIds).toEqual(["m_coach_to_father"]);
     expect(rosterOverride.excludedAttendanceMemberIds.has("m_mom_hidden")).toBe(true);
     expect(rosterOverride.uniqueAllIds).not.toContain("m_mom_hidden");
+  });
+
+  it("resolves initial attendance board tab for father, mother, staff, player, and hidden/admin members", () => {
+    const baseLists = {
+      fatherIds: ["m_father"],
+      motherIds: ["m_mother"],
+      staffIds: ["m_staff"],
+    };
+
+    expect(
+      resolveInitialAttendanceBoardGroup({
+        ...baseLists,
+        myMemberId: "m_father",
+      })
+    ).toBe("father");
+
+    expect(
+      resolveInitialAttendanceBoardGroup({
+        ...baseLists,
+        myMemberId: "m_mother",
+      })
+    ).toBe("mother");
+
+    expect(
+      resolveInitialAttendanceBoardGroup({
+        ...baseLists,
+        myMemberId: "m_staff",
+      })
+    ).toBe("staff");
+
+    // 選手本人アカウント（team_members レコードあり）
+    expect(
+      resolveInitialAttendanceBoardGroup({
+        ...baseLists,
+        myMemberId: "tm_player",
+        isSelfPlayerAccount: true,
+      })
+    ).toBe("player");
+
+    // 選手本人アカウント（players テーブルのみ紐付けで myMemberId が null）
+    expect(
+      resolveInitialAttendanceBoardGroup({
+        ...baseLists,
+        myMemberId: null,
+        isSelfPlayerAccount: true,
+      })
+    ).toBe("player");
+
+    // 出欠「表示しない」および純粋 IT管理者（どの成人グループにも属さない）→ 選手タブを開く
+    expect(
+      resolveInitialAttendanceBoardGroup({
+        ...baseLists,
+        myMemberId: "m_hidden_or_admin",
+        isSelfPlayerAccount: false,
+      })
+    ).toBe("player");
   });
 });

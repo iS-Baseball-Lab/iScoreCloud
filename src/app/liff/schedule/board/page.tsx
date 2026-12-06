@@ -731,7 +731,7 @@ function AttendanceMatrixBoardContent() {
     if (gt === "father" || gt === "mother" || gt === "staff" || gt === "player") {
       return gt;
     }
-    return initialCachedMatrix ? "father" : null;
+    return initialCachedMatrix ? "player" : null;
   });
   const [searchQuery, setSearchQuery] = useState("");
   const [isManagerOverrideMode, setIsManagerOverrideMode] = useState(false);
@@ -1039,7 +1039,10 @@ function AttendanceMatrixBoardContent() {
           setSelectedGroupTab("mother");
         } else if (myGroupType === "staff") {
           setSelectedGroupTab("staff");
-        } else if (myIdsSet.size > 0) {
+        } else if (myGroupType === "player") {
+          setSelectedGroupTab("player");
+        } else if (myIdsSet.size > 0 || (data.myInfo?.playerIds || []).length > 0) {
+          const myPlayerIdsSet = new Set<string>(data.myInfo?.playerIds || []);
           if (fathers.some((f: MemberPerson) => myIdsSet.has(f.id))) {
             setSelectedGroupTab("father");
           } else if (mothers.some((m: MemberPerson) => myIdsSet.has(m.id))) {
@@ -1048,9 +1051,17 @@ function AttendanceMatrixBoardContent() {
             setSelectedGroupTab("staff");
           } else if (parents.some((p: MemberPerson) => myIdsSet.has(p.id))) {
             setSelectedGroupTab("father");
-          } else if (effectivePlayers.some((p: MemberPerson) => myIdsSet.has(p.id))) {
+          } else if (
+            effectivePlayers.some(
+              (p: MemberPerson) => myIdsSet.has(p.id) || myPlayerIdsSet.has(p.id)
+            )
+          ) {
+            setSelectedGroupTab("player");
+          } else {
             setSelectedGroupTab("player");
           }
+        } else {
+          setSelectedGroupTab("player");
         }
       }
 
@@ -1228,7 +1239,7 @@ function AttendanceMatrixBoardContent() {
 
       if (cached && cachedHasIdentity) {
         applyMatrixPayload(cached, teamId, true);
-        setSelectedGroupTab((prev) => prev ?? "father");
+        setSelectedGroupTab((prev) => prev ?? "player");
         setIsLoading(false);
       } else if (!hasMatrixDataRef.current) {
         setIsLoading(true);
@@ -1255,7 +1266,7 @@ function AttendanceMatrixBoardContent() {
           toast.error("出欠一覧表データの読み込みに失敗しました");
         }
       } finally {
-        setSelectedGroupTab((prev) => prev ?? "father");
+        setSelectedGroupTab((prev) => prev ?? "player");
         setIsLoading(false);
       }
     },

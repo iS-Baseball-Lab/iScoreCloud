@@ -684,3 +684,30 @@ export const DEMO_GROUP_ATTEND_COUNT_LIST: readonly EventGroupAttendanceMap[] = 
   },
 ] as const;
 
+export function resolveInitialAttendanceBoardGroup(params: {
+  myMemberId?: string | null;
+  primaryMemberIds?: readonly string[];
+  fatherIds: readonly string[];
+  motherIds: readonly string[];
+  staffIds: readonly string[];
+  isSelfPlayerAccount?: boolean;
+}): AttendanceGroupKey {
+  const mid = params.myMemberId || null;
+  if (mid) {
+    if (params.fatherIds.includes(mid)) return "father";
+    if (params.motherIds.includes(mid)) return "mother";
+    if (params.staffIds.includes(mid)) return "staff";
+  }
+  if (params.isSelfPlayerAccount) {
+    return "player";
+  }
+  const primaryIds = params.primaryMemberIds || [];
+  for (const pid of primaryIds) {
+    if (params.fatherIds.includes(pid)) return "father";
+    if (params.motherIds.includes(pid)) return "mother";
+    if (params.staffIds.includes(pid)) return "staff";
+  }
+  // 出欠「表示しない」・純粋IT管理者・選手アカウント・未所属は「選手」タブを初期表示
+  return "player";
+}
+

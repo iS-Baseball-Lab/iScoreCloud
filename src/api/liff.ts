@@ -128,6 +128,7 @@ import {
   DEMO_GROUP_ATTEND_COUNT_LIST,
   isMemberAttendanceTarget,
   normalizeGroupStatusSummaryConfig,
+  resolveInitialAttendanceBoardGroup,
   type ClassifiedTeamAttendanceRosters,
 } from "@/lib/liff/group-attendance";
 import {
@@ -3325,6 +3326,7 @@ app.get("/attendance-matrix", async (c) => {
         myInfo: {
           memberId: "demo-mother-1",
           playerIds: ["demo-p-1"],
+          groupType: "mother",
           isManager: true,
           name: "山田 (母)",
         },
@@ -4143,6 +4145,23 @@ app.get("/attendance-matrix", async (c) => {
       }
     } catch {}
 
+    const isSelfPlayerAccount = Boolean(
+      currentMember?.memberType === "player" ||
+        (currentMember?.role || "").toLowerCase() === "player" ||
+        (searchUserIds.length > 0 &&
+          allPlayers.some((p) =>
+            Boolean(p.userId && searchUserIds.includes(p.userId))
+          ))
+    );
+    const resolvedMyGroupType = resolveInitialAttendanceBoardGroup({
+      myMemberId,
+      primaryMemberIds,
+      fatherIds: fathersList.map((f) => f.id),
+      motherIds: mothersList.map((m) => m.id),
+      staffIds: staffList.map((s) => s.id),
+      isSelfPlayerAccount,
+    });
+
     return c.json({
       success: true,
       isDemo: false,
@@ -4154,12 +4173,7 @@ app.get("/attendance-matrix", async (c) => {
         memberId: myMemberId,
         memberIds: myMemberIds,
         isITAdmin,
-        groupType: myMemberId ? (
-          fathersList.some(f => f.id === myMemberId) ? "father" :
-          mothersList.some(m => m.id === myMemberId) ? "mother" :
-          staffList.some(s => s.id === myMemberId) ? "staff" :
-          allPlayers.some(p => p.id === myMemberId) ? "player" : "father"
-        ) : "father",
+        groupType: resolvedMyGroupType,
         playerIds: myPlayerIds,
         isManager,
         name: currentMember?.name || userName || "ゲスト",
