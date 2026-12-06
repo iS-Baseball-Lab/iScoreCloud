@@ -4,6 +4,7 @@ import {
   BUILTIN_ROLE_MASTER_LIST,
   evaluateEffectiveRolePermissions,
   resolveRoleLabel,
+  type AttendanceGroupOverride,
   type RoleBadgeTone,
   type TeamRoleDefinition,
 } from "@/lib/roles";
@@ -55,6 +56,7 @@ export interface AdminMemberListItem {
   isOrgWide?: boolean;
   orgMemberKey?: string | null;
   isAttendanceTarget?: boolean;
+  attendanceGroup?: AttendanceGroupOverride | null;
   linkedSquadStates?: AdminMemberLinkedSquadState[];
   joinedAt?: string;
   linkedChildren?: AdminMemberLinkedChild[];
@@ -441,7 +443,7 @@ export function computeAdminMemberFilterSummary(
     if (m.isOrgWide === true) {
       orgWideCount += 1;
     }
-    if (m.isAttendanceTarget === false) {
+    if (m.isAttendanceTarget === false || m.attendanceGroup === "none") {
       attendanceExcludedCount += 1;
     }
     for (const rk of extractMemberAssignedRoleKeys(m)) {
@@ -510,12 +512,14 @@ export function filterAdminMembers<T extends AdminMemberListItem>(
 
   return members.filter((m) => {
     const isLinked = m.isLineLinked ?? Boolean(m.userId);
+    const isAttendanceExcluded =
+      m.isAttendanceTarget === false || m.attendanceGroup === "none";
     if (filter === "unlinked") {
       if (isLinked) return false;
     } else if (filter === "org_wide") {
       if (m.isOrgWide !== true) return false;
     } else if (filter === "attendance_excluded") {
-      if (m.isAttendanceTarget !== false) return false;
+      if (!isAttendanceExcluded) return false;
     } else if (targetRoleKey) {
       const assigned = extractMemberAssignedRoleKeys(m);
       if (!assigned.includes(targetRoleKey)) return false;
@@ -536,9 +540,17 @@ export function filterAdminMembers<T extends AdminMemberListItem>(
     const playerNumText = m.playerUniformNumber
       ? `#${m.playerUniformNumber} ${m.playerUniformNumber}`
       : "";
+    const attendanceOverrideTag =
+      m.attendanceGroup === "mother"
+        ? "出欠:母"
+        : m.attendanceGroup === "father"
+        ? "出欠:父"
+        : m.attendanceGroup === "staff"
+        ? "出欠:スタッフ"
+        : "";
     const statusTagsText = `${m.isOrgWide ? "全編成連携 チーム全体" : ""} ${
-      m.isAttendanceTarget === false ? "出欠対象外 回答不要" : ""
-    }`;
+      isAttendanceExcluded ? "出欠対象外 回答不要 出欠非表示 表示しない" : ""
+    } ${attendanceOverrideTag}`;
 
     const rawHay = `${m.name} ${m.nameKana || ""} ${roleLabels} ${
       m.subLabel || ""

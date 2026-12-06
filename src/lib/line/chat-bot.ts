@@ -12,6 +12,7 @@ import {
   ATTENDANCE_GROUP_META,
   classifyTeamAttendanceRosters,
   computeEventGroupAttendance,
+  isMemberAttendanceTarget,
   normalizeGroupStatusSummaryConfig,
   type AttendanceGroupKey,
   type GroupStatusConfigSummary,
@@ -1820,6 +1821,7 @@ async function loadDirectChatTeamSnapshot(params: {
         subRoles: teamMembers.subRoles,
         status: teamMembers.status,
         isAttendanceTarget: teamMembers.isAttendanceTarget,
+        attendanceGroup: teamMembers.attendanceGroup,
       })
       .from(teamMembers)
       .where(eq(teamMembers.teamId, team.id))
@@ -1945,7 +1947,13 @@ async function loadDirectChatTeamSnapshot(params: {
   }
   for (const om of ownMembers) {
     if (om.memberType === "player") continue;
-    if (om.isAttendanceTarget === false) continue;
+    if (!isMemberAttendanceTarget(om)) continue;
+    const isInAnyAttendanceGroup =
+      baseRoster.staffIds.includes(om.id) ||
+      baseRoster.motherIds.includes(om.id) ||
+      baseRoster.fatherIds.includes(om.id) ||
+      baseRoster.onLeaveMemberIds.has(om.id);
+    if (!isInAnyAttendanceGroup) continue;
     familyTargets.push({
       kind: "m",
       id: om.id,

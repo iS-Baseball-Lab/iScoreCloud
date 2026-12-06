@@ -314,12 +314,22 @@ export interface RosterTeamMemberRow {
   subRoles?: string | null;
   status?: string | null;
   isAttendanceTarget?: boolean | number | null;
+  attendanceGroup?: string | null;
 }
 
 export function isMemberAttendanceTarget(
-  member: { isAttendanceTarget?: boolean | number | null } | null | undefined
+  member:
+    | {
+        isAttendanceTarget?: boolean | number | null;
+        attendanceGroup?: string | null;
+      }
+    | null
+    | undefined
 ): boolean {
   if (!member) return true;
+  if ((member.attendanceGroup || "").trim().toLowerCase() === "none") {
+    return false;
+  }
   return member.isAttendanceTarget !== false && member.isAttendanceTarget !== 0;
 }
 
@@ -494,6 +504,8 @@ export function classifyTeamAttendanceRosters(params: {
       memberType: m.memberType,
       name,
       hasKids,
+      attendanceGroup: m.attendanceGroup,
+      isAttendanceTarget: m.isAttendanceTarget,
       roleDefinitions: params.roleDefinitions,
     });
 

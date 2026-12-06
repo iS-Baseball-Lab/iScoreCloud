@@ -168,11 +168,15 @@ import {
   canManageSystem,
   canManageTeam,
   evaluateEffectiveRolePermissions,
+  normalizeAttendanceGroupOverride,
   parseMemberSubRoles,
   parseTeamRoleDefinitions,
   resolveAdultMemberGroupAffiliation,
   resolvePrimaryStaffRoleKey,
   resolveRoleLabel,
+  toStoredAttendanceGroup,
+  type AttendanceGroupOverride,
+  type ResolvedAttendanceCategory,
 } from "@/lib/roles";
 import {
   extractHeaderUserId,
@@ -2035,6 +2039,7 @@ app.get("/hub", async (c) => {
             subRoles: teamMembers.subRoles,
             status: teamMembers.status,
             isAttendanceTarget: teamMembers.isAttendanceTarget,
+            attendanceGroup: teamMembers.attendanceGroup,
           })
           .from(teamMembers)
           .where(eq(teamMembers.teamId, teamId)),
@@ -2930,6 +2935,7 @@ app.get("/schedule", async (c) => {
             subRoles: teamMembers.subRoles,
             status: teamMembers.status,
             isAttendanceTarget: teamMembers.isAttendanceTarget,
+            attendanceGroup: teamMembers.attendanceGroup,
           })
           .from(teamMembers)
           .where(eq(teamMembers.teamId, teamId)),
@@ -3484,6 +3490,53 @@ app.get("/attendance-matrix", async (c) => {
             "demo-staff-3": { status: "duty", comment: "" },
           },
         },
+        adultCategorySettings: [
+          {
+            id: "demo-mother-1",
+            name: "山田 (母)",
+            roleLabel: "保護者",
+            subText: "翔太の母 (1班)",
+            attendanceGroup: "auto",
+            autoResolvedGroup: "mother",
+            effectiveGroup: "mother",
+          },
+          {
+            id: "demo-mother-2",
+            name: "佐藤 (母)",
+            roleLabel: "保護者",
+            subText: "陸の母 (2班)",
+            attendanceGroup: "auto",
+            autoResolvedGroup: "mother",
+            effectiveGroup: "mother",
+          },
+          {
+            id: "demo-father-1",
+            name: "山田 (父)",
+            roleLabel: "保護者",
+            subText: "翔太の父 (審判)",
+            attendanceGroup: "auto",
+            autoResolvedGroup: "father",
+            effectiveGroup: "father",
+          },
+          {
+            id: "demo-staff-1",
+            name: "中村 監督",
+            roleLabel: "監督",
+            subText: "監督",
+            attendanceGroup: "auto",
+            autoResolvedGroup: "staff",
+            effectiveGroup: "staff",
+          },
+          {
+            id: "demo-admin-demo",
+            name: "山本 IT管理",
+            roleLabel: "システム管理者",
+            subText: "IT管理者",
+            attendanceGroup: "none",
+            autoResolvedGroup: "none",
+            effectiveGroup: "none",
+          },
+        ],
       });
     }
 
@@ -3772,8 +3825,11 @@ app.get("/attendance-matrix", async (c) => {
     const formattedPlayerById = new Map(formattedPlayers.map((fp) => [fp.id, fp]));
 
     // 4. 大人のメンバー一覧分類 (選手除外 & 承認済みアクティブ & 出欠対象ONのみ)
-    const allTeamMembers = activeAllMembers.filter(
-      (m) => m.memberType !== "player" && isMemberAttendanceTarget(m)
+    const allAdultsForCategories = activeAllMembers.filter(
+      (m) => m.memberType !== "player"
+    );
+    const allTeamMembers = allAdultsForCategories.filter((m) =>
+      isMemberAttendanceTarget(m)
     );
 
     // 親ID -> 子供IDリスト・子供名リストのマッピング（親子関係テーブル ＋ 未設定時の苗字一致補完）
@@ -3786,7 +3842,7 @@ app.get("/attendance-matrix", async (c) => {
         conditionStatus: p.conditionStatus,
         conditionPeriods: matrixConditionPeriodsMap.get(p.id) || [],
       })),
-      teamMembers: allTeamMembers,
+      teamMembers: allAdultsForCategories,
       relations,
     });
     const parentChildrenMap = new Map<string, string[]>();
@@ -3836,6 +3892,8 @@ app.get("/attendance-matrix", async (c) => {
         memberType: m.memberType,
         name,
         hasKids,
+        attendanceGroup: m.attendanceGroup,
+        isAttendanceTarget: m.isAttendanceTarget,
         roleDefinitions: matrixRoleDefinitions,
       });
 
@@ -3902,6 +3960,60 @@ app.get("/attendance-matrix", async (c) => {
 
     // 👪 保護者全体（母 + 父 + 一般保護者）
     const allParentsList = [...mothersList, ...fathersList, ...otherParentsList];
+
+    const canEditMatrixCategories = Boolean(isManager || isITAdmin);
+    const adultCategorySettings: Array<{
+      id: string;
+      name: string;
+      roleLabel: string;
+      subText: string;
+      attendanceGroup: AttendanceGroupOverride;
+      autoResolvedGroup: ResolvedAttendanceCategory;
+      effectiveGroup: ResolvedAttendanceCategory;
+    }> = [];
+    if (canEditMatrixCategories) {
+      for (const m of allAdultsForCategories) {
+        const name = (m.name || "").trim();
+        const kids = parentChildrenMap.get(m.id) || [];
+        const hasKids = kids.length > 0;
+        const kidsName = hasKids ? kids.join("・") : "";
+        const autoAff = resolveAdultMemberGroupAffiliation({
+          role: m.role,
+          subRoles: m.subRoles,
+          memberType: m.memberType,
+          name,
+          hasKids,
+          roleDefinitions: matrixRoleDefinitions,
+        });
+        const effectiveAff = resolveAdultMemberGroupAffiliation({
+          role: m.role,
+          subRoles: m.subRoles,
+          memberType: m.memberType,
+          name,
+          hasKids,
+          attendanceGroup: m.attendanceGroup,
+          isAttendanceTarget: m.isAttendanceTarget,
+          roleDefinitions: matrixRoleDefinitions,
+        });
+        const roleLabel = resolveRoleLabel(
+          (m.role || "parent").toLowerCase(),
+          matrixRoleDefinitions
+        );
+        adultCategorySettings.push({
+          id: m.id,
+          name: name || "名称未設定",
+          roleLabel,
+          subText: hasKids ? `${kidsName}の保護者` : roleLabel,
+          attendanceGroup: normalizeAttendanceGroupOverride(
+            m.attendanceGroup,
+            m.isAttendanceTarget
+          ),
+          autoResolvedGroup: autoAff.resolvedAttendanceGroup,
+          effectiveGroup: effectiveAff.resolvedAttendanceGroup,
+        });
+      }
+      adultCategorySettings.sort((a, b) => a.name.localeCompare(b.name, "ja"));
+    }
 
     const wStr = ["日", "月", "火", "水", "木", "金", "土"];
     const formattedEvents = allEvents.map(ev => {
@@ -4061,6 +4173,7 @@ app.get("/attendance-matrix", async (c) => {
         staff: staffList,
       },
       matrix,
+      ...(canEditMatrixCategories ? { adultCategorySettings } : {}),
     });
   } catch (error: unknown) {
     console.error("Failed to load attendance matrix:", error);
@@ -4588,6 +4701,109 @@ app.post("/attendance-matrix/sub-labels", async (c) => {
 });
 
 /**
+ * 👥 メンバー出欠カテゴリ（母・父・スタッフ・自動判定・表示しない）一括保存API
+ * POST /api/liff/attendance-matrix/member-categories
+ */
+app.post("/attendance-matrix/member-categories", async (c) => {
+  await ensureAllSchemasOnce(c.env.DB);
+  const db = drizzle(c.env.DB);
+  try {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      teamId?: string;
+      updates?: Record<string, string>;
+    };
+    const teamId = (body.teamId || "").trim();
+    const rawUpdates = body.updates;
+    if (
+      !teamId ||
+      !rawUpdates ||
+      typeof rawUpdates !== "object" ||
+      Array.isArray(rawUpdates)
+    ) {
+      return c.json(
+        { success: false, error: "teamId と updates は必須です" },
+        400
+      );
+    }
+    const entries = Object.entries(rawUpdates)
+      .map(([memberId, rawGroup]) => [memberId.trim(), rawGroup] as const)
+      .filter(([memberId]) => Boolean(memberId))
+      .slice(0, 300);
+
+    if (entries.length === 0) {
+      return c.json({
+        success: true,
+        updatedCount: 0,
+        message: "変更はありませんでした",
+      });
+    }
+
+    if (teamId === "demo-team") {
+      return c.json({
+        success: true,
+        isDemo: true,
+        updatedCount: entries.length,
+        message: "出欠カテゴリ設定を保存しました（デモ）",
+      });
+    }
+
+    const access = await resolveCallerTeamAccess(c);
+    if (
+      !access.isAuthenticated ||
+      (!access.canManageTeamId(teamId) && !access.canEditScheduleForTeam(teamId))
+    ) {
+      return c.json(
+        { success: false, error: "出欠カテゴリを変更する権限がありません" },
+        403
+      );
+    }
+
+    const stmts = entries.map(([memberId, rawGroup]) => {
+      const normalized = normalizeAttendanceGroupOverride(rawGroup);
+      const storedGroup = toStoredAttendanceGroup(normalized);
+      const nextIsAttendanceTarget = storedGroup !== "none";
+      return db
+        .update(teamMembers)
+        .set({
+          attendanceGroup: storedGroup,
+          isAttendanceTarget: nextIsAttendanceTarget,
+        })
+        .where(
+          and(eq(teamMembers.id, memberId), eq(teamMembers.teamId, teamId))
+        );
+    });
+
+    for (let i = 0; i < stmts.length; i += 50) {
+      const chunk = stmts.slice(i, i + 50);
+      if (chunk.length === 1) {
+        await chunk[0];
+      } else if (chunk.length > 1) {
+        await db.batch([chunk[0], ...chunk.slice(1)]);
+      }
+    }
+
+    invalidateCallerTeamAccessBurstCache();
+    return c.json({
+      success: true,
+      updatedCount: entries.length,
+      message: "出欠カテゴリ設定を保存しました",
+    });
+  } catch (err: unknown) {
+    console.error("Failed to save member attendance categories:", err);
+    return c.json(
+      {
+        success: false,
+        error:
+          err instanceof Error
+            ? err.message
+            : "出欠カテゴリ設定の保存に失敗しました",
+      },
+      500
+    );
+  }
+});
+
+/**
  * ⏰ チームの予定スケジューラー初期時間設定（午前・午後／季節・対象月別）取得・保存API
  * GET  /api/liff/schedule-default-times?teamId=xxx
  * POST /api/liff/schedule-default-times
@@ -5000,6 +5216,8 @@ app.get("/my-family", async (c) => {
           memberType: member.memberType,
           name: member.name,
           hasKids: childrenList.length > 0,
+          attendanceGroup: member.attendanceGroup,
+          isAttendanceTarget: member.isAttendanceTarget,
           roleDefinitions: myFamilyRoleDefs,
         })
       : null;
@@ -5012,8 +5230,17 @@ app.get("/my-family", async (c) => {
       memberRole: member?.role || null,
       memberSubRoles,
       memberType: member?.memberType || null,
+      memberAttendanceGroup: member
+        ? normalizeAttendanceGroupOverride(
+            member.attendanceGroup,
+            member.isAttendanceTarget
+          )
+        : "auto",
       memberGroupType: memberAffiliation?.primaryGroup || "parent",
-      isAttendanceTarget: member ? isMemberAttendanceTarget(member) : true,
+      isAttendanceTarget: member
+        ? isMemberAttendanceTarget(member) &&
+          memberAffiliation?.resolvedAttendanceGroup !== "none"
+        : true,
       children: childrenList,
       attendances: childAttMap,
       childGroupMap,
@@ -5266,12 +5493,22 @@ app.post("/attendance", async (c) => {
     // 👨 保護者・メンバー本人の出欠の場合（イベントの所属チーム内で正確に特定）
     let effectiveMemberId: string | null = memberId ? memberId.trim() : null;
     let resolvedMemberType: string | null = null;
+    let resolvedMemberRole: string | null = null;
+    let resolvedMemberSubRoles: string | null = null;
+    let resolvedMemberName: string | null = null;
+    let resolvedMemberAttendanceGroup: string | null = null;
+    let resolvedMemberIsAttendanceTarget: boolean | null = null;
     if (effectiveMemberId) {
       const verifiedMember = await db
         .select({
           id: teamMembers.id,
           userId: teamMembers.userId,
+          name: teamMembers.name,
+          role: teamMembers.role,
+          subRoles: teamMembers.subRoles,
           memberType: teamMembers.memberType,
+          attendanceGroup: teamMembers.attendanceGroup,
+          isAttendanceTarget: teamMembers.isAttendanceTarget,
         })
         .from(teamMembers)
         .where(
@@ -5299,6 +5536,14 @@ app.post("/attendance", async (c) => {
         }
       }
       resolvedMemberType = verifiedMember.memberType || null;
+      resolvedMemberRole = verifiedMember.role || null;
+      resolvedMemberSubRoles = verifiedMember.subRoles || null;
+      resolvedMemberName = verifiedMember.name || null;
+      resolvedMemberAttendanceGroup = verifiedMember.attendanceGroup || null;
+      resolvedMemberIsAttendanceTarget =
+        typeof verifiedMember.isAttendanceTarget === "boolean"
+          ? verifiedMember.isAttendanceTarget
+          : null;
       if (!validUserId && verifiedMember.userId) {
         const u = await db
           .select({ id: user.id })
@@ -5314,7 +5559,12 @@ app.post("/attendance", async (c) => {
         .select({
           id: teamMembers.id,
           userId: teamMembers.userId,
+          name: teamMembers.name,
+          role: teamMembers.role,
+          subRoles: teamMembers.subRoles,
           memberType: teamMembers.memberType,
+          attendanceGroup: teamMembers.attendanceGroup,
+          isAttendanceTarget: teamMembers.isAttendanceTarget,
         })
         .from(teamMembers)
         .where(
@@ -5328,6 +5578,14 @@ app.post("/attendance", async (c) => {
       if (canonicalTm) {
         effectiveMemberId = canonicalTm.id;
         resolvedMemberType = canonicalTm.memberType || null;
+        resolvedMemberRole = canonicalTm.role || null;
+        resolvedMemberSubRoles = canonicalTm.subRoles || null;
+        resolvedMemberName = canonicalTm.name || null;
+        resolvedMemberAttendanceGroup = canonicalTm.attendanceGroup || null;
+        resolvedMemberIsAttendanceTarget =
+          typeof canonicalTm.isAttendanceTarget === "boolean"
+            ? canonicalTm.isAttendanceTarget
+            : null;
         if (!validUserId && canonicalTm.userId) {
           const u = await db
             .select({ id: user.id })
@@ -5351,10 +5609,15 @@ app.post("/attendance", async (c) => {
     }
 
     const resolvedRoleInEvent =
-      resolvedMemberType === "staff" ||
-      userRole === "staff" ||
-      userRole === "coach" ||
-      userRole === "admin"
+      resolveAdultMemberGroupAffiliation({
+        role: resolvedMemberRole || userRole,
+        subRoles: resolvedMemberSubRoles,
+        memberType: resolvedMemberType,
+        name: resolvedMemberName,
+        hasKids: false,
+        attendanceGroup: resolvedMemberAttendanceGroup,
+        isAttendanceTarget: resolvedMemberIsAttendanceTarget,
+      }).primaryGroup === "staff"
         ? "staff"
         : "parent";
 
@@ -11252,6 +11515,7 @@ app.get("/admin/dashboard", async (c) => {
           isOrgWide: true,
           orgMemberKey: "demo-org-key-1",
           isAttendanceTarget: true,
+          attendanceGroup: "auto",
           linkedSquadStates: [
             {
               teamId: "demo-team-b",
@@ -11282,6 +11546,7 @@ app.get("/admin/dashboard", async (c) => {
           isOrgWide: true,
           orgMemberKey: "demo-org-key-2",
           isAttendanceTarget: false,
+          attendanceGroup: "none",
           linkedSquadStates: [
             {
               teamId: "demo-team-b",
@@ -11319,6 +11584,7 @@ app.get("/admin/dashboard", async (c) => {
           isOrgWide: false,
           orgMemberKey: null,
           isAttendanceTarget: true,
+          attendanceGroup: "staff",
           linkedSquadStates: [],
           linkedChildren: [
             {
@@ -11346,6 +11612,7 @@ app.get("/admin/dashboard", async (c) => {
           isOrgWide: false,
           orgMemberKey: null,
           isAttendanceTarget: true,
+          attendanceGroup: "auto",
           linkedSquadStates: [],
           linkedChildren: [
             {
@@ -11373,6 +11640,7 @@ app.get("/admin/dashboard", async (c) => {
           isOrgWide: false,
           orgMemberKey: null,
           isAttendanceTarget: true,
+          attendanceGroup: "auto",
           linkedSquadStates: [],
           linkedChildren: [
             {
@@ -11406,6 +11674,7 @@ app.get("/admin/dashboard", async (c) => {
           isOrgWide: false,
           orgMemberKey: null,
           isAttendanceTarget: true,
+          attendanceGroup: "auto",
           linkedSquadStates: [],
           linkedChildren: [
             {
@@ -11433,6 +11702,7 @@ app.get("/admin/dashboard", async (c) => {
           isOrgWide: false,
           orgMemberKey: null,
           isAttendanceTarget: true,
+          attendanceGroup: "auto",
           linkedSquadStates: [],
           linkedChildren: [],
           selfPlayerId: "demo-p-4",
@@ -11581,6 +11851,7 @@ app.get("/admin/dashboard", async (c) => {
           isOrgWide: teamMembers.isOrgWide,
           orgMemberKey: teamMembers.orgMemberKey,
           isAttendanceTarget: teamMembers.isAttendanceTarget,
+          attendanceGroup: teamMembers.attendanceGroup,
           status: teamMembers.status,
           joinedAt: teamMembers.joinedAt,
         })
@@ -11766,6 +12037,7 @@ app.get("/admin/dashboard", async (c) => {
             teamId: teamMembers.teamId,
             orgMemberKey: teamMembers.orgMemberKey,
             isAttendanceTarget: teamMembers.isAttendanceTarget,
+            attendanceGroup: teamMembers.attendanceGroup,
             status: teamMembers.status,
           })
           .from(teamMembers)
@@ -11950,6 +12222,10 @@ app.get("/admin/dashboard", async (c) => {
           isOrgWide: orgWide,
           orgMemberKey: orgKey,
           isAttendanceTarget: isMemberAttendanceTargetFlag(m),
+          attendanceGroup: normalizeAttendanceGroupOverride(
+            m.attendanceGroup,
+            m.isAttendanceTarget
+          ),
           linkedSquadStates:
             orgWide && orgKey ? linkedStatesByOrgKey.get(orgKey) || [] : [],
           joinedAt: m.joinedAt ? new Date(m.joinedAt).toISOString() : undefined,
@@ -12030,6 +12306,7 @@ app.post("/admin/requests/action", async (c) => {
       selfPlayerId?: string | null;
       isOrgWide?: boolean;
       isAttendanceTarget?: boolean;
+      attendanceGroup?: string;
       defaultOtherSquadsAttendanceTarget?: boolean;
     };
     const { teamId, memberId, action, role: rawRole = "parent" } = body;
@@ -12097,10 +12374,17 @@ app.post("/admin/requests/action", async (c) => {
         : [];
 
       const nextIsOrgWide = body.isOrgWide === true;
-      const nextIsAttendanceTarget =
-        typeof body.isAttendanceTarget === "boolean"
-          ? body.isAttendanceTarget
-          : true;
+      let nextStoredAttendanceGroup: string | null = null;
+      let nextIsAttendanceTarget = true;
+      if (body.attendanceGroup !== undefined) {
+        nextStoredAttendanceGroup = toStoredAttendanceGroup(
+          normalizeAttendanceGroupOverride(body.attendanceGroup)
+        );
+        nextIsAttendanceTarget = nextStoredAttendanceGroup !== "none";
+      } else if (typeof body.isAttendanceTarget === "boolean") {
+        nextIsAttendanceTarget = body.isAttendanceTarget;
+        nextStoredAttendanceGroup = body.isAttendanceTarget ? null : "none";
+      }
       const nextOrgMemberKey = nextIsOrgWide
         ? targetMemberRow?.orgMemberKey || crypto.randomUUID()
         : null;
@@ -12115,6 +12399,7 @@ app.post("/admin/requests/action", async (c) => {
         isOrgWide: nextIsOrgWide,
         orgMemberKey: nextOrgMemberKey,
         isAttendanceTarget: nextIsAttendanceTarget,
+        attendanceGroup: nextStoredAttendanceGroup,
       };
       if (safeSubRoles.length > 0) {
         approveUpdate.subRoles = JSON.stringify(safeSubRoles);
@@ -12170,6 +12455,7 @@ app.post("/admin/requests/action", async (c) => {
             role: safeRole,
             subRoles: safeSubRoles,
             orgMemberKey: nextOrgMemberKey,
+            attendanceGroup: nextStoredAttendanceGroup,
           },
           access,
           defaultOtherSquadsAttendanceTarget:
@@ -12911,6 +13197,7 @@ async function resolveProfileMember(
         isOrgWide: false,
         orgMemberKey: null as string | null,
         isAttendanceTarget: true,
+        attendanceGroup: null as string | null,
         status: "active",
         joinedAt: new Date(),
       };

@@ -40,6 +40,11 @@ import {
 } from "@/lib/liff/player-condition";
 import { buildParentToChildrenMap } from "@/lib/liff/group-attendance";
 import {
+  formatAttendanceGroupLabel,
+  type AttendanceGroupOverride,
+  type ResolvedAttendanceCategory,
+} from "@/lib/roles";
+import {
   AlertTriangle,
   Calendar as CalendarIcon,
   ChevronLeft,
@@ -66,6 +71,7 @@ import {
   ClipboardCheck,
   Tag,
   Share2,
+  Users,
 } from "lucide-react";
 import { Reorder, useDragControls } from "motion/react";
 import { toast } from "sonner";
@@ -422,6 +428,16 @@ interface MatrixMyInfoPayload {
   name?: string;
 }
 
+export interface AdultCategorySettingItem {
+  id: string;
+  name: string;
+  roleLabel: string;
+  subText: string;
+  attendanceGroup: AttendanceGroupOverride;
+  autoResolvedGroup: ResolvedAttendanceCategory;
+  effectiveGroup: ResolvedAttendanceCategory;
+}
+
 interface AttendanceMatrixApiResponse {
   success: boolean;
   isDemo?: boolean;
@@ -440,6 +456,7 @@ interface AttendanceMatrixApiResponse {
   attendanceStatusConfig?: Partial<GroupStatusConfigMap> | null;
   memberSortOrder?: MemberSortOrderMap;
   memberSubLabels?: Record<string, string>;
+  adultCategorySettings?: AdultCategorySettingItem[];
 }
 
 interface MatrixSaveApiResponse {
@@ -831,6 +848,20 @@ function AttendanceMatrixBoardContent() {
   } | null>(null);
   const [isSavingSingleSubLabel, setIsSavingSingleSubLabel] = useState(false);
 
+  // 👥 メンバー出欠カテゴリ一括設定状態
+  const [adultCategorySettings, setAdultCategorySettings] = useState<
+    AdultCategorySettingItem[]
+  >(() => initialCachedMatrix?.adultCategorySettings ?? []);
+  const [isCategoryModalOpen, setIsCategoryModalOpen] = useState(false);
+  const [tempCategoryMap, setTempCategoryMap] = useState<
+    Record<string, AttendanceGroupOverride>
+  >({});
+  const [categoryModalFilter, setCategoryModalFilter] = useState<
+    "all" | "mother" | "father" | "staff" | "none"
+  >("all");
+  const [categoryModalSearch, setCategoryModalSearch] = useState("");
+  const [isSavingCategories, setIsSavingCategories] = useState(false);
+
   // 編集モーダル状態
   const [editingCell, setEditingCell] = useState<{
     eventId: string;
@@ -1073,6 +1104,11 @@ function AttendanceMatrixBoardContent() {
         effectiveSubLabels = { ...effectiveSubLabels, ...data.memberSubLabels };
       }
       setMemberSubLabels(effectiveSubLabels);
+      setAdultCategorySettings(
+        Array.isArray(data.adultCategorySettings)
+          ? data.adultCategorySettings
+          : []
+      );
       hasMatrixDataRef.current = true;
       setLoadError(null);
     },
@@ -1092,6 +1128,7 @@ function AttendanceMatrixBoardContent() {
     setIsSubLabelsModalOpen(false);
     setIsConfirmClearSubLabelsOpen(false);
     setEditingSingleSubLabel(null);
+    setIsCategoryModalOpen(false);
     setSharingSummaryEvent(null);
     setIsLegendMeaningOpen(false);
     setIsToolsSheetOpen(false);
@@ -1139,6 +1176,7 @@ function AttendanceMatrixBoardContent() {
       setMatrix({});
       setMemberSortOrder({});
       setMemberSubLabels({});
+      setAdultCategorySettings([]);
       setMyInfo({
         memberId: null,
         memberIds: [],
@@ -1761,6 +1799,82 @@ function AttendanceMatrixBoardContent() {
       setEditingSingleSubLabel(null);
     } finally {
       setIsSavingSingleSubLabel(false);
+    }
+  };
+
+  // 👥 メンバー出欠カテゴリ一括設定モーダルを開く
+  const handleOpenCategoryModal = () => {
+    const map: Record<string, AttendanceGroupOverride> = {};
+    for (const item of adultCategorySettings) {
+      map[item.id] = item.attendanceGroup || "auto";
+    }
+    setTempCategoryMap(map);
+    setCategoryModalFilter("all");
+    setCategoryModalSearch("");
+    setIsCategoryModalOpen(true);
+  };
+
+  // 👥 メンバー出欠カテゴリ一括保存処理
+  const handleSaveCategories = async () => {
+    const updates: Record<string, AttendanceGroupOverride> = {};
+    for (const item of adultCategorySettings) {
+      const nextVal = tempCategoryMap[item.id] ?? item.attendanceGroup;
+      if (nextVal !== item.attendanceGroup) {
+        updates[item.id] = nextVal;
+      }
+    }
+    const updateCount = Object.keys(updates).length;
+    if (updateCount === 0) {
+      setIsCategoryModalOpen(false);
+      return;
+    }
+
+    const teamId = currentTeam?.id || "demo-team";
+    setIsSavingCategories(true);
+    try {
+      if (teamId === "demo-team") {
+        setAdultCategorySettings((prev) =>
+          prev.map((item) => {
+            const nextOverride = updates[item.id];
+            if (!nextOverride) return item;
+            return {
+              ...item,
+              attendanceGroup: nextOverride,
+              effectiveGroup:
+                nextOverride === "auto" ? item.autoResolvedGroup : nextOverride,
+            };
+          })
+        );
+        toast.success("出欠カテゴリ設定を更新しました（デモ）");
+        setIsCategoryModalOpen(false);
+        return;
+      }
+
+      const res = await fetch("/api/liff/attendance-matrix/member-categories", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ teamId, updates }),
+      });
+      const json = (await res.json().catch(() => ({}))) as {
+        success?: boolean;
+        error?: string;
+      };
+      if (!res.ok || json.success === false) {
+        throw new Error(json.error || `HTTP ${res.status}`);
+      }
+      invalidateLiffApiCache();
+      await loadMatrixData(true);
+      toast.success(`出欠カテゴリ設定（${updateCount}名分）を保存しました！`);
+      setIsCategoryModalOpen(false);
+    } catch (err: unknown) {
+      console.error("Category save error:", err);
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : "出欠カテゴリ設定の保存に失敗しました"
+      );
+    } finally {
+      setIsSavingCategories(false);
     }
   };
 
@@ -4004,6 +4118,267 @@ function AttendanceMatrixBoardContent() {
         )}
 
         {/* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+            👥 メンバー出欠カテゴリ一括設定モーダル (A-3 Solid規格)
+            ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */}
+        {isCategoryModalOpen && (
+          <div className="fixed inset-0 z-[9999] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/60 animate-in fade-in duration-150">
+            <div
+              className="absolute inset-0"
+              onClick={() => !isSavingCategories && setIsCategoryModalOpen(false)}
+            />
+            <div
+              className="relative w-full sm:max-w-lg rounded-t-2xl sm:rounded-2xl border border-border bg-card shadow-xl overflow-hidden flex flex-col max-h-[88dvh] sm:max-h-[88vh]"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {/* ヘッダー */}
+              <div className="bg-[#0f172a] text-slate-50 border-b-[3px] border-teal-500 px-4 py-3 flex items-start justify-between gap-2 shrink-0">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span className="w-7 h-7 rounded-xl bg-teal-500/20 text-teal-300 border border-teal-400/30 flex items-center justify-center font-black shrink-0">
+                    <Users className="w-4 h-4" />
+                  </span>
+                  <div className="min-w-0">
+                    <h3 className="text-sm font-black text-white">
+                      メンバー出欠カテゴリ設定
+                    </h3>
+                    <p className="text-[10px] text-slate-300 font-bold">
+                      母・父・スタッフの振り分けや「表示しない」をメンバー別に設定
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => !isSavingCategories && setIsCategoryModalOpen(false)}
+                  className="p-1.5 rounded-full text-slate-300 hover:text-white hover:bg-slate-800 active:scale-90 shrink-0 transition-colors cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              {(() => {
+                const counts = { mother: 0, father: 0, staff: 0, none: 0 };
+                let dirtyCount = 0;
+                const filteredItems = adultCategorySettings.filter((item) => {
+                  const selected = tempCategoryMap[item.id] ?? item.attendanceGroup;
+                  const effective =
+                    selected === "auto" ? item.autoResolvedGroup : selected;
+                  counts[effective] += 1;
+                  if (selected !== item.attendanceGroup) {
+                    dirtyCount += 1;
+                  }
+                  if (
+                    categoryModalFilter !== "all" &&
+                    effective !== categoryModalFilter
+                  ) {
+                    return false;
+                  }
+                  const q = categoryModalSearch.trim().toLowerCase();
+                  if (!q) return true;
+                  return (
+                    item.name.toLowerCase().includes(q) ||
+                    item.roleLabel.toLowerCase().includes(q) ||
+                    item.subText.toLowerCase().includes(q)
+                  );
+                });
+
+                const filterTabs: Array<{
+                  key: "all" | "mother" | "father" | "staff" | "none";
+                  label: string;
+                  count: number;
+                }> = [
+                  {
+                    key: "all",
+                    label: "全員",
+                    count: adultCategorySettings.length,
+                  },
+                  { key: "mother", label: "母", count: counts.mother },
+                  { key: "father", label: "父", count: counts.father },
+                  { key: "staff", label: "スタッフ", count: counts.staff },
+                  { key: "none", label: "非表示", count: counts.none },
+                ];
+
+                const categoryButtons: Array<{
+                  key: AttendanceGroupOverride;
+                  label: string;
+                  activeClass: string;
+                }> = [
+                  {
+                    key: "auto",
+                    label: "自動",
+                    activeClass: "bg-[#0f172a] text-white border-[#0f172a]",
+                  },
+                  {
+                    key: "mother",
+                    label: "母",
+                    activeClass: "bg-rose-600 text-white border-rose-600",
+                  },
+                  {
+                    key: "father",
+                    label: "父",
+                    activeClass: "bg-sky-600 text-white border-sky-600",
+                  },
+                  {
+                    key: "staff",
+                    label: "ｽﾀｯﾌ",
+                    activeClass: "bg-teal-600 text-white border-teal-600",
+                  },
+                  {
+                    key: "none",
+                    label: "非表示",
+                    activeClass: "bg-slate-700 text-white border-slate-700",
+                  },
+                ];
+
+                return (
+                  <>
+                    <div className="flex-1 min-h-0 p-4 space-y-3 overflow-y-auto no-scrollbar">
+                      {/* 現在の集計・フィルタータブ */}
+                      <div className="flex items-center gap-1 bg-muted p-1 rounded-xl border border-border overflow-x-auto no-scrollbar">
+                        {filterTabs.map((tab) => (
+                          <button
+                            key={tab.key}
+                            type="button"
+                            onClick={() => setCategoryModalFilter(tab.key)}
+                            className={`flex-1 min-w-[54px] py-1 px-1.5 text-center rounded-lg text-[10px] transition-all cursor-pointer whitespace-nowrap ${
+                              categoryModalFilter === tab.key
+                                ? "bg-card text-foreground shadow-xs border border-border font-black"
+                                : "text-muted-foreground hover:text-foreground font-bold border border-transparent"
+                            }`}
+                          >
+                            {tab.label} ({tab.count})
+                          </button>
+                        ))}
+                      </div>
+
+                      {/* 検索入力 */}
+                      <div className="relative">
+                        <Search className="w-3.5 h-3.5 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          type="text"
+                          value={categoryModalSearch}
+                          onChange={(e) => setCategoryModalSearch(e.target.value)}
+                          placeholder="氏名・役職・お子様名で絞り込み..."
+                          className="w-full h-9 pl-8 pr-8 rounded-xl border border-border bg-muted/35 text-xs font-bold text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+                        />
+                        {categoryModalSearch && (
+                          <button
+                            type="button"
+                            onClick={() => setCategoryModalSearch("")}
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+
+                      {/* メンバー別カテゴリ設定リスト */}
+                      <div className="space-y-1.5">
+                        {filteredItems.length === 0 ? (
+                          <div className="py-8 text-center text-xs font-bold text-muted-foreground">
+                            該当するメンバーがいません
+                          </div>
+                        ) : (
+                          filteredItems.map((item) => {
+                            const selected =
+                              tempCategoryMap[item.id] ?? item.attendanceGroup;
+                            const isDirty = selected !== item.attendanceGroup;
+                            return (
+                              <div
+                                key={item.id}
+                                className={`p-2.5 rounded-xl border bg-card transition-all space-y-2 ${
+                                  isDirty
+                                    ? "border-teal-500/50"
+                                    : "border-border"
+                                }`}
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <div className="min-w-0">
+                                    <div className="flex items-center gap-1.5">
+                                      <span className="text-xs font-black text-foreground truncate">
+                                        {item.name}
+                                      </span>
+                                      {isDirty && (
+                                        <span className="px-1.5 py-0.2 rounded bg-teal-500/12 text-teal-700 dark:text-teal-300 border border-teal-500/30 text-[9px] font-black shrink-0">
+                                          変更あり
+                                        </span>
+                                      )}
+                                    </div>
+                                    <p className="text-[10px] font-bold text-muted-foreground truncate mt-0.5">
+                                      {item.roleLabel} ・ 自動判定:{" "}
+                                      {formatAttendanceGroupLabel(
+                                        item.autoResolvedGroup
+                                      )}
+                                    </p>
+                                  </div>
+                                </div>
+
+                                <div className="grid grid-cols-5 gap-1">
+                                  {categoryButtons.map((btn) => {
+                                    const isActive = selected === btn.key;
+                                    return (
+                                      <button
+                                        key={btn.key}
+                                        type="button"
+                                        onClick={() =>
+                                          setTempCategoryMap((prev) => ({
+                                            ...prev,
+                                            [item.id]: btn.key,
+                                          }))
+                                        }
+                                        className={`py-1.5 px-1 rounded-lg border text-[10px] font-black transition-all active:scale-95 cursor-pointer text-center ${
+                                          isActive
+                                            ? btn.activeClass
+                                            : "bg-card text-muted-foreground border-border hover:text-foreground hover:bg-muted font-bold"
+                                        }`}
+                                      >
+                                        {btn.label}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            );
+                          })
+                        )}
+                      </div>
+                    </div>
+
+                    {/* フッター */}
+                    <div className="px-4 py-3 pb-[max(env(safe-area-inset-bottom),20px)] sm:pb-3.5 border-t border-border bg-card flex items-center justify-between gap-2 shrink-0">
+                      <span className="text-[10.5px] font-black text-muted-foreground tabular-nums">
+                        {dirtyCount > 0 ? `${dirtyCount}件の変更` : "変更なし"}
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={isSavingCategories}
+                          onClick={() => setIsCategoryModalOpen(false)}
+                          className="px-3.5 py-2 rounded-xl bg-card border border-border text-xs font-bold text-foreground hover:bg-muted active:scale-95 transition-all cursor-pointer"
+                        >
+                          キャンセル
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isSavingCategories}
+                          onClick={handleSaveCategories}
+                          className="px-4 py-2 rounded-xl bg-primary text-primary-foreground text-xs font-black hover:bg-primary/90 active:scale-95 transition-all flex items-center gap-1 shadow-xs cursor-pointer disabled:opacity-50"
+                        >
+                          {isSavingCategories ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Check className="w-3.5 h-3.5" />
+                          )}
+                          <span>保存する</span>
+                        </button>
+                      </div>
+                    </div>
+                  </>
+                );
+              })()}
+            </div>
+          </div>
+        )}
+
+        {/* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
             ⚠️ グループ班・サブラベル一括クリア確認モーダル (A-3 Solid規格)
             ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */}
         {isConfirmClearSubLabelsOpen && (
@@ -4488,6 +4863,34 @@ function AttendanceMatrixBoardContent() {
                           </div>
                         </button>
                       )}
+
+                      {(myInfo.isManager ||
+                        myInfo.isITAdmin ||
+                        effectiveCanEditSchedule) &&
+                        (adultCategorySettings.length > 0 || isDemo) && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setIsToolsSheetOpen(false);
+                              handleOpenCategoryModal();
+                            }}
+                            className="flex items-center justify-between gap-3 p-3 rounded-xl border border-border bg-card hover:bg-muted active:scale-[0.99] transition-all text-left cursor-pointer"
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <span className="w-8 h-8 rounded-xl bg-primary/10 text-primary flex items-center justify-center shrink-0">
+                                <Users className="w-4 h-4" />
+                              </span>
+                              <div className="min-w-0">
+                                <p className="text-xs font-black text-foreground">
+                                  メンバー出欠カテゴリ設定
+                                </p>
+                                <p className="text-[10px] font-bold text-muted-foreground truncate">
+                                  母・父・スタッフの振り分けや「表示しない」を一括設定
+                                </p>
+                              </div>
+                            </div>
+                          </button>
+                        )}
                     </div>
                   </div>
                 )}

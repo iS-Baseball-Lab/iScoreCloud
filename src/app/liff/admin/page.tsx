@@ -89,12 +89,16 @@ import {
   MAX_CUSTOM_ROLES_PER_TEAM,
   PERMISSION_AXIS_METAS,
   evaluateEffectiveRolePermissions,
+  formatAttendanceGroupLabel,
   generateCustomRoleKey,
   isBuiltinRoleModifiedFromDefault,
+  normalizeAttendanceGroupOverride,
   normalizeRolePermissions,
   parseTeamRoleDefinitions,
+  resolveAdultMemberGroupAffiliation,
   resolveRoleLabel,
   serializeTeamRolePermissionsJson,
+  type AttendanceGroupOverride,
   type CustomRolePresetTemplate,
   type RoleBadgeTone,
   type RolePermissionKey,
@@ -316,8 +320,8 @@ function LiffAdminDashboardContent() {
   const [approveIsOrgWide, setApproveIsOrgWide] = useState<
     Record<string, boolean>
   >({});
-  const [approveIsAttendanceTarget, setApproveIsAttendanceTarget] = useState<
-    Record<string, boolean>
+  const [approveAttendanceGroups, setApproveAttendanceGroups] = useState<
+    Record<string, AttendanceGroupOverride>
   >({});
   const [expandedApprovePickerIds, setExpandedApprovePickerIds] = useState<
     Set<string>
@@ -392,12 +396,34 @@ function LiffAdminDashboardContent() {
   const [showSelfPlayerInAdultMode, setShowSelfPlayerInAdultMode] =
     useState(false);
   const [formIsOrgWide, setFormIsOrgWide] = useState(false);
-  const [formIsAttendanceTarget, setFormIsAttendanceTarget] = useState(true);
+  const [formAttendanceGroup, setFormAttendanceGroup] =
+    useState<AttendanceGroupOverride>("auto");
   const [formSiblingAttendanceTargets, setFormSiblingAttendanceTargets] =
     useState<Record<string, boolean>>({});
   const [formRemoveFromSiblingSquads, setFormRemoveFromSiblingSquads] =
     useState(false);
   const [isSavingMember, setIsSavingMember] = useState(false);
+
+  const formAutoAttendancePreview = useMemo(() => {
+    if (formRole === "player" || formMemberType === "player") {
+      return "player" as const;
+    }
+    return resolveAdultMemberGroupAffiliation({
+      role: formRole,
+      subRoles: formSubRoles.filter((sr) => sr !== formRole),
+      memberType: formMemberType,
+      name: formName,
+      hasKids: formChildIds.length > 0,
+      roleDefinitions,
+    }).resolvedAttendanceGroup;
+  }, [
+    formRole,
+    formSubRoles,
+    formMemberType,
+    formName,
+    formChildIds,
+    roleDefinitions,
+  ]);
 
   // メンバー削除確認モーダル
   const [deletingMember, setDeletingMember] = useState<ActiveMember | null>(
@@ -668,8 +694,9 @@ function LiffAdminDashboardContent() {
       ? approveSelfPlayerIds[req.memberId] || null
       : null;
     const selectedIsOrgWide = Boolean(approveIsOrgWide[req.memberId]);
-    const selectedIsAttendanceTarget =
-      approveIsAttendanceTarget[req.memberId] !== false;
+    const selectedAttendanceGroup: AttendanceGroupOverride =
+      approveAttendanceGroups[req.memberId] || "auto";
+    const selectedIsAttendanceTarget = selectedAttendanceGroup !== "none";
 
     setProcessingRequestMemberId(req.memberId);
     try {
@@ -684,6 +711,8 @@ function LiffAdminDashboardContent() {
           childIds: action === "approve" ? selectedChildIds : undefined,
           selfPlayerId: action === "approve" ? selectedSelfPlayerId : undefined,
           isOrgWide: action === "approve" ? selectedIsOrgWide : undefined,
+          attendanceGroup:
+            action === "approve" ? selectedAttendanceGroup : undefined,
           isAttendanceTarget:
             action === "approve" ? selectedIsAttendanceTarget : undefined,
           defaultOtherSquadsAttendanceTarget: false,
@@ -759,7 +788,7 @@ function LiffAdminDashboardContent() {
     setFormPlayerSearch("");
     setShowSelfPlayerInAdultMode(false);
     setFormIsOrgWide(false);
-    setFormIsAttendanceTarget(true);
+    setFormAttendanceGroup("auto");
     setFormSiblingAttendanceTargets(buildInitialSiblingAttendanceMap(null));
     setFormRemoveFromSiblingSquads(false);
     setIsMemberModalOpen(true);
@@ -789,7 +818,9 @@ function LiffAdminDashboardContent() {
       Boolean(m.selfPlayerId) || subs.includes("player")
     );
     setFormIsOrgWide(Boolean(m.isOrgWide));
-    setFormIsAttendanceTarget(m.isAttendanceTarget !== false);
+    setFormAttendanceGroup(
+      normalizeAttendanceGroupOverride(m.attendanceGroup, m.isAttendanceTarget)
+    );
     setFormSiblingAttendanceTargets(buildInitialSiblingAttendanceMap(m));
     setFormRemoveFromSiblingSquads(false);
     setIsMemberModalOpen(true);
@@ -831,7 +862,8 @@ function LiffAdminDashboardContent() {
           childIds: isPlayerAccount ? [] : formChildIds,
           selfPlayerId: formSelfPlayerId.trim() ? formSelfPlayerId.trim() : null,
           isOrgWide: formIsOrgWide,
-          isAttendanceTarget: formIsAttendanceTarget,
+          attendanceGroup: formAttendanceGroup,
+          isAttendanceTarget: formAttendanceGroup !== "none",
           defaultOtherSquadsAttendanceTarget: false,
           siblingAttendanceTargets: formIsOrgWide
             ? formSiblingAttendanceTargets
@@ -1993,29 +2025,30 @@ function LiffAdminDashboardContent() {
                                 </span>
                               </button>
 
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setApproveIsAttendanceTarget((prev) => ({
-                                    ...prev,
-                                    [req.memberId]:
-                                      prev[req.memberId] === false ? true : false,
-                                  }))
-                                }
-                                className={cn(
-                                  "px-2.5 py-1 rounded-lg border text-[10.5px] font-black inline-flex items-center gap-1 cursor-pointer transition-colors",
-                                  approveIsAttendanceTarget[req.memberId] === false
-                                    ? "bg-slate-600 text-white border-slate-600"
-                                    : "bg-card text-muted-foreground border-border hover:text-foreground"
-                                )}
-                              >
-                                <CalendarOff className="w-3 h-3 shrink-0" />
-                                <span>
-                                  {approveIsAttendanceTarget[req.memberId] === false
-                                    ? "出欠対象外（回答不要）"
-                                    : "出欠対象: ON"}
-                                </span>
-                              </button>
+                              <div className="min-w-[156px]">
+                                <LiffSelect
+                                  value={
+                                    approveAttendanceGroups[req.memberId] || "auto"
+                                  }
+                                  onChange={(val) =>
+                                    setApproveAttendanceGroups((prev) => ({
+                                      ...prev,
+                                      [req.memberId]: val as AttendanceGroupOverride,
+                                    }))
+                                  }
+                                  options={[
+                                    { value: "auto", label: "出欠: 自動判定" },
+                                    { value: "mother", label: "出欠: 👩 母" },
+                                    { value: "father", label: "出欠: 👨 父" },
+                                    { value: "staff", label: "出欠: 🧢 スタッフ" },
+                                    { value: "none", label: "出欠: 表示しない" },
+                                  ]}
+                                  title="承認時の出欠表示カテゴリ"
+                                  accent="teal"
+                                  size="xs"
+                                  searchable={false}
+                                />
+                              </div>
                             </div>
 
                             {/* 承認と同時の選手紐付け（役職に応じて「選手本人」または「お子様」を切替） */}
@@ -2820,12 +2853,34 @@ function LiffAdminDashboardContent() {
                                           </span>
                                         )}
 
-                                        {member.isAttendanceTarget === false && (
+                                        {(member.isAttendanceTarget === false ||
+                                          member.attendanceGroup === "none") && (
                                           <span className="px-1.5 py-0.2 rounded bg-slate-500/15 text-slate-700 dark:text-slate-300 border border-slate-500/35 text-[9.5px] font-black inline-flex items-center gap-0.5 shrink-0">
                                             <CalendarOff className="w-2.5 h-2.5 shrink-0" />
-                                            <span>出欠対象外</span>
+                                            <span>出欠非表示</span>
                                           </span>
                                         )}
+
+                                        {member.isAttendanceTarget !== false &&
+                                          (member.attendanceGroup === "mother" ||
+                                            member.attendanceGroup === "father" ||
+                                            member.attendanceGroup === "staff") && (
+                                            <span
+                                              className={cn(
+                                                "px-1.5 py-0.2 rounded border text-[9.5px] font-black shrink-0",
+                                                member.attendanceGroup === "mother"
+                                                  ? "bg-rose-500/12 text-rose-700 dark:text-rose-300 border-rose-500/30"
+                                                  : member.attendanceGroup === "father"
+                                                  ? "bg-sky-500/12 text-sky-700 dark:text-sky-300 border-sky-500/30"
+                                                  : "bg-teal-500/12 text-teal-700 dark:text-teal-300 border-teal-500/30"
+                                              )}
+                                            >
+                                              出欠:{" "}
+                                              {formatAttendanceGroupLabel(
+                                                member.attendanceGroup
+                                              )}
+                                            </span>
+                                          )}
 
                                         {member.subLabel && (
                                           <span className="px-1.5 py-0.2 rounded bg-teal-500/12 text-teal-700 dark:text-teal-300 border border-teal-500/30 text-[10px] font-black shrink-0">
@@ -3899,65 +3954,119 @@ function LiffAdminDashboardContent() {
                       )}
                   </div>
 
-                  {/* ② この編成の出欠対象 */}
-                  <div className="pt-2.5 border-t border-border space-y-1.5">
+                  {/* ② 出欠表の表示カテゴリ（この編成の通常予定・出欠一覧表） */}
+                  <div className="pt-2.5 border-t border-border space-y-2">
                     <label className="block text-[10.5px] font-black text-foreground">
-                      この編成での出欠対象（通常予定・出欠一覧表）
+                      出欠表の表示カテゴリ（この編成の通常予定・出欠一覧表）
                     </label>
-                    <div className="grid grid-cols-2 gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => setFormIsAttendanceTarget(true)}
-                        className={cn(
-                          "px-2.5 py-2 rounded-xl border text-left transition-colors cursor-pointer",
-                          formIsAttendanceTarget
-                            ? "bg-teal-600 text-white border-teal-600 font-black"
-                            : "bg-card text-foreground border-border hover:bg-muted font-bold"
-                        )}
-                      >
-                        <div className="text-[11px] leading-tight">
-                          出欠対象にする（標準）
-                        </div>
-                        <div
-                          className={cn(
-                            "text-[9.5px] mt-0.5",
-                            formIsAttendanceTarget
-                              ? "text-teal-100 font-bold"
-                              : "text-muted-foreground font-semibold"
-                          )}
-                        >
-                          出欠表・未回答カウントに含める
-                        </div>
-                      </button>
+                    {formRole === "player" || formMemberType === "player" ? (
+                      <div className="px-3 py-2 rounded-xl border border-border bg-card text-[10.5px] font-bold text-muted-foreground">
+                        選手アカウントは選手名簿の紐付けに基づき「⚾ 選手」欄に表示されます。
+                      </div>
+                    ) : (
+                      <div className="space-y-1.5">
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setFormAttendanceGroup("auto")}
+                            className={cn(
+                              "px-2.5 py-2 rounded-xl border text-left transition-colors cursor-pointer",
+                              formAttendanceGroup === "auto"
+                                ? "bg-[#0f172a] text-white border-[#0f172a] font-black"
+                                : "bg-card text-foreground border-border hover:bg-muted font-bold"
+                            )}
+                          >
+                            <div className="text-[11px] leading-tight">
+                              自動判定（標準）
+                            </div>
+                            <div
+                              className={cn(
+                                "text-[9.5px] mt-0.5",
+                                formAttendanceGroup === "auto"
+                                  ? "text-slate-300 font-bold"
+                                  : "text-muted-foreground font-semibold"
+                              )}
+                            >
+                              現在:{" "}
+                              {formatAttendanceGroupLabel(
+                                formAutoAttendancePreview
+                              )}
+                            </div>
+                          </button>
 
-                      <button
-                        type="button"
-                        onClick={() => setFormIsAttendanceTarget(false)}
-                        className={cn(
-                          "px-2.5 py-2 rounded-xl border text-left transition-colors cursor-pointer",
-                          !formIsAttendanceTarget
-                            ? "bg-slate-700 text-white border-slate-700 font-black"
-                            : "bg-card text-foreground border-border hover:bg-muted font-bold"
-                        )}
-                      >
-                        <div className="text-[11px] leading-tight flex items-center gap-1">
-                          <CalendarOff className="w-3 h-3 shrink-0" />
-                          <span>出欠対象外（回答不要）</span>
+                          <button
+                            type="button"
+                            onClick={() => setFormAttendanceGroup("none")}
+                            className={cn(
+                              "px-2.5 py-2 rounded-xl border text-left transition-colors cursor-pointer",
+                              formAttendanceGroup === "none"
+                                ? "bg-slate-700 text-white border-slate-700 font-black"
+                                : "bg-card text-foreground border-border hover:bg-muted font-bold"
+                            )}
+                          >
+                            <div className="text-[11px] leading-tight flex items-center gap-1">
+                              <CalendarOff className="w-3 h-3 shrink-0" />
+                              <span>表示しない</span>
+                            </div>
+                            <div
+                              className={cn(
+                                "text-[9.5px] mt-0.5",
+                                formAttendanceGroup === "none"
+                                  ? "text-slate-200 font-bold"
+                                  : "text-muted-foreground font-semibold"
+                              )}
+                            >
+                              出欠表・未回答から除外
+                            </div>
+                          </button>
                         </div>
-                        <div
-                          className={cn(
-                            "text-[9.5px] mt-0.5",
-                            !formIsAttendanceTarget
-                              ? "text-slate-200 font-bold"
-                              : "text-muted-foreground font-semibold"
-                          )}
-                        >
-                          出欠表・未回答から除外
+
+                        <div className="grid grid-cols-3 gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setFormAttendanceGroup("mother")}
+                            className={cn(
+                              "px-2 py-2 rounded-xl border text-center transition-colors cursor-pointer",
+                              formAttendanceGroup === "mother"
+                                ? "bg-rose-600 text-white border-rose-600 font-black"
+                                : "bg-card text-foreground border-border hover:bg-muted font-bold"
+                            )}
+                          >
+                            <div className="text-[11px] leading-tight">👩 母</div>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => setFormAttendanceGroup("father")}
+                            className={cn(
+                              "px-2 py-2 rounded-xl border text-center transition-colors cursor-pointer",
+                              formAttendanceGroup === "father"
+                                ? "bg-sky-600 text-white border-sky-600 font-black"
+                                : "bg-card text-foreground border-border hover:bg-muted font-bold"
+                            )}
+                          >
+                            <div className="text-[11px] leading-tight">👨 父</div>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => setFormAttendanceGroup("staff")}
+                            className={cn(
+                              "px-2 py-2 rounded-xl border text-center transition-colors cursor-pointer",
+                              formAttendanceGroup === "staff"
+                                ? "bg-teal-600 text-white border-teal-600 font-black"
+                                : "bg-card text-foreground border-border hover:bg-muted font-bold"
+                            )}
+                          >
+                            <div className="text-[11px] leading-tight">
+                              🧢 スタッフ
+                            </div>
+                          </button>
                         </div>
-                      </button>
-                    </div>
+                      </div>
+                    )}
                     <p className="text-[10px] font-bold text-muted-foreground leading-relaxed">
-                      ※対象外にしても、お知らせの既読確認や特別行事・アンケート（忘年会・総会など）は従来通り対象となります。
+                      ※保護者・役員・指導者を出欠表のどのタブへ入れるか個別に指定できます。「表示しない」にしても、お知らせの既読確認や特別行事・アンケート（忘年会・総会など）は従来通り対象となります。
                     </p>
                   </div>
 

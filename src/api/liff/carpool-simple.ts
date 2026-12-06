@@ -1334,6 +1334,7 @@ liffCarpoolSimpleRouter.post("/save", async (c) => {
             isOrgWide: false,
             orgMemberKey: null,
             isAttendanceTarget: true,
+            attendanceGroup: null,
             status: "active",
             joinedAt: new Date(),
           };

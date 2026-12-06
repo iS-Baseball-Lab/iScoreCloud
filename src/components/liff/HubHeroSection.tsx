@@ -149,6 +149,7 @@ interface MyFamilyApiResponse {
   memberRole?: string | null;
   memberSubRoles?: string[];
   memberType?: string | null;
+  memberAttendanceGroup?: string | null;
   memberGroupType?: "staff" | "parent" | "none";
   isAttendanceTarget?: boolean;
   children?: FamilyChildItem[];
@@ -230,6 +231,8 @@ function hydrateFamilyStateFromJson(
           memberType: json.memberType,
           name: json.memberName,
           hasKids: Array.isArray(json.children) && json.children.length > 0,
+          attendanceGroup: json.memberAttendanceGroup,
+          isAttendanceTarget: json.isAttendanceTarget,
         }).primaryGroup === "staff"
       ? "staff"
       : "parent";
@@ -293,7 +296,8 @@ function hydrateFamilyStateFromJson(
     children: resolvedChildren,
     memberId: json.memberId ?? null,
     memberName: json.memberName ?? null,
-    isAttendanceTarget: json.isAttendanceTarget !== false,
+    isAttendanceTarget:
+      json.isAttendanceTarget !== false && json.memberGroupType !== "none",
     attendanceMap: json.parentAttendances ? { ...json.parentAttendances } : {},
     childAttendanceMap: json.attendances ? { ...json.attendances } : {},
     carStatusMap: hydratedCarMap,

@@ -1,13 +1,18 @@
 // filepath: src/__tests__/admin-role-grouping.test.ts
 import { describe, expect, it } from "vitest";
 import {
+  normalizeAttendanceGroupOverride,
   parseTeamRoleDefinitions,
   resolveAdultMemberGroupAffiliation,
   resolvePrimaryStaffRoleKey,
   ROLES,
+  toStoredAttendanceGroup,
   type TeamRoleDefinition,
 } from "@/lib/roles";
-import { classifyTeamAttendanceRosters } from "@/lib/liff/group-attendance";
+import {
+  classifyTeamAttendanceRosters,
+  isMemberAttendanceTarget,
+} from "@/lib/liff/group-attendance";
 import { buildTeamNoticeRecipients } from "@/lib/liff/notices-schema";
 import {
   buildTeamHouseholdUnits,
@@ -216,7 +221,7 @@ describe("IT管理者 (admin) group classification & concurrent role resolution"
     expect(tiedStaffWins.includeInParent).toBe(false);
   });
 
-  it("handles viewer/player early exit and preserves non-admin dad-coach dual attendance & pure manager staff-only", () => {
+  it("handles viewer/player early exit, keeps non-admin parents out of スタッフ by default, and keeps pure manager staff-only", () => {
     const viewer = resolveAdultMemberGroupAffiliation({
       role: ROLES.VIEWER,
       memberType: "parent",
@@ -233,9 +238,10 @@ describe("IT管理者 (admin) group classification & concurrent role resolution"
       name: "山田 父",
       hasKids: true,
     });
-    expect(dadCoach.includeInStaff).toBe(true);
+    expect(dadCoach.includeInStaff).toBe(false);
     expect(dadCoach.includeInParent).toBe(true);
-    expect(dadCoach.primaryGroup).toBe("staff");
+    expect(dadCoach.primaryGroup).toBe("parent");
+    expect(dadCoach.resolvedAttendanceGroup).toBe("father");
 
     const pureManagerNoKeyword = resolveAdultMemberGroupAffiliation({
       role: ROLES.MANAGER,
@@ -556,5 +562,220 @@ describe("IT管理者 (admin) group classification & concurrent role resolution"
         roleDefinitions: parentHeavyDefs,
       }).effectiveCategories
     ).toEqual(["father"]);
+  });
+
+  it("never places non-admin parents with scorer/umpire/coach/staff/custom subRoles into スタッフ", () => {
+    const customParentOfficerDefs = parseTeamRoleDefinitions(
+      JSON.stringify({
+        version: 1,
+        customRoles: [
+          {
+            role: "custom_officer",
+            label: "父母会役員",
+            permissions: {
+              canManageOps: true,
+              canEditSchedule: true,
+              canMutate: true,
+            },
+          },
+        ],
+      }),
+      null
+    );
+
+    for (const subRole of [
+      ROLES.SCORER,
+      ROLES.UMPIRE,
+      ROLES.COACH,
+      ROLES.STAFF,
+      ROLES.MANAGER,
+      "custom_officer",
+    ]) {
+      const mom = resolveAdultMemberGroupAffiliation({
+        role: ROLES.PARENT,
+        subRoles: [subRole],
+        memberType: "parent",
+        name: "鈴木 母",
+        hasKids: true,
+        roleDefinitions: customParentOfficerDefs,
+      });
+      expect(mom.includeInStaff).toBe(false);
+      expect(mom.includeInParent).toBe(true);
+      expect(mom.primaryGroup).toBe("parent");
+      expect(mom.isMother).toBe(true);
+      expect(mom.resolvedAttendanceGroup).toBe("mother");
+
+      const dad = resolveAdultMemberGroupAffiliation({
+        role: ROLES.PARENT,
+        subRoles: [subRole],
+        memberType: "parent",
+        name: "伊藤 一郎",
+        hasKids: false,
+        roleDefinitions: customParentOfficerDefs,
+      });
+      expect(dad.includeInStaff).toBe(false);
+      expect(dad.includeInParent).toBe(true);
+      expect(dad.primaryGroup).toBe("parent");
+      expect(dad.isMother).toBe(false);
+      expect(dad.resolvedAttendanceGroup).toBe("father");
+    }
+
+    const rosters = classifyTeamAttendanceRosters({
+      players: [
+        { id: "p1", name: "鈴木 翔太", isActive: true, conditionStatus: "active" },
+      ],
+      teamMembers: [
+        {
+          id: "m_mom_scorer",
+          name: "鈴木 母",
+          memberType: "parent",
+          role: "parent",
+          subRoles: JSON.stringify(["scorer", "umpire"]),
+          status: "active",
+        },
+        {
+          id: "m_dad_coach",
+          name: "鈴木 父",
+          memberType: "staff",
+          role: "coach",
+          subRoles: JSON.stringify(["parent"]),
+          status: "active",
+        },
+        {
+          id: "m_pure_coach",
+          name: "中村 コーチ",
+          memberType: "staff",
+          role: "coach",
+          subRoles: null,
+          status: "active",
+        },
+      ],
+      relations: [
+        { parentId: "m_mom_scorer", childId: "p1" },
+        { parentId: "m_dad_coach", childId: "p1" },
+      ],
+      dateKey: "2026-06-01",
+      todayKey: "2026-06-01",
+      roleDefinitions: customParentOfficerDefs,
+    });
+
+    expect(rosters.motherIds).toEqual(["m_mom_scorer"]);
+    expect(rosters.fatherIds).toEqual(["m_dad_coach"]);
+    expect(rosters.staffIds).toEqual(["m_pure_coach"]);
+  });
+
+  it("supports explicit attendanceGroup overrides (mother/father/staff/none/auto) and isAttendanceTarget sync", () => {
+    expect(normalizeAttendanceGroupOverride(null, true)).toBe("auto");
+    expect(normalizeAttendanceGroupOverride("auto", true)).toBe("auto");
+    expect(normalizeAttendanceGroupOverride("mother", true)).toBe("mother");
+    expect(normalizeAttendanceGroupOverride("father", true)).toBe("father");
+    expect(normalizeAttendanceGroupOverride("staff", true)).toBe("staff");
+    expect(normalizeAttendanceGroupOverride("none", true)).toBe("none");
+    expect(normalizeAttendanceGroupOverride("staff", false)).toBe("none");
+    expect(normalizeAttendanceGroupOverride(null, 0)).toBe("none");
+
+    expect(toStoredAttendanceGroup("auto")).toBeNull();
+    expect(toStoredAttendanceGroup("mother")).toBe("mother");
+    expect(toStoredAttendanceGroup("father")).toBe("father");
+    expect(toStoredAttendanceGroup("staff")).toBe("staff");
+    expect(toStoredAttendanceGroup("none")).toBe("none");
+
+    expect(isMemberAttendanceTarget({ isAttendanceTarget: true, attendanceGroup: "none" })).toBe(false);
+    expect(isMemberAttendanceTarget({ isAttendanceTarget: true, attendanceGroup: "staff" })).toBe(true);
+
+    // Pure IT管理者 forced to staff / mother / father
+    expect(
+      resolveAdultMemberGroupAffiliation({
+        role: ROLES.ADMIN,
+        memberType: "other",
+        name: "システム 太郎",
+        attendanceGroup: "staff",
+      }).resolvedAttendanceGroup
+    ).toBe("staff");
+
+    // Parent forced to staff
+    const momAsStaff = resolveAdultMemberGroupAffiliation({
+      role: ROLES.PARENT,
+      memberType: "parent",
+      name: "田中 母",
+      hasKids: true,
+      attendanceGroup: "staff",
+    });
+    expect(momAsStaff.includeInStaff).toBe(true);
+    expect(momAsStaff.includeInParent).toBe(false);
+    expect(momAsStaff.resolvedAttendanceGroup).toBe("staff");
+
+    // Pure coach set to 表示しない ("none")
+    const hiddenCoach = resolveAdultMemberGroupAffiliation({
+      role: ROLES.COACH,
+      memberType: "staff",
+      name: "顧問 先生",
+      attendanceGroup: "none",
+    });
+    expect(hiddenCoach.includeInStaff).toBe(false);
+    expect(hiddenCoach.includeInParent).toBe(false);
+    expect(hiddenCoach.primaryGroup).toBe("none");
+    expect(hiddenCoach.resolvedAttendanceGroup).toBe("none");
+
+    // Viewer explicitly placed into staff
+    const viewerStaff = resolveAdultMemberGroupAffiliation({
+      role: ROLES.VIEWER,
+      memberType: "other",
+      name: "OB コーチ",
+      attendanceGroup: "staff",
+    });
+    expect(viewerStaff.includeInStaff).toBe(true);
+    expect(viewerStaff.resolvedAttendanceGroup).toBe("staff");
+
+    const rosterOverride = classifyTeamAttendanceRosters({
+      players: [{ id: "p1", name: "田中 健太", isActive: true, conditionStatus: "active" }],
+      teamMembers: [
+        {
+          id: "m_dad_to_staff",
+          name: "田中 父",
+          memberType: "parent",
+          role: "parent",
+          attendanceGroup: "staff",
+          isAttendanceTarget: true,
+          status: "active",
+        },
+        {
+          id: "m_admin_to_mother",
+          name: "山田 システム",
+          memberType: "other",
+          role: "admin",
+          attendanceGroup: "mother",
+          isAttendanceTarget: true,
+          status: "active",
+        },
+        {
+          id: "m_mom_hidden",
+          name: "佐藤 母",
+          memberType: "parent",
+          role: "parent",
+          attendanceGroup: "none",
+          isAttendanceTarget: true,
+          status: "active",
+        },
+        {
+          id: "m_coach_to_father",
+          name: "高橋 コーチ",
+          memberType: "staff",
+          role: "coach",
+          attendanceGroup: "father",
+          isAttendanceTarget: true,
+          status: "active",
+        },
+      ],
+      relations: [{ parentId: "m_dad_to_staff", childId: "p1" }],
+      dateKey: "2026-06-01",
+      todayKey: "2026-06-01",
+    });
+
+    expect(rosterOverride.staffIds).toEqual(["m_dad_to_staff"]);
+    expect(rosterOverride.motherIds).toEqual(["m_admin_to_mother"]);
+    expect(rosterOverride.fatherIds).toEqual(["m_coach_to_father"]);
+    expect(rosterOverride.excludedAttendanceMemberIds.has("m_mom_hidden")).toBe(true);
+    expect(rosterOverride.uniqueAllIds).not.toContain("m_mom_hidden");
   });
 });

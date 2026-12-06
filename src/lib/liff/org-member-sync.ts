@@ -52,6 +52,7 @@ export interface OrgSyncSourceMember {
   role: string;
   subRoles: string[];
   orgMemberKey: string;
+  attendanceGroup?: string | null;
 }
 
 export interface SiblingCandidateMemberRow {
@@ -65,6 +66,7 @@ export interface SiblingCandidateMemberRow {
   isOrgWide: boolean | number | null;
   orgMemberKey: string | null;
   isAttendanceTarget: boolean | number | null;
+  attendanceGroup?: string | null;
   status: string;
 }
 
@@ -76,9 +78,18 @@ export function isMemberOrgWideFlag(
 }
 
 export function isMemberAttendanceTargetFlag(
-  member: { isAttendanceTarget?: boolean | number | null } | null | undefined
+  member:
+    | {
+        isAttendanceTarget?: boolean | number | null;
+        attendanceGroup?: string | null;
+      }
+    | null
+    | undefined
 ): boolean {
   if (!member) return true;
+  if ((member.attendanceGroup || "").trim().toLowerCase() === "none") {
+    return false;
+  }
   return member.isAttendanceTarget !== false && member.isAttendanceTarget !== 0;
 }
 
@@ -450,6 +461,7 @@ export async function syncOrgWideMemberAcrossSiblingSquads(
         isOrgWide: teamMembers.isOrgWide,
         orgMemberKey: teamMembers.orgMemberKey,
         isAttendanceTarget: teamMembers.isAttendanceTarget,
+        attendanceGroup: teamMembers.attendanceGroup,
         status: teamMembers.status,
       })
       .from(teamMembers)
@@ -556,7 +568,13 @@ export async function syncOrgWideMemberAcrossSiblingSquads(
         updatePayload.userId = params.source.userId;
       }
       if (hasExplicitOverride) {
-        updatePayload.isAttendanceTarget = Boolean(overrides[sq.id]);
+        const nextTarget = Boolean(overrides[sq.id]);
+        updatePayload.isAttendanceTarget = nextTarget;
+        if (nextTarget && (existing.attendanceGroup || "").trim().toLowerCase() === "none") {
+          updatePayload.attendanceGroup = null;
+        } else if (!nextTarget) {
+          updatePayload.attendanceGroup = "none";
+        }
       }
 
       await db
@@ -568,6 +586,12 @@ export async function syncOrgWideMemberAcrossSiblingSquads(
       const nextAttendanceTarget = hasExplicitOverride
         ? Boolean(overrides[sq.id])
         : defaultOtherTarget;
+      const initialSiblingGroup = nextAttendanceTarget
+        ? params.source.attendanceGroup &&
+          params.source.attendanceGroup !== "none"
+          ? params.source.attendanceGroup
+          : null
+        : "none";
 
       await db.insert(teamMembers).values({
         id: `tm_${crypto.randomUUID().replace(/-/g, "")}`,
@@ -587,6 +611,7 @@ export async function syncOrgWideMemberAcrossSiblingSquads(
         isOrgWide: true,
         orgMemberKey: params.source.orgMemberKey,
         isAttendanceTarget: nextAttendanceTarget,
+        attendanceGroup: initialSiblingGroup,
         status: "active",
         joinedAt: new Date(),
       });
@@ -829,6 +854,11 @@ export async function propagateOrgWideMembersToNewSquad(
       isOrgWide: true,
       orgMemberKey: effectiveKey,
       isAttendanceTarget: defaultAttendanceTargetForNewSquad,
+      attendanceGroup: defaultAttendanceTargetForNewSquad
+        ? src.attendanceGroup && src.attendanceGroup !== "none"
+          ? src.attendanceGroup
+          : null
+        : "none",
       status: "active",
       joinedAt: new Date(),
     });

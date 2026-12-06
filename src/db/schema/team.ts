@@ -158,6 +158,7 @@ export const teamMembers = sqliteTable('team_members', {
   isOrgWide: integer('is_org_wide', { mode: 'boolean' }).notNull().default(false), // 🌐 チーム全体（全編成）連携フラグ
   orgMemberKey: text('org_member_key'), // 🔗 編成をまたぐ同一人物を紐付ける共通キー
   isAttendanceTarget: integer('is_attendance_target', { mode: 'boolean' }).notNull().default(true), // 📋 この編成の通常活動予定の出欠対象フラグ
+  attendanceGroup: text('attendance_group'), // 📊 出欠表の表示カテゴリ明示指定: null('auto') | 'mother' | 'father' | 'staff' | 'none'
   status: text("status").notNull().default("active"),
   joinedAt: integer('joined_at', { mode: 'timestamp' }).notNull().default(sql`(strftime('%s', 'now'))`),
 }, (table) => ({

@@ -1219,12 +1219,77 @@ export function resolvePrimaryStaffRoleKey(
   return bestKey;
 }
 
+export type AttendanceGroupOverride =
+  | "auto"
+  | "mother"
+  | "father"
+  | "staff"
+  | "none";
+
+export type ExplicitAttendanceGroup = "mother" | "father" | "staff" | "none";
+
+export type ResolvedAttendanceCategory = "mother" | "father" | "staff" | "none";
+
+export function normalizeAttendanceGroupOverride(
+  raw: string | null | undefined,
+  isAttendanceTarget?: boolean | number | null
+): AttendanceGroupOverride {
+  if (isAttendanceTarget === false || isAttendanceTarget === 0) {
+    return "none";
+  }
+  const clean = (raw || "").trim().toLowerCase();
+  if (clean === "none" || clean === "hidden" || clean === "excluded") {
+    return "none";
+  }
+  if (clean === "mother" || clean === "father" || clean === "staff") {
+    return clean;
+  }
+  return "auto";
+}
+
+export function toStoredAttendanceGroup(
+  raw: string | null | undefined
+): ExplicitAttendanceGroup | null {
+  const clean = (raw || "").trim().toLowerCase();
+  if (
+    clean === "mother" ||
+    clean === "father" ||
+    clean === "staff" ||
+    clean === "none"
+  ) {
+    return clean;
+  }
+  return null;
+}
+
+export function formatAttendanceGroupLabel(
+  group: AttendanceGroupOverride | ResolvedAttendanceCategory | "player"
+): string {
+  switch (group) {
+    case "player":
+      return "選手";
+    case "mother":
+      return "母";
+    case "father":
+      return "父";
+    case "staff":
+      return "スタッフ";
+    case "none":
+      return "表示しない";
+    case "auto":
+    default:
+      return "自動判定";
+  }
+}
+
 export interface AdultMemberGroupAffiliationInput {
   role?: string | null;
   subRoles?: string | readonly string[] | null;
   memberType?: string | null;
   name?: string | null;
   hasKids?: boolean;
+  attendanceGroup?: string | null;
+  isAttendanceTarget?: boolean | number | null;
   roleDefinitions?: ReadonlyArray<TeamRoleDefinition> | null;
 }
 
@@ -1236,6 +1301,8 @@ export interface AdultMemberGroupAffiliation {
   includeInParent: boolean;
   primaryGroup: "staff" | "parent" | "none";
   isMother: boolean;
+  attendanceGroupOverride: AttendanceGroupOverride;
+  resolvedAttendanceGroup: ResolvedAttendanceCategory;
 }
 
 export function resolveAdultMemberGroupAffiliation(
@@ -1277,7 +1344,6 @@ export function resolveAdultMemberGroupAffiliation(
   if (
     memberType === "player" ||
     primary === ROLES.PLAYER ||
-    primary === ROLES.VIEWER ||
     primary === ROLES.PENDING
   ) {
     return {
@@ -1288,6 +1354,8 @@ export function resolveAdultMemberGroupAffiliation(
       includeInParent: false,
       primaryGroup: "none",
       isMother: false,
+      attendanceGroupOverride: "auto",
+      resolvedAttendanceGroup: "none",
     };
   }
 
@@ -1307,6 +1375,78 @@ export function resolveAdultMemberGroupAffiliation(
     primary === "mother" ||
     subs.includes("mother") ||
     hasMotherKeyword;
+
+  const effectiveOverride = normalizeAttendanceGroupOverride(
+    input.attendanceGroup,
+    input.isAttendanceTarget
+  );
+
+  if (effectiveOverride !== "auto") {
+    if (effectiveOverride === "none") {
+      return {
+        hasAdminRole,
+        staffRoleKeys,
+        parentRoleKeys,
+        includeInStaff: false,
+        includeInParent: false,
+        primaryGroup: "none",
+        isMother,
+        attendanceGroupOverride: "none",
+        resolvedAttendanceGroup: "none",
+      };
+    }
+    if (effectiveOverride === "staff") {
+      return {
+        hasAdminRole,
+        staffRoleKeys,
+        parentRoleKeys,
+        includeInStaff: true,
+        includeInParent: false,
+        primaryGroup: "staff",
+        isMother: false,
+        attendanceGroupOverride: "staff",
+        resolvedAttendanceGroup: "staff",
+      };
+    }
+    if (effectiveOverride === "mother") {
+      return {
+        hasAdminRole,
+        staffRoleKeys,
+        parentRoleKeys,
+        includeInStaff: false,
+        includeInParent: true,
+        primaryGroup: "parent",
+        isMother: true,
+        attendanceGroupOverride: "mother",
+        resolvedAttendanceGroup: "mother",
+      };
+    }
+    return {
+      hasAdminRole,
+      staffRoleKeys,
+      parentRoleKeys,
+      includeInStaff: false,
+      includeInParent: true,
+      primaryGroup: "parent",
+      isMother: false,
+      attendanceGroupOverride: "father",
+      resolvedAttendanceGroup: "father",
+    };
+  }
+
+  if (primary === ROLES.VIEWER) {
+    return {
+      hasAdminRole,
+      staffRoleKeys: [],
+      parentRoleKeys: [],
+      includeInStaff: false,
+      includeInParent: false,
+      primaryGroup: "none",
+      isMother: false,
+      attendanceGroupOverride: "auto",
+      resolvedAttendanceGroup: "none",
+    };
+  }
 
   // IT管理者 (admin) を主役職または兼務ロールに持つ場合：
   // - admin 単体はスタッフにも保護者にも入れない（お子様紐付けがある場合のみ保護者）
@@ -1331,6 +1471,9 @@ export function resolveAdultMemberGroupAffiliation(
         includeInParent: winner === "parent",
         primaryGroup: winner,
         isMother,
+        attendanceGroupOverride: "auto",
+        resolvedAttendanceGroup:
+          winner === "staff" ? "staff" : isMother ? "mother" : "father",
       };
     }
 
@@ -1343,6 +1486,8 @@ export function resolveAdultMemberGroupAffiliation(
         includeInParent: false,
         primaryGroup: "staff",
         isMother,
+        attendanceGroupOverride: "auto",
+        resolvedAttendanceGroup: "staff",
       };
     }
 
@@ -1355,6 +1500,8 @@ export function resolveAdultMemberGroupAffiliation(
         includeInParent: true,
         primaryGroup: "parent",
         isMother,
+        attendanceGroupOverride: "auto",
+        resolvedAttendanceGroup: isMother ? "mother" : "father",
       };
     }
 
@@ -1366,56 +1513,75 @@ export function resolveAdultMemberGroupAffiliation(
       includeInParent: false,
       primaryGroup: "none",
       isMother,
+      attendanceGroupOverride: "auto",
+      resolvedAttendanceGroup: "none",
     };
   }
 
-  // 非 IT管理者メンバーの従来互換判定
+  // 非 IT管理者メンバー：
+  // 保護者ロール・親子紐付け・父/母属性を持つ場合はデフォルトで「保護者」のみ（スタッフには自動混入させない）
   const hasStaffNameKeyword =
     name.includes("監督") || name.includes("コーチ") || name.includes("代表");
-  const isStaffByTypeOrKeyword =
-    memberType === "staff" || hasStaffNameKeyword;
-  const includeInStaff = staffRoleKeys.length > 0 || isStaffByTypeOrKeyword;
-
-  const isExplicitParent =
+  const isNonAdminParent =
     parentRoleKeys.length > 0 ||
-    memberType === "parent" ||
-    memberType === "mother" ||
     hasKids ||
+    memberType === "mother" ||
     hasMotherKeyword ||
     hasFatherKeyword;
-  const includeInParent =
-    isExplicitParent ||
-    (!hasStaffNameKeyword &&
-      staffRoleKeys.length === 0 &&
-      memberType !== "staff" &&
-      memberType !== "other");
 
-  let primaryGroup: "staff" | "parent" | "none" = "none";
-  if (includeInStaff && includeInParent) {
-    if (staffRoleKeys.length > 0 && parentRoleKeys.length > 0) {
-      primaryGroup = compareStaffVsParentPermissions(
-        staffRoleKeys,
-        parentRoleKeys,
-        defs
-      );
-    } else if (staffRoleKeys.length > 0 || isStaffByTypeOrKeyword) {
-      primaryGroup = "staff";
-    } else {
-      primaryGroup = "parent";
-    }
-  } else if (includeInStaff) {
-    primaryGroup = "staff";
-  } else if (includeInParent) {
-    primaryGroup = "parent";
+  if (isNonAdminParent) {
+    return {
+      hasAdminRole: false,
+      staffRoleKeys,
+      parentRoleKeys,
+      includeInStaff: false,
+      includeInParent: true,
+      primaryGroup: "parent",
+      isMother,
+      attendanceGroupOverride: "auto",
+      resolvedAttendanceGroup: isMother ? "mother" : "father",
+    };
+  }
+
+  const isStaffByTypeOrKeyword =
+    memberType === "staff" || hasStaffNameKeyword;
+  if (staffRoleKeys.length > 0 || isStaffByTypeOrKeyword) {
+    return {
+      hasAdminRole: false,
+      staffRoleKeys,
+      parentRoleKeys,
+      includeInStaff: true,
+      includeInParent: false,
+      primaryGroup: "staff",
+      isMother: false,
+      attendanceGroupOverride: "auto",
+      resolvedAttendanceGroup: "staff",
+    };
+  }
+
+  if (memberType !== "other") {
+    return {
+      hasAdminRole: false,
+      staffRoleKeys,
+      parentRoleKeys,
+      includeInStaff: false,
+      includeInParent: true,
+      primaryGroup: "parent",
+      isMother,
+      attendanceGroupOverride: "auto",
+      resolvedAttendanceGroup: isMother ? "mother" : "father",
+    };
   }
 
   return {
     hasAdminRole: false,
     staffRoleKeys,
     parentRoleKeys,
-    includeInStaff,
-    includeInParent,
-    primaryGroup,
+    includeInStaff: false,
+    includeInParent: false,
+    primaryGroup: "none",
     isMother,
+    attendanceGroupOverride: "auto",
+    resolvedAttendanceGroup: "none",
   };
 }

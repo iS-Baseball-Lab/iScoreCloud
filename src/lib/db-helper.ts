@@ -164,6 +164,7 @@ const REQUIRED_COLUMNS: Record<string, Array<{ name: string; ddl: string }>> = {
     { name: "is_org_wide", ddl: "ALTER TABLE team_members ADD COLUMN is_org_wide integer NOT NULL DEFAULT 0" },
     { name: "org_member_key", ddl: "ALTER TABLE team_members ADD COLUMN org_member_key text" },
     { name: "is_attendance_target", ddl: "ALTER TABLE team_members ADD COLUMN is_attendance_target integer NOT NULL DEFAULT 1" },
+    { name: "attendance_group", ddl: "ALTER TABLE team_members ADD COLUMN attendance_group text" },
   ],
 };
 

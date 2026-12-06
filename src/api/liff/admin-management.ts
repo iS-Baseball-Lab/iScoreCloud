@@ -82,9 +82,12 @@ import { purgeR2EdgeCacheKeys } from "@/lib/r2-edge-cache";
 import {
   canManageSystem,
   evaluateEffectiveRolePermissions,
+  normalizeAttendanceGroupOverride,
   parseTeamRoleDefinitions,
   ROLES,
   serializeTeamRolePermissionsJson,
+  toStoredAttendanceGroup,
+  type AttendanceGroupOverride,
   type TeamRoleDefinition,
 } from "@/lib/roles";
 import {
@@ -212,6 +215,7 @@ export interface AdminRoleMemberItem {
   isOrgWide: boolean;
   orgMemberKey: string | null;
   isAttendanceTarget: boolean;
+  attendanceGroup?: AttendanceGroupOverride;
 }
 
 export interface AdminCustomRoleTitle {
@@ -1024,6 +1028,7 @@ liffAdminMgmtRouter.post("/teams/squad", async (c) => {
         isOrgWide: false,
         orgMemberKey: null,
         isAttendanceTarget: isMemberAttendanceTargetFlag(m),
+        attendanceGroup: m.attendanceGroup ?? null,
         status: "active",
         joinedAt: new Date(),
       });
@@ -1990,6 +1995,7 @@ liffAdminMgmtRouter.get("/roles", async (c) => {
           isOrgWide: true,
           orgMemberKey: "demo-org-key-1",
           isAttendanceTarget: true,
+          attendanceGroup: "auto",
         },
         {
           memberId: "demo-mem-2",
@@ -2007,6 +2013,7 @@ liffAdminMgmtRouter.get("/roles", async (c) => {
           isOrgWide: true,
           orgMemberKey: "demo-org-key-2",
           isAttendanceTarget: false,
+          attendanceGroup: "none",
         },
         {
           memberId: "demo-mem-3",
@@ -2024,6 +2031,7 @@ liffAdminMgmtRouter.get("/roles", async (c) => {
           isOrgWide: false,
           orgMemberKey: null,
           isAttendanceTarget: true,
+          attendanceGroup: "staff",
         },
         {
           memberId: "demo-mem-4",
@@ -2041,6 +2049,7 @@ liffAdminMgmtRouter.get("/roles", async (c) => {
           isOrgWide: false,
           orgMemberKey: null,
           isAttendanceTarget: true,
+          attendanceGroup: "auto",
         },
       ],
       roleSettings: [
@@ -2119,6 +2128,10 @@ liffAdminMgmtRouter.get("/roles", async (c) => {
         isOrgWide: isMemberOrgWideFlag(m),
         orgMemberKey: m.orgMemberKey || null,
         isAttendanceTarget: isMemberAttendanceTargetFlag(m),
+        attendanceGroup: normalizeAttendanceGroupOverride(
+          m.attendanceGroup,
+          m.isAttendanceTarget
+        ),
       };
     })
     .sort((a, b) => {
@@ -2166,6 +2179,7 @@ liffAdminMgmtRouter.post("/roles/member", async (c) => {
     selfPlayerId?: string | null;
     isOrgWide?: boolean;
     isAttendanceTarget?: boolean;
+    attendanceGroup?: string;
     defaultOtherSquadsAttendanceTarget?: boolean;
     siblingAttendanceTargets?: Record<string, boolean>;
     removeFromSiblingSquads?: boolean;
@@ -2292,10 +2306,22 @@ liffAdminMgmtRouter.post("/roles/member", async (c) => {
     const prevOrgMemberKey = target.orgMemberKey || null;
     const nextIsOrgWide =
       typeof body.isOrgWide === "boolean" ? body.isOrgWide : prevIsOrgWide;
-    const nextIsAttendanceTarget =
-      typeof body.isAttendanceTarget === "boolean"
-        ? body.isAttendanceTarget
-        : isMemberAttendanceTargetFlag(target);
+
+    let nextStoredAttendanceGroup: string | null = target.attendanceGroup ?? null;
+    let nextIsAttendanceTarget: boolean = isMemberAttendanceTargetFlag(target);
+    if (body.attendanceGroup !== undefined) {
+      const normalizedGroup = normalizeAttendanceGroupOverride(body.attendanceGroup);
+      nextStoredAttendanceGroup = toStoredAttendanceGroup(normalizedGroup);
+      nextIsAttendanceTarget = nextStoredAttendanceGroup !== "none";
+    } else if (typeof body.isAttendanceTarget === "boolean") {
+      nextIsAttendanceTarget = body.isAttendanceTarget;
+      nextStoredAttendanceGroup = body.isAttendanceTarget
+        ? (target.attendanceGroup || "").trim().toLowerCase() === "none"
+          ? null
+          : target.attendanceGroup ?? null
+        : "none";
+    }
+
     const nextOrgMemberKey = nextIsOrgWide
       ? prevOrgMemberKey || crypto.randomUUID()
       : null;
@@ -2328,6 +2354,7 @@ liffAdminMgmtRouter.post("/roles/member", async (c) => {
       isOrgWide: nextIsOrgWide,
       orgMemberKey: nextOrgMemberKey,
       isAttendanceTarget: nextIsAttendanceTarget,
+      attendanceGroup: nextStoredAttendanceGroup,
     };
 
     await db
@@ -2375,6 +2402,7 @@ liffAdminMgmtRouter.post("/roles/member", async (c) => {
           role: safePrimaryRole,
           subRoles: safeSubRoles,
           orgMemberKey: nextOrgMemberKey,
+          attendanceGroup: nextStoredAttendanceGroup,
         },
         access: ctx.access,
         defaultOtherSquadsAttendanceTarget:
@@ -2414,8 +2442,17 @@ liffAdminMgmtRouter.post("/roles/member", async (c) => {
   const newMemberId = `tm_${crypto.randomUUID().replace(/-/g, "")}`;
   const createIsOrgWide = body.isOrgWide === true;
   const createOrgMemberKey = createIsOrgWide ? crypto.randomUUID() : null;
-  const createIsAttendanceTarget =
-    typeof body.isAttendanceTarget === "boolean" ? body.isAttendanceTarget : true;
+  let createStoredAttendanceGroup: string | null = null;
+  let createIsAttendanceTarget = true;
+  if (body.attendanceGroup !== undefined) {
+    createStoredAttendanceGroup = toStoredAttendanceGroup(
+      normalizeAttendanceGroupOverride(body.attendanceGroup)
+    );
+    createIsAttendanceTarget = createStoredAttendanceGroup !== "none";
+  } else if (typeof body.isAttendanceTarget === "boolean") {
+    createIsAttendanceTarget = body.isAttendanceTarget;
+    createStoredAttendanceGroup = body.isAttendanceTarget ? null : "none";
+  }
   const createMemberType = (body.memberType || "parent").trim();
   const createNameKana = body.nameKana ? body.nameKana.trim() || null : null;
   const createPhone = body.phone ? body.phone.trim() || null : null;
@@ -2435,6 +2472,7 @@ liffAdminMgmtRouter.post("/roles/member", async (c) => {
     isOrgWide: createIsOrgWide,
     orgMemberKey: createOrgMemberKey,
     isAttendanceTarget: createIsAttendanceTarget,
+    attendanceGroup: createStoredAttendanceGroup,
     status: "active",
     joinedAt: new Date(),
   });
@@ -2473,6 +2511,7 @@ liffAdminMgmtRouter.post("/roles/member", async (c) => {
         role: safePrimaryRole,
         subRoles: safeSubRoles,
         orgMemberKey: createOrgMemberKey,
+        attendanceGroup: createStoredAttendanceGroup,
       },
       access: ctx.access,
       defaultOtherSquadsAttendanceTarget:
