@@ -45,6 +45,7 @@ import { sortSquadsByCustomOrder } from "@/lib/liff/squad-sort";
 import {
   canManageSystem,
   parseTeamRoleDefinitions,
+  resolveAdultMemberGroupAffiliation,
   resolveRoleLabel,
   ROLES,
   type CustomRoleSetting,
@@ -58,22 +59,12 @@ import type { WorkerEnv } from "@/types/api";
 
 const liffTeamInfoRouter = new Hono<{ Bindings: WorkerEnv }>();
 
-const STAFF_DISPLAY_ROLES = new Set<string>([
-  ROLES.MANAGER,
-  ROLES.COACH,
-  ROLES.ADMIN,
-  ROLES.SCORER,
-  ROLES.UMPIRE,
-  ROLES.STAFF,
-]);
-
 const STAFF_ROLE_PRIORITY: Record<string, number> = {
   [ROLES.MANAGER]: 1,
   [ROLES.COACH]: 2,
   [ROLES.SCORER]: 3,
   [ROLES.UMPIRE]: 4,
   [ROLES.STAFF]: 5,
-  [ROLES.ADMIN]: 6,
 };
 
 const VALID_CATEGORY_SET = new Set<string>(
@@ -656,7 +647,6 @@ liffTeamInfoRouter.get("/", async (c) => {
       currentRow.rolePermissionsJson,
       customSettings
     );
-    const staffRoleKeySet = new Set<string>(STAFF_DISPLAY_ROLES);
     const rolePriorityMap: Record<string, number> = { ...STAFF_ROLE_PRIORITY };
     for (const def of roleDefinitions) {
       if (
@@ -666,37 +656,51 @@ liffTeamInfoRouter.get("/", async (c) => {
           def.permissions.canManagePlayers ||
           def.permissions.canEditScore)
       ) {
-        staffRoleKeySet.add(def.role);
         rolePriorityMap[def.role] = def.priority;
       }
     }
 
     const staffMembers: TeamStaffSummaryItem[] = [];
     for (const m of memberRows) {
+      if (m.memberType === "player") continue;
       const primaryRole = (m.role || "").toLowerCase();
       const subRoleKeys = parseSubRolesList(m.subRoles);
-      const matchingStaffSubRoles = subRoleKeys.filter((sr) =>
-        staffRoleKeySet.has(sr)
-      );
-      const isStaffEntry =
-        m.memberType === "staff" ||
-        staffRoleKeySet.has(primaryRole) ||
-        matchingStaffSubRoles.length > 0;
-
-      if (!isStaffEntry) continue;
-
       const displayName = (m.memberName || m.userName || "").trim();
       if (!displayName) continue;
 
-      const effectivePrimaryKey = staffRoleKeySet.has(primaryRole)
-        ? primaryRole
-        : matchingStaffSubRoles[0] || primaryRole || ROLES.STAFF;
+      const affiliation = resolveAdultMemberGroupAffiliation({
+        role: primaryRole,
+        subRoles: subRoleKeys,
+        memberType: m.memberType,
+        name: displayName,
+        hasKids: false,
+        roleDefinitions,
+      });
+
+      if (affiliation.primaryGroup !== "staff") continue;
+
+      let effectivePrimaryKey: string = ROLES.STAFF;
+      if (affiliation.staffRoleKeys.length > 0) {
+        let bestKey = affiliation.staffRoleKeys[0]!;
+        let bestPriority = rolePriorityMap[bestKey] ?? 99;
+        for (let i = 1; i < affiliation.staffRoleKeys.length; i += 1) {
+          const cand = affiliation.staffRoleKeys[i]!;
+          const p = rolePriorityMap[cand] ?? 99;
+          if (p < bestPriority) {
+            bestPriority = p;
+            bestKey = cand;
+          }
+        }
+        effectivePrimaryKey = bestKey;
+      }
 
       const primaryLabel = resolveRoleLabel(
         effectivePrimaryKey,
         roleDefinitions
       );
-      const extraKeys = subRoleKeys.filter((sr) => sr !== effectivePrimaryKey);
+      const extraKeys = subRoleKeys.filter(
+        (sr) => sr !== effectivePrimaryKey && sr !== ROLES.ADMIN
+      );
       const subRoleLabels = extraKeys.map((sr) =>
         resolveRoleLabel(sr, roleDefinitions)
       );

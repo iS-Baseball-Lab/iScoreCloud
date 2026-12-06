@@ -7,28 +7,17 @@ import {
   resolveEffectivePlayerConditionOnDate,
   type PlayerConditionPeriod,
 } from "@/lib/liff/player-condition";
-import { DEFAULT_ROLE_LABELS, type Role } from "@/lib/roles";
+import {
+  DEFAULT_ROLE_LABELS,
+  parseMemberSubRoles,
+  resolveAdultMemberGroupAffiliation,
+  type Role,
+  type TeamRoleDefinition,
+} from "@/lib/roles";
 import type { LiffSelectOption } from "@/components/liff/LiffSelect";
 
 function parseSubRolesSafe(raw: string | null | undefined): string[] {
-  if (!raw) return [];
-  const trimmed = raw.trim();
-  if (!trimmed) return [];
-  try {
-    const parsed: unknown = JSON.parse(trimmed);
-    if (Array.isArray(parsed)) {
-      return parsed
-        .filter((item): item is string => typeof item === "string")
-        .map((s) => s.trim())
-        .filter(Boolean);
-    }
-  } catch {
-    // fallback to comma split
-  }
-  return trimmed
-    .split(",")
-    .map((s) => s.trim())
-    .filter(Boolean);
+  return parseMemberSubRoles(raw);
 }
 
 export type NoticeCategory =
@@ -181,7 +170,7 @@ export const NOTICE_TARGET_SCOPES: readonly NoticeTargetScopeMeta[] = [
     id: "staff",
     label: "指導者・スタッフのみ",
     shortLabel: "指導者・スタッフ",
-    description: "監督・管理者・コーチ・スコアラー・審判・スタッフ",
+    description: "監督・コーチ・スコアラー・審判・スタッフ",
   },
   {
     id: "players",
@@ -463,15 +452,6 @@ export interface NoticeRosterPlayerInput {
   conditionPeriods?: readonly PlayerConditionPeriod[];
 }
 
-const STAFF_ROLE_KEYS = new Set([
-  "admin",
-  "manager",
-  "coach",
-  "scorer",
-  "umpire",
-  "staff",
-]);
-
 function normalizePersonName(raw: string | null | undefined): string {
   return (raw || "")
     .replace(/[\s　()（）【】［］\[\]]+/g, "")
@@ -541,21 +521,36 @@ function classifyRecipientGroup(params: {
   memberType: string | null | undefined;
   name: string;
   hasChildren: boolean;
+  roleDefinitions?: ReadonlyArray<TeamRoleDefinition> | null;
 }): NoticeRecipientGroup {
   const primary = (params.role || "").trim().toLowerCase();
   if (primary === "viewer") return "other";
   if (params.memberType === "player" || primary === "player") {
     return "player";
   }
-  const allRoles = [primary, ...params.subRoles.map((s) => s.toLowerCase())];
-  if (allRoles.some((r) => STAFF_ROLE_KEYS.has(r))) {
+  const affiliation = resolveAdultMemberGroupAffiliation({
+    role: params.role,
+    subRoles: params.subRoles,
+    memberType: params.memberType,
+    name: params.name,
+    hasKids: params.hasChildren,
+    roleDefinitions: params.roleDefinitions,
+  });
+  if (affiliation.primaryGroup === "staff") {
     return "staff";
   }
-  if (
-    primary === "parent" ||
-    params.hasChildren ||
-    /(?:父|母|パパ|ママ|保護者)/.test(params.name)
-  ) {
+  if (affiliation.primaryGroup === "parent") {
+    if (
+      !affiliation.hasAdminRole &&
+      primary !== "parent" &&
+      affiliation.parentRoleKeys.length === 0 &&
+      params.memberType !== "parent" &&
+      params.memberType !== "mother" &&
+      !params.hasChildren &&
+      !/(?:父|母|パパ|ママ|保護者)/.test(params.name)
+    ) {
+      return "other";
+    }
     return "parent";
   }
   return "other";
@@ -569,6 +564,7 @@ export function buildTeamNoticeRecipients(params: {
   callerPrimaryUserId?: string;
   callerUserName?: string;
   todayKey: string;
+  roleDefinitions?: ReadonlyArray<TeamRoleDefinition> | null;
 }): {
   recipients: NoticeRecipientItem[];
   myRecipientKey: string | null;
@@ -609,6 +605,7 @@ export function buildTeamNoticeRecipients(params: {
       name: m.name || "",
       memberType: m.memberType || null,
       role: m.role || null,
+      subRoles: m.subRoles || null,
       status: m.status || "active",
     })),
     relations: params.relations,
@@ -642,6 +639,7 @@ export function buildTeamNoticeRecipients(params: {
       memberType: m.memberType,
       name: m.name || "",
       hasChildren: childNames.length > 0,
+      roleDefinitions: params.roleDefinitions,
     });
 
     // 紐づくお子様が全員休部中の保護者（指導者兼務を除く）は休部中扱いとして未確認母数から除外

@@ -35,6 +35,7 @@ import {
   resolveCallerTeamAccess,
   type CallerTeamAccess,
 } from "@/lib/team-access";
+import type { TeamRoleDefinition } from "@/lib/roles";
 import type { WorkerEnv } from "@/types/api";
 
 const liffNoticesRouter = new Hono<{ Bindings: WorkerEnv }>();
@@ -124,6 +125,7 @@ export function buildHubPinnedNoticesFromRaw(params: {
   callerUserName?: string;
   canPost?: boolean;
   todayKey: string;
+  roleDefinitions?: ReadonlyArray<TeamRoleDefinition> | null;
 }): HubPinnedNoticeSummary[] {
   if (params.noticeRows.length === 0) return [];
   const roster = buildTeamNoticeRecipients({
@@ -134,6 +136,7 @@ export function buildHubPinnedNoticesFromRaw(params: {
     callerPrimaryUserId: params.callerPrimaryUserId,
     callerUserName: params.callerUserName,
     todayKey: params.todayKey,
+    roleDefinitions: params.roleDefinitions,
   });
   const detailItems = buildNoticeDetailItemsFromRaw({
     noticeRows: params.noticeRows,
@@ -279,6 +282,7 @@ liffNoticesRouter.get("/", async (c) => {
       callerPrimaryUserId: access.primaryUserId,
       callerUserName: callerName,
       todayKey,
+      roleDefinitions: access.getTeamRoleDefinitions?.(teamId),
     });
 
     const canPost = canPostTeamNotices(access, teamId);
@@ -1027,6 +1031,7 @@ liffNoticesRouter.post("/:id/ack", async (c) => {
         access.headerUserName ||
         (typeof body.userName === "string" ? body.userName.trim() : ""),
       todayKey,
+      roleDefinitions: access.getTeamRoleDefinitions?.(teamId),
     });
 
     if (proxyKey) {

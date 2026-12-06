@@ -14,6 +14,10 @@ import {
   extractDirectionsTargetFromUrl,
   normalizeRawMapUrlInput,
 } from "@/lib/google-maps";
+import {
+  resolveAdultMemberGroupAffiliation,
+  type TeamRoleDefinition,
+} from "@/lib/roles";
 
 export type SpecialEventCategory =
   | "party"
@@ -413,6 +417,7 @@ export interface SpecialEventViewerCandidate {
   role: string;
   roleLabel: string;
   isManager: boolean;
+  isStaff?: boolean;
 }
 
 export interface SpecialEventResultAccessEvaluation {
@@ -2266,37 +2271,29 @@ function extractFamilyLabelFromPlayerName(
 
 function classifyAdultRoleGroup(
   m: RosterTeamMemberRow,
-  hasKids: boolean
-): "mother" | "father" | "staff" {
-  const name = m.name || "";
-  const isMother =
-    m.memberType === "mother" ||
-    m.role === "mother" ||
-    (typeof m.subRoles === "string" &&
-      m.subRoles.toLowerCase().includes("mother")) ||
-    name.includes("母") ||
-    name.includes("ママ") ||
-    name.includes("妻") ||
-    name.includes("お母さん");
+  hasKids: boolean,
+  roleDefinitions?: ReadonlyArray<TeamRoleDefinition> | null
+): "mother" | "father" | "staff" | "none" {
+  const affiliation = resolveAdultMemberGroupAffiliation({
+    role: m.role,
+    subRoles: m.subRoles,
+    memberType: m.memberType,
+    name: m.name,
+    hasKids,
+    roleDefinitions,
+  });
 
-  if (isMother) return "mother";
+  if (hasKids) {
+    return affiliation.isMother ? "mother" : "father";
+  }
 
-  const isStaffExplicit =
-    m.memberType === "staff" ||
-    m.role === "staff" ||
-    m.role === "manager" ||
-    m.role === "coach" ||
-    m.role === "scorer" ||
-    m.role === "umpire" ||
-    m.role === "admin" ||
-    name.includes("監督") ||
-    name.includes("コーチ") ||
-    name.includes("代表");
-
-  if (!hasKids && isStaffExplicit) {
+  if (affiliation.primaryGroup === "staff") {
     return "staff";
   }
-  return hasKids || m.memberType === "parent" ? "father" : "staff";
+  if (affiliation.primaryGroup === "parent") {
+    return affiliation.isMother ? "mother" : "father";
+  }
+  return "none";
 }
 
 /**
@@ -2317,6 +2314,7 @@ export function buildTeamHouseholdUnits(params: {
   todayKey?: string;
   includeStaff?: boolean;
   includePlayers?: boolean;
+  roleDefinitions?: ReadonlyArray<TeamRoleDefinition> | null;
 }): {
   units: TeamHouseholdUnit[];
   myHouseholdKey: string | null;
@@ -2421,6 +2419,7 @@ export function buildTeamHouseholdUnits(params: {
   const allUnits: TeamHouseholdUnit[] = [];
   const entityToHouseholdKey = new Map<string, string>();
   const playerOnlyHouseholdKeys: string[] = [];
+  const excludedNonParticipantMembers: SpecialEventMemberInput[] = [];
 
   for (const comp of componentMap.values()) {
     if (comp.playerIds.length > 0) {
@@ -2464,15 +2463,16 @@ export function buildTeamHouseholdUnits(params: {
       }
 
       // 母 ➔ 父 ➔ スタッフの順で整列
+      const orderMap = { mother: 1, father: 2, staff: 3, none: 4 } as const;
       const sortedAdults = [...compAdults].sort((a, b) => {
-        const ga = classifyAdultRoleGroup(a, true);
-        const gb = classifyAdultRoleGroup(b, true);
-        const order = { mother: 1, father: 2, staff: 3 };
-        return order[ga] - order[gb];
+        const ga = classifyAdultRoleGroup(a, true, params.roleDefinitions);
+        const gb = classifyAdultRoleGroup(b, true, params.roleDefinitions);
+        return orderMap[ga] - orderMap[gb];
       });
 
       for (const m of sortedAdults) {
-        const roleGroup = classifyAdultRoleGroup(m, true);
+        const roleGroup = classifyAdultRoleGroup(m, true, params.roleDefinitions);
+        if (roleGroup === "none") continue;
         members.push({
           entityType: "member",
           entityId: m.id,
@@ -2504,8 +2504,12 @@ export function buildTeamHouseholdUnits(params: {
       for (const mid of comp.memberIds) {
         const m = adultsById.get(mid);
         if (!m) continue;
+        const roleGroup = classifyAdultRoleGroup(m, false, params.roleDefinitions);
+        if (roleGroup === "none") {
+          excludedNonParticipantMembers.push(m);
+          continue;
+        }
         const householdKey = `hh_m_${m.id}`;
-        const roleGroup = classifyAdultRoleGroup(m, false);
         const label = (m.name || "スタッフ").trim();
         const sortKana = resolveHouseholdSortKana({
           explicitKanaList: [m.nameKana],
@@ -2591,6 +2595,14 @@ export function buildTeamHouseholdUnits(params: {
     }
   }
 
+  const isCallerNonParticipant =
+    !matchedMyHouseholdKey &&
+    excludedNonParticipantMembers.some(
+      (m) =>
+        Boolean(m.userId && candidateSet.has(m.userId)) ||
+        Boolean(cleanCallerName && normalizeNameCompact(m.name) === cleanCallerName)
+    );
+
   const staffHouseholdKeys = allUnits
     .filter((u) => u.sortCategory === "staff")
     .map((u) => u.householdKey);
@@ -2619,12 +2631,13 @@ export function buildTeamHouseholdUnits(params: {
   }
 
   // 名簿未登録だが承認済みログインユーザーがいる場合のセルフ世帯フォールバック
-  // （※スタッフ除外・選手除外に該当するユーザーや、スタッフ除外設定かつ既に家族世帯が存在する場合は追加しない）
+  // （※スタッフ除外・選手除外・純粋なIT管理者等に該当するユーザーや、スタッフ除外設定かつ既に家族世帯が存在する場合は追加しない）
   const primaryUid = Array.from(candidateSet)[0] || "";
   if (
     !myHouseholdKey &&
     !isCallerExcludedStaff &&
     !isCallerExcludedPlayer &&
+    !isCallerNonParticipant &&
     primaryUid &&
     (includeStaff || units.length === 0)
   ) {
@@ -2679,6 +2692,7 @@ export function buildTeamResponseUnits(params: {
   includeStaff?: boolean;
   includePlayers?: boolean;
   responseUnit?: SpecialEventResponseUnit;
+  roleDefinitions?: ReadonlyArray<TeamRoleDefinition> | null;
 }): {
   units: TeamHouseholdUnit[];
   myHouseholdKey: string | null;

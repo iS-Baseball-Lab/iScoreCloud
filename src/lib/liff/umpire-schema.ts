@@ -1,5 +1,9 @@
 // filepath: src/lib/liff/umpire-schema.ts
 import type { MatchDayOps, MatchStaffRoleAssignment } from "@/types/match";
+import {
+  resolveAdultMemberGroupAffiliation,
+  type TeamRoleDefinition,
+} from "@/lib/roles";
 import { normalizeUnifiedStaffRoles, parseMatchDayOpsJson } from "./match-day-ops";
 
 export type UmpireHubTabId =
@@ -588,6 +592,7 @@ export interface ClassifyUmpireMemberInput {
   subLabel?: string | null;
   hasKids?: boolean;
   categoryOverride?: UmpireMemberCategoryOverride | string | null;
+  roleDefinitions?: ReadonlyArray<TeamRoleDefinition> | null;
 }
 
 export interface ClassifiedUmpireMemberResult {
@@ -617,54 +622,77 @@ export function classifyUmpireMemberCategories(
   const hasUmpireRole =
     allRoles.has("umpire") || cleanSubLabel === "審判";
 
+  const isPlayerAuto =
+    memberType === "player" || allRoles.has("player");
+
+  const affiliation = resolveAdultMemberGroupAffiliation({
+    role: input.role,
+    subRoles: subRoleList,
+    memberType: input.memberType,
+    name: cleanName,
+    hasKids,
+    roleDefinitions: input.roleDefinitions,
+  });
+
   const isMotherAuto =
     memberType === "mother" ||
     allRoles.has("mother") ||
     /(?:母|ママ|お母さん|妻)/.test(cleanName);
 
-  const isFatherKeyword = /(?:父|パパ|お父さん|夫)/.test(cleanName);
-
-  // 母メンバーが「スコアラー」「管理者」を兼務しているケースでは、母OFF時に誤ってスタッフ枠へ混入しないよう配慮
-  const isStaffRoleOrKeyword = isMotherAuto
-    ? memberType === "staff" ||
-      allRoles.has("manager") ||
-      allRoles.has("coach") ||
-      allRoles.has("umpire") ||
-      /(?:監督|コーチ|代表)/.test(cleanName)
-    : memberType === "staff" ||
-      allRoles.has("manager") ||
-      allRoles.has("admin") ||
-      allRoles.has("coach") ||
-      allRoles.has("scorer") ||
-      allRoles.has("umpire") ||
-      allRoles.has("staff") ||
-      /(?:監督|コーチ|代表)/.test(cleanName);
-
-  const isPlayerAuto =
-    memberType === "player" || allRoles.has("player");
-
-  const isParentContext =
-    memberType === "parent" ||
-    hasKids ||
-    (memberType !== "other" &&
-      memberType !== "staff" &&
-      memberType !== "player" &&
-      allRoles.has("parent"));
-
   const autoSet = new Set<UmpireMemberCategoryKey>();
-  if (isStaffRoleOrKeyword) {
-    autoSet.add("staff");
-  }
-  if (isMotherAuto) {
-    autoSet.add("mother");
-  } else if (isFatherKeyword || (isParentContext && !isPlayerAuto)) {
-    autoSet.add("father");
-  }
-  if (isPlayerAuto) {
-    autoSet.add("player");
-  }
-  if (autoSet.size === 0) {
-    autoSet.add("other");
+
+  if (affiliation.hasAdminRole) {
+    if (affiliation.primaryGroup === "staff") {
+      autoSet.add("staff");
+    } else if (affiliation.primaryGroup === "parent") {
+      autoSet.add(affiliation.isMother ? "mother" : "father");
+    }
+    if (isPlayerAuto) {
+      autoSet.add("player");
+    }
+    if (autoSet.size === 0) {
+      autoSet.add("other");
+    }
+  } else {
+    const isFatherKeyword = /(?:父|パパ|お父さん|夫)/.test(cleanName);
+
+    // 母メンバーが「スコアラー」「管理者」を兼務しているケースでは、母OFF時に誤ってスタッフ枠へ混入しないよう配慮
+    const isStaffRoleOrKeyword = isMotherAuto
+      ? memberType === "staff" ||
+        allRoles.has("manager") ||
+        allRoles.has("coach") ||
+        allRoles.has("umpire") ||
+        /(?:監督|コーチ|代表)/.test(cleanName)
+      : memberType === "staff" ||
+        allRoles.has("manager") ||
+        allRoles.has("coach") ||
+        allRoles.has("scorer") ||
+        allRoles.has("umpire") ||
+        allRoles.has("staff") ||
+        /(?:監督|コーチ|代表)/.test(cleanName);
+
+    const isParentContext =
+      memberType === "parent" ||
+      hasKids ||
+      (memberType !== "other" &&
+        memberType !== "staff" &&
+        memberType !== "player" &&
+        allRoles.has("parent"));
+
+    if (isStaffRoleOrKeyword) {
+      autoSet.add("staff");
+    }
+    if (isMotherAuto) {
+      autoSet.add("mother");
+    } else if (isFatherKeyword || (isParentContext && !isPlayerAuto)) {
+      autoSet.add("father");
+    }
+    if (isPlayerAuto) {
+      autoSet.add("player");
+    }
+    if (autoSet.size === 0) {
+      autoSet.add("other");
+    }
   }
 
   const autoCategories = UMPIRE_MEMBER_CATEGORY_OPTIONS.map(

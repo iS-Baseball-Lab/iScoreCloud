@@ -52,6 +52,11 @@ import {
   isGoogleMapsShortUrl,
   normalizeRawMapUrlInput,
 } from "@/lib/google-maps";
+import {
+  parseMemberSubRoles,
+  resolveAdultMemberGroupAffiliation,
+  type TeamRoleDefinition,
+} from "@/lib/roles";
 import { resolveCallerTeamAccess, type CallerTeamAccess } from "@/lib/team-access";
 import { validateSafeHttpUrl } from "@/lib/utils";
 import type { WorkerEnv } from "@/types/api";
@@ -94,7 +99,8 @@ function buildViewerCandidatesFromTeamMembers(
     role?: string | null;
     subRoles?: string | null;
     status?: string | null;
-  }>
+  }>,
+  roleDefinitions?: ReadonlyArray<TeamRoleDefinition> | null
 ): SpecialEventViewerCandidate[] {
   const candidates: Array<SpecialEventViewerCandidate & { sortKey: string }> = [];
   for (const m of teamMembersList) {
@@ -102,13 +108,19 @@ function buildViewerCandidatesFromTeamMembers(
     const cleanName = (m.name || "").trim();
     if (!cleanName) continue;
     const cleanRole = (m.role || "parent").trim().toLowerCase();
-    const subRoleList = (m.subRoles || "")
-      .split(",")
-      .map((s) => s.trim().toLowerCase())
-      .filter(Boolean);
+    const subRoleList = parseMemberSubRoles(m.subRoles);
     const isManager =
       MANAGER_ROLE_SET.has(cleanRole) ||
       subRoleList.some((r) => MANAGER_ROLE_SET.has(r));
+    const isStaff =
+      resolveAdultMemberGroupAffiliation({
+        role: cleanRole,
+        subRoles: subRoleList,
+        memberType: m.memberType,
+        name: cleanName,
+        hasKids: false,
+        roleDefinitions,
+      }).primaryGroup === "staff";
     const sortKey = resolveHouseholdSortKana({
       householdLabel: cleanName,
       explicitKanaList: [m.nameKana],
@@ -121,6 +133,7 @@ function buildViewerCandidatesFromTeamMembers(
       role: cleanRole || "parent",
       roleLabel: resolveViewerCandidateRoleLabel(cleanRole, m.memberType),
       isManager,
+      isStaff,
       sortKey,
     });
   }
@@ -311,6 +324,7 @@ export function buildSpecialEventDetailItemsFromRaw(params: {
   canManagePlayers: boolean;
   todayKey?: string;
   resolvedEmbedMapByEventId?: ReadonlyMap<string, string>;
+  roleDefinitions?: ReadonlyArray<TeamRoleDefinition> | null;
 }): {
   events: SpecialEventDetailItem[];
   myHouseholdKey: string | null;
@@ -364,6 +378,7 @@ export function buildSpecialEventDetailItemsFromRaw(params: {
       includeStaff,
       includePlayers,
       responseUnit,
+      roleDefinitions: params.roleDefinitions,
     });
     unitsByDateCache.set(k, computed);
     return computed;
@@ -763,6 +778,8 @@ liffSpecialEventsRouter.get("/", async (c) => {
       memberRows
     );
 
+    const teamRoleDefinitions = access.getTeamRoleDefinitions?.(teamId);
+
     const built = buildSpecialEventDetailItemsFromRaw({
       eventRows,
       responseRows,
@@ -774,6 +791,7 @@ liffSpecialEventsRouter.get("/", async (c) => {
       callerUserName: resolveCallerDisplayName(access, queryUserName),
       canManagePlayers: isTeamManager,
       resolvedEmbedMapByEventId,
+      roleDefinitions: teamRoleDefinitions,
     });
 
     const canCreateOrEditAny =
@@ -785,7 +803,7 @@ liffSpecialEventsRouter.get("/", async (c) => {
       myHouseholdKey: built.myHouseholdKey,
       myMemberId: callerMemberIds[0] || null,
       viewerCandidates: canCreateOrEditAny
-        ? buildViewerCandidatesFromTeamMembers(memberRows)
+        ? buildViewerCandidatesFromTeamMembers(memberRows, teamRoleDefinitions)
         : [],
       events: built.events,
     });
@@ -1748,6 +1766,7 @@ liffSpecialEventsRouter.post("/:specialEventId/respond", async (c) => {
         includeStaff: existingEvent.includeStaff !== false,
         includePlayers: existingEvent.includePlayers !== false,
         responseUnit: existingResponseUnit,
+        roleDefinitions: access.getTeamRoleDefinitions?.(existingEvent.teamId),
       });
 
       if (

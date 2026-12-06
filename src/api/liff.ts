@@ -168,7 +168,11 @@ import {
   canManageSystem,
   canManageTeam,
   evaluateEffectiveRolePermissions,
+  parseMemberSubRoles,
   parseTeamRoleDefinitions,
+  resolveAdultMemberGroupAffiliation,
+  resolvePrimaryStaffRoleKey,
+  resolveRoleLabel,
 } from "@/lib/roles";
 import {
   extractHeaderUserId,
@@ -1777,6 +1781,7 @@ app.get("/hub", async (c) => {
         attendanceStatusConfig: teams.attendanceStatusConfig,
         scheduleDefaultTimes: teams.scheduleDefaultTimes,
         hubTickerJson: teams.hubTickerJson,
+        rolePermissionsJson: teams.rolePermissionsJson,
       })
       .from(teams)
       .leftJoin(organizations, eq(teams.organizationId, organizations.id))
@@ -2205,6 +2210,10 @@ app.get("/hub", async (c) => {
 
     const hubStatusConfig = normalizeGroupStatusSummaryConfig(targetTeam.attendanceStatusConfig);
     const hubTeamScheduleDefaults = normalizeTeamScheduleDefaultTimes(targetTeam.scheduleDefaultTimes);
+    const hubRoleDefinitions = parseTeamRoleDefinitions(
+      targetTeam.rolePermissionsJson,
+      null
+    );
     const hubTodayKey = getTodayJstDateKey();
     const hubRosterPlayerInputs = teamPlayerRows.map((p) => ({
       ...p,
@@ -2221,6 +2230,7 @@ app.get("/hub", async (c) => {
         relations: teamRelationsRows,
         dateKey,
         todayKey: hubTodayKey,
+        roleDefinitions: hubRoleDefinitions,
       });
       hubRostersByDateCache.set(cacheKey, computed);
       return computed;
@@ -2427,6 +2437,7 @@ app.get("/hub", async (c) => {
         access.canManagePlayersForTeam(teamId) ||
         access.canEditScheduleForTeam(teamId),
       todayKey: hubTodayKey,
+      roleDefinitions: hubRoleDefinitions,
     });
 
     const hubPinnedNotices = buildHubPinnedNoticesFromRaw({
@@ -2440,6 +2451,7 @@ app.get("/hub", async (c) => {
       callerUserName: cleanName,
       canPost: canPostTeamNotices(access, teamId),
       todayKey: hubTodayKey,
+      roleDefinitions: hubRoleDefinitions,
     });
 
     // 📣 トップページ最上部ティッカー用コンテキスト（追加DB往復ゼロで一括算出）
@@ -2942,6 +2954,7 @@ app.get("/schedule", async (c) => {
           .select({
             attendanceStatusConfig: teams.attendanceStatusConfig,
             scheduleDefaultTimes: teams.scheduleDefaultTimes,
+            rolePermissionsJson: teams.rolePermissionsJson,
           })
           .from(teams)
           .where(eq(teams.id, teamId))
@@ -2998,6 +3011,10 @@ app.get("/schedule", async (c) => {
     ]);
 
     const schedTodayKey = getTodayJstDateKey();
+    const schedRoleDefinitions = parseTeamRoleDefinitions(
+      teamConfigRow?.rolePermissionsJson,
+      null
+    );
     const schedRosterPlayerInputs = teamPlayerRows.map((p) => ({
       ...p,
       conditionPeriods: schedConditionPeriodsMap.get(p.id) || [],
@@ -3013,6 +3030,7 @@ app.get("/schedule", async (c) => {
         relations: teamRelationsRows,
         dateKey,
         todayKey: schedTodayKey,
+        roleDefinitions: schedRoleDefinitions,
       });
       schedRostersByDateCache.set(cacheKey, computed);
       return computed;
@@ -3242,6 +3260,7 @@ app.get("/schedule", async (c) => {
       callerUserName: (userName || authUserName || "").trim(),
       canManagePlayers: false,
       todayKey: schedTodayKey,
+      roleDefinitions: schedRoleDefinitions,
     });
 
     return c.json({
@@ -3497,6 +3516,7 @@ app.get("/attendance-matrix", async (c) => {
             memberSortOrder: teams.memberSortOrder,
             attendanceStatusConfig: teams.attendanceStatusConfig,
             memberSubLabels: teams.memberSubLabels,
+            rolePermissionsJson: teams.rolePermissionsJson,
           })
           .from(teams)
           .where(eq(teams.id, teamId))
@@ -3788,6 +3808,11 @@ app.get("/attendance-matrix", async (c) => {
       conditionStatus?: "active" | "on_leave";
     }
 
+    const matrixRoleDefinitions = parseTeamRoleDefinitions(
+      teamRecord?.rolePermissionsJson,
+      null
+    );
+
     const mothersList: MatrixAdultRosterItem[] = [];
     const fathersList: MatrixAdultRosterItem[] = [];
     const staffList: MatrixAdultRosterItem[] = [];
@@ -3805,45 +3830,32 @@ app.get("/attendance-matrix", async (c) => {
           (cid) => formattedPlayerById.get(cid)?.conditionStatus === "on_leave"
         );
 
-      const hasFatherKeyword =
-        name.includes("父") ||
-        name.includes("パパ") ||
-        name.includes("夫") ||
-        name.includes("お父さん") ||
-        name.includes("守"); // 💡 佐藤守様等の男性名や父表記に対応
-      void hasFatherKeyword;
-      const hasMotherKeyword =
-        name.includes("母") ||
-        name.includes("ママ") ||
-        name.includes("妻") ||
-        name.includes("お母さん");
-
-      const isManagerOrAdmin = m.role === "manager" || m.role === "admin";
-      const isScorerOrCoach = m.role === "coach" || m.role === "scorer" || m.role === "umpire";
-      const isStaffKeyword = name.includes("監督") || name.includes("コーチ") || name.includes("代表");
-      const isStaffExplicit = m.memberType === "staff" || isStaffKeyword;
-      const isParentExplicit = m.memberType === "parent" || hasKids;
-
-      // 👔 指導者・スタッフ判定（純粋なスタッフ、またはIT管理者・役員）
-      const shouldIncludeInStaff = isStaffExplicit || isScorerOrCoach || isManagerOrAdmin;
-
-      // 👪 保護者判定（保護者区分、子どもがいる、または純粋な指導者でない管理者）
-      const shouldIncludeInParent = isParentExplicit || (!isStaffKeyword && !isScorerOrCoach);
+      const affiliation = resolveAdultMemberGroupAffiliation({
+        role: m.role,
+        subRoles: m.subRoles,
+        memberType: m.memberType,
+        name,
+        hasKids,
+        roleDefinitions: matrixRoleDefinitions,
+      });
 
       // 指導者・スタッフリストへの登録
-      if (shouldIncludeInStaff) {
-        const roleLabel = name.includes("監督")
+      if (affiliation.includeInStaff) {
+        const effectiveStaffRoleKey =
+          affiliation.staffRoleKeys.length > 0
+            ? resolvePrimaryStaffRoleKey(
+                affiliation.staffRoleKeys,
+                matrixRoleDefinitions
+              )
+            : null;
+        const roleLabel = effectiveStaffRoleKey
+          ? resolveRoleLabel(effectiveStaffRoleKey, matrixRoleDefinitions)
+          : name.includes("監督")
           ? "監督"
           : name.includes("コーチ")
           ? "コーチ"
           : name.includes("代表")
           ? "代表"
-          : isManagerOrAdmin
-          ? "IT管理者"
-          : m.role === "scorer"
-          ? "スコアラー"
-          : m.role === "umpire"
-          ? "審判"
           : "スタッフ";
         staffList.push({
           id: m.id,
@@ -3854,19 +3866,12 @@ app.get("/attendance-matrix", async (c) => {
       }
 
       // 保護者リストへの登録（母・父・その他の保護者）
-      if (shouldIncludeInParent) {
-        const adminTag = isManagerOrAdmin ? " (IT管理者)" : "";
-        const isMother =
-          m.memberType === "mother" ||
-          m.role === "mother" ||
-          (typeof m.subRoles === "string" && m.subRoles.toLowerCase().includes("mother")) ||
-          hasMotherKeyword;
-
-        if (isMother) {
+      if (affiliation.includeInParent) {
+        if (affiliation.isMother) {
           mothersList.push({
             id: m.id,
             name: name,
-            subText: (hasKids ? `${kidsName}の母` : "保護者(母)") + adminTag,
+            subText: hasKids ? `${kidsName}の母` : "保護者(母)",
             groupType: "mother",
             linkedChildIds,
             conditionStatus: isAllKidsOnLeaveToday ? "on_leave" : "active",
@@ -3876,7 +3881,7 @@ app.get("/attendance-matrix", async (c) => {
           fathersList.push({
             id: m.id,
             name: name,
-            subText: (hasKids ? `${kidsName}の父` : "保護者(父)") + adminTag,
+            subText: hasKids ? `${kidsName}の父` : "保護者(父)",
             groupType: "father",
             linkedChildIds,
             conditionStatus: isAllKidsOnLeaveToday ? "on_leave" : "active",
@@ -4701,8 +4706,13 @@ app.get("/my-family", async (c) => {
       });
     }
 
-    // 1. チーム全体の親子関係一覧 ＆ 在籍選手一覧 ＆ 休部/故障期間マップを並列取得
-    const [allRelations, familyAllPlayers, familyConditionPeriodsMap] = await Promise.all([
+    // 1. チーム全体の親子関係一覧 ＆ 在籍選手一覧 ＆ 休部/故障期間マップ ＆ ロール定義を並列取得
+    const [
+      allRelations,
+      familyAllPlayers,
+      familyConditionPeriodsMap,
+      myFamilyTeamRow,
+    ] = await Promise.all([
       db
         .select({
           id: parentChildRelations.id,
@@ -4730,6 +4740,11 @@ app.get("/my-family", async (c) => {
         .where(eq(players.teamId, teamId))
         .all(),
       loadTeamPlayerConditionPeriodsMap(c.env.DB, teamId),
+      db
+        .select({ rolePermissionsJson: teams.rolePermissionsJson })
+        .from(teams)
+        .where(eq(teams.id, teamId))
+        .get(),
     ]);
 
     // 2. チームメンバーから保護者レコードを特定（account双方向連携 & 安全な名前照合）
@@ -4973,13 +4988,31 @@ app.get("/my-family", async (c) => {
       }
     }
 
+    const myFamilyRoleDefs = parseTeamRoleDefinitions(
+      myFamilyTeamRow?.rolePermissionsJson,
+      null
+    );
+    const memberSubRoles = member ? parseMemberSubRoles(member.subRoles) : [];
+    const memberAffiliation = member
+      ? resolveAdultMemberGroupAffiliation({
+          role: member.role,
+          subRoles: memberSubRoles,
+          memberType: member.memberType,
+          name: member.name,
+          hasKids: childrenList.length > 0,
+          roleDefinitions: myFamilyRoleDefs,
+        })
+      : null;
+
     return c.json({
       success: true,
       isParent: true,
       memberId: member?.id || null,
       memberName: member?.name || null,
       memberRole: member?.role || null,
+      memberSubRoles,
       memberType: member?.memberType || null,
+      memberGroupType: memberAffiliation?.primaryGroup || "parent",
       isAttendanceTarget: member ? isMemberAttendanceTarget(member) : true,
       children: childrenList,
       attendances: childAttMap,
@@ -5975,7 +6008,7 @@ app.get("/match-ops-context", async (c) => {
     await ensureEventColumns(c.env.DB);
     const targetDateKey = extractDateKey(matchDate);
 
-    const [allMembers, familyRows, teamEvents, authSession] = await Promise.all([
+    const [allMembers, familyRows, teamEvents, authSession, opsTeamRow] = await Promise.all([
       db.select().from(teamMembers).where(eq(teamMembers.teamId, teamId)).all(),
       db
         .select({
@@ -5999,7 +6032,18 @@ app.get("/match-ops-context", async (c) => {
       getAuth(c.env.DB, c.env)
         .api.getSession({ headers: c.req.raw.headers })
         .catch(() => null),
+      db
+        .select({ rolePermissionsJson: teams.rolePermissionsJson })
+        .from(teams)
+        .where(eq(teams.id, teamId))
+        .get(),
     ]);
+
+    const opsRoleDefinitions = parseTeamRoleDefinitions(
+      opsTeamRow?.rolePermissionsJson,
+      null
+    );
+    const hasKidsMemberIds = new Set(familyRows.map((r) => r.parentId));
 
     // 1. 大人メンバー一覧（保護者・指導者・スタッフ）を重複排除・ソートして整形
     const activeAdultsRaw = allMembers.filter(
@@ -6030,12 +6074,18 @@ app.get("/match-ops-context", async (c) => {
         const rawName = (m.name || "").trim();
         const mType = m.memberType || "guardian";
         const mRole = m.role || "member";
+        const affiliation = resolveAdultMemberGroupAffiliation({
+          role: mRole,
+          subRoles: m.subRoles,
+          memberType: mType,
+          name: rawName,
+          hasKids: hasKidsMemberIds.has(m.id),
+          roleDefinitions: opsRoleDefinitions,
+        });
         const isFatherOrStaff =
-          mType === "staff" ||
-          mRole === "owner" ||
-          mRole === "admin" ||
-          mRole === "coach" ||
-          hasFatherRoleTag(rawName);
+          affiliation.includeInStaff ||
+          (affiliation.includeInParent && !affiliation.isMother) ||
+          (!affiliation.hasAdminRole && hasFatherRoleTag(rawName));
         return {
           id: m.id,
           name: rawName,

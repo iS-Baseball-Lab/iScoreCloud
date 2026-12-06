@@ -3,6 +3,10 @@ import {
   resolveEffectivePlayerConditionOnDate,
   type PlayerConditionPeriod,
 } from "@/lib/liff/player-condition";
+import {
+  resolveAdultMemberGroupAffiliation,
+  type TeamRoleDefinition,
+} from "@/lib/roles";
 
 export type AttendanceGroupKey = "player" | "mother" | "father" | "staff";
 export type NormalizedAttendanceBucket =
@@ -417,6 +421,7 @@ export function classifyTeamAttendanceRosters(params: {
   relations: RosterParentChildRow[];
   dateKey?: string | null;
   todayKey?: string;
+  roleDefinitions?: ReadonlyArray<TeamRoleDefinition> | null;
 }): ClassifiedTeamAttendanceRosters {
   const onLeavePlayerIds = new Set<string>();
   const onLeaveMotherIds = new Set<string>();
@@ -482,41 +487,29 @@ export function classifyTeamAttendanceRosters(params: {
     const hasKids = linkedChildIds.length > 0;
     const isAllKidsOnLeave =
       hasKids && linkedChildIds.every((cid) => onLeavePlayerIds.has(cid));
-    const hasMotherKeyword =
-      name.includes("母") ||
-      name.includes("ママ") ||
-      name.includes("妻") ||
-      name.includes("お母さん");
 
-    const isManagerOrAdmin = m.role === "manager" || m.role === "admin";
-    const isScorerOrCoach = m.role === "coach" || m.role === "scorer" || m.role === "umpire";
-    const isStaffKeyword =
-      name.includes("監督") || name.includes("コーチ") || name.includes("代表");
-    const isStaffExplicit = m.memberType === "staff" || isStaffKeyword;
-    const isParentExplicit = m.memberType === "parent" || hasKids;
+    const affiliation = resolveAdultMemberGroupAffiliation({
+      role: m.role,
+      subRoles: m.subRoles,
+      memberType: m.memberType,
+      name,
+      hasKids,
+      roleDefinitions: params.roleDefinitions,
+    });
 
-    const shouldIncludeInStaff = isStaffExplicit || isScorerOrCoach || isManagerOrAdmin;
-    const shouldIncludeInParent = isParentExplicit || (!isStaffKeyword && !isScorerOrCoach);
-
-    if (shouldIncludeInStaff) {
+    if (affiliation.includeInStaff) {
       staffIds.push(m.id);
     }
 
-    if (shouldIncludeInParent) {
-      const isMother =
-        m.memberType === "mother" ||
-        m.role === "mother" ||
-        (typeof m.subRoles === "string" && m.subRoles.toLowerCase().includes("mother")) ||
-        hasMotherKeyword;
-
+    if (affiliation.includeInParent) {
       if (isAllKidsOnLeave) {
         onLeaveMemberIds.add(m.id);
-        if (isMother) {
+        if (affiliation.isMother) {
           onLeaveMotherIds.add(m.id);
         } else {
           onLeaveFatherIds.add(m.id);
         }
-      } else if (isMother) {
+      } else if (affiliation.isMother) {
         motherIds.push(m.id);
       } else {
         fatherIds.push(m.id);

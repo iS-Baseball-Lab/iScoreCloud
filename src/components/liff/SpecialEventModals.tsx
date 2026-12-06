@@ -1521,7 +1521,11 @@ export function CreateOrEditSpecialEventModal({
                       type="button"
                       onClick={() => {
                         const staffIds = viewerCandidates
-                          .filter((c) => c.memberType === "staff")
+                          .filter((c) =>
+                            typeof c.isStaff === "boolean"
+                              ? c.isStaff
+                              : c.memberType === "staff"
+                          )
                           .map((c) => c.memberId);
                         setResultViewerMemberIds((prev) =>
                           Array.from(new Set([...prev, ...staffIds]))

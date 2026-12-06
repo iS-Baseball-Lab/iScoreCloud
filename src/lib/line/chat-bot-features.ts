@@ -39,6 +39,7 @@ import {
   resolveJstClockParts,
 } from "@/lib/line/weekend-reminder";
 import { loadTeamPlayerConditionPeriodsMap } from "@/lib/player-roster-cleanup";
+import { parseTeamRoleDefinitions } from "@/lib/roles";
 import type { WorkerEnv } from "@/types/api";
 import {
   buildAccentBar,
@@ -75,6 +76,7 @@ import {
 } from "./chat-bot-shared";
 
 const {
+  teams,
   events,
   matches,
   venues,
@@ -1711,8 +1713,13 @@ async function loadTeamNoticesForChat(params: {
   const db = drizzle(d1, { schema });
   const todayKey = resolveJstClockParts(now).isoDate;
 
-  const [noticeRows, readRows, memberRows, playerRows, relationRows, periodsByPlayer] =
+  const [teamRow, noticeRows, readRows, memberRows, playerRows, relationRows, periodsByPlayer] =
     await Promise.all([
+      db
+        .select({ rolePermissionsJson: teams.rolePermissionsJson })
+        .from(teams)
+        .where(eq(teams.id, teamId))
+        .get(),
       db
         .select()
         .from(teamNotices)
@@ -1768,6 +1775,11 @@ async function loadTeamNoticesForChat(params: {
     conditionPeriods: periodsByPlayer.get(p.id) || [],
   }));
 
+  const roleDefinitions = parseTeamRoleDefinitions(
+    teamRow?.rolePermissionsJson,
+    null
+  );
+
   const roster = buildTeamNoticeRecipients({
     teamMembers: memberRows,
     players: enrichedPlayers,
@@ -1775,6 +1787,7 @@ async function loadTeamNoticesForChat(params: {
     candidateUserIds,
     callerPrimaryUserId: candidateUserIds[0],
     todayKey,
+    roleDefinitions,
   });
 
   const items = buildNoticeDetailItemsFromRaw({

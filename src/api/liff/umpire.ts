@@ -39,6 +39,7 @@ import {
   type UmpireMemberCategoryKey,
 } from "@/lib/liff/umpire-schema";
 import { ensureAllSchemasOnce } from "@/lib/db-helper";
+import { parseTeamRoleDefinitions } from "@/lib/roles";
 import {
   isDemoEntityId,
   isDemoTeamId,
@@ -324,6 +325,10 @@ liffUmpireRouter.get("/", async (c) => {
     const umpireSettings = parseTeamUmpireSettings(
       teamRows[0]?.umpireSettingsJson
     );
+    const teamRoleDefinitions = parseTeamRoleDefinitions(
+      teamRows[0]?.rolePermissionsJson,
+      null
+    );
     const skillRowByMemberId = new Map(
       skillRows.map((row) => [row.memberId, row])
     );
@@ -387,6 +392,7 @@ liffUmpireRouter.get("/", async (c) => {
         subLabel: subLabelsMap[m.id] || null,
         hasKids: children.length > 0,
         categoryOverride: savedSkillRow?.memberCategory || null,
+        roleDefinitions: teamRoleDefinitions,
       });
 
       if (m.userId) representedPlayerUserIds.add(m.userId);

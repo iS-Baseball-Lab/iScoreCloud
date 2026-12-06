@@ -88,6 +88,7 @@ export interface CallerTeamAccess {
   mutableTeamIds: Set<string>;
   teamRoles: Map<string, TeamRoleGrant>;
   teamsByOrgId?: ReadonlyMap<string, readonly string[]>;
+  getTeamRoleDefinitions?: (teamId: string) => TeamRoleDefinition[] | undefined;
   canAccessTeam: (teamId: string | null | undefined) => boolean;
   canManageTeamId: (teamId: string | null | undefined) => boolean;
   canManageOpsForTeam: (teamId: string | null | undefined) => boolean;
@@ -1010,6 +1011,7 @@ async function computeCallerTeamAccess(
   const mutableTeamIds = new Set<string>();
   const teamRoles = new Map<string, TeamRoleGrant>();
   const teamsByOrgId = new Map<string, string[]>();
+  const roleDefsByTeamId = new Map<string, TeamRoleDefinition[]>();
   let isSystemAdmin = sessionUser?.role === "SYSTEM_ADMIN";
 
   const grantAllTeamPermissions = (tid: string) => {
@@ -1136,7 +1138,6 @@ async function computeCallerTeamAccess(
     for (const t of relevantTeamsRows) mergedTeamsMap.set(t.id, t);
 
     const teamOrgById = new Map<string, string | null>();
-    const roleDefsByTeamId = new Map<string, TeamRoleDefinition[]>();
     for (const t of mergedTeamsMap.values()) {
       teamOrgById.set(t.id, t.organizationId);
       roleDefsByTeamId.set(
@@ -1311,6 +1312,7 @@ async function computeCallerTeamAccess(
     mutableTeamIds,
     teamRoles,
     teamsByOrgId,
+    getTeamRoleDefinitions: (tid: string) => roleDefsByTeamId.get(tid),
     canAccessTeam,
     canManageTeamId,
     canManageOpsForTeam,

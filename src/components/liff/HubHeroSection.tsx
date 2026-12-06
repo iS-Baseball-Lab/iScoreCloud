@@ -51,6 +51,7 @@ import {
   type PlayerConditionPeriod,
   type PlayerConditionStatus,
 } from "@/lib/liff/player-condition";
+import { resolveAdultMemberGroupAffiliation } from "@/lib/roles";
 
 export interface HubActivityGroupItem {
   id: string;
@@ -146,7 +147,9 @@ interface MyFamilyApiResponse {
   memberId?: string | null;
   memberName?: string | null;
   memberRole?: string | null;
+  memberSubRoles?: string[];
   memberType?: string | null;
+  memberGroupType?: "staff" | "parent" | "none";
   isAttendanceTarget?: boolean;
   children?: FamilyChildItem[];
   attendances?: Record<string, Record<string, "present" | "absent" | "pending" | "late">>;
@@ -217,9 +220,17 @@ function hydrateFamilyStateFromJson(
   }
 
   const resolvedRole: "parent" | "staff" =
-    json.memberType === "staff" ||
-    json.memberRole === "admin" ||
-    json.memberRole === "coach"
+    json.memberGroupType === "staff"
+      ? "staff"
+      : json.memberGroupType
+      ? "parent"
+      : resolveAdultMemberGroupAffiliation({
+          role: json.memberRole,
+          subRoles: json.memberSubRoles,
+          memberType: json.memberType,
+          name: json.memberName,
+          hasKids: Array.isArray(json.children) && json.children.length > 0,
+        }).primaryGroup === "staff"
       ? "staff"
       : "parent";
 

@@ -25,6 +25,7 @@ import {
   resolveJstClockParts,
 } from "@/lib/line/weekend-reminder";
 import { loadTeamPlayerConditionPeriodsMap } from "@/lib/player-roster-cleanup";
+import { parseTeamRoleDefinitions } from "@/lib/roles";
 import { expandLinkedUserIds } from "@/lib/team-access";
 import { sortMultiOrgTeamsForSwitcher } from "@/lib/liff/squad-sort";
 import {
@@ -1777,6 +1778,7 @@ async function loadDirectChatTeamSnapshot(params: {
       .select({
         id: teams.id,
         attendanceStatusConfig: teams.attendanceStatusConfig,
+        rolePermissionsJson: teams.rolePermissionsJson,
       })
       .from(teams)
       .where(eq(teams.id, team.id))
@@ -1882,12 +1884,18 @@ async function loadDirectChatTeamSnapshot(params: {
   }));
   const enrichedMembers: RosterTeamMemberRow[] = rosterMembersRaw;
 
+  const chatRoleDefinitions = parseTeamRoleDefinitions(
+    teamConfigRow.rolePermissionsJson,
+    null
+  );
+
   const baseRoster = classifyTeamAttendanceRosters({
     players: enrichedPlayers,
     teamMembers: enrichedMembers,
     relations: relationsRaw,
     dateKey: todayClock.isoDate,
     todayKey: todayClock.isoDate,
+    roleDefinitions: chatRoleDefinitions,
   });
 
   const playerById = new Map(rosterPlayersRaw.map((p) => [p.id, p]));
@@ -1958,6 +1966,7 @@ async function loadDirectChatTeamSnapshot(params: {
       relations: relationsRaw,
       dateKey: dt.isoDate,
       todayKey: todayClock.isoDate,
+      roleDefinitions: chatRoleDefinitions,
     });
     const evAtts = attRows.filter((a) => a.eventId === ev.id);
     const { groupAttendCount } = computeEventGroupAttendance(evRoster, evAtts);

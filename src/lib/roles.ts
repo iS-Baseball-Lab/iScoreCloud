@@ -1010,3 +1010,412 @@ export const canViewInternalData = (
 ): boolean => {
   return evaluateEffectiveRolePermissions(role, subRoles, definitions).canMutate;
 };
+
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// 💡 出欠グループ / スタッフ・保護者区分 共通判定ヘルパー
+// - IT管理者 (admin) 単体は「スタッフ」に含めない
+// - 兼任ロールにスタッフ系があれば「スタッフ」、保護者系があれば「保護者」
+// - 両方兼任している場合は実効権限数の多い方（同数時は権限重要度・優先度）を採用
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+export const STAFF_BUILTIN_ROLE_KEYS: ReadonlySet<string> = new Set<string>([
+  ROLES.MANAGER,
+  ROLES.COACH,
+  ROLES.SCORER,
+  ROLES.UMPIRE,
+  ROLES.STAFF,
+  "owner",
+]);
+
+export function parseMemberSubRoles(
+  raw?: string | readonly string[] | null
+): string[] {
+  if (!raw) return [];
+  const items: string[] = [];
+  if (Array.isArray(raw)) {
+    for (const entry of raw) {
+      if (typeof entry === "string") items.push(entry);
+    }
+  } else if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) return [];
+    let parsedArray: unknown = null;
+    if (trimmed.startsWith("[")) {
+      try {
+        parsedArray = JSON.parse(trimmed);
+      } catch {
+        parsedArray = null;
+      }
+    }
+    if (Array.isArray(parsedArray)) {
+      for (const entry of parsedArray) {
+        if (typeof entry === "string") items.push(entry);
+      }
+    } else {
+      for (const part of trimmed.split(",")) {
+        items.push(part);
+      }
+    }
+  }
+
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of items) {
+    const clean = item.trim().toLowerCase();
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+  }
+  return out;
+}
+
+export function isStaffCategoryRoleKey(
+  roleKey: string,
+  roleDefinitions?: ReadonlyArray<TeamRoleDefinition> | null
+): boolean {
+  const clean = roleKey.trim().toLowerCase();
+  if (
+    !clean ||
+    clean === ROLES.ADMIN ||
+    clean === ROLES.PENDING ||
+    clean === ROLES.PARENT ||
+    clean === ROLES.PLAYER ||
+    clean === ROLES.VIEWER ||
+    clean === "mother" ||
+    clean === "father"
+  ) {
+    return false;
+  }
+  if (STAFF_BUILTIN_ROLE_KEYS.has(clean)) {
+    return true;
+  }
+  if (roleDefinitions && roleDefinitions.length > 0) {
+    const def = roleDefinitions.find((d) => d.role.toLowerCase() === clean);
+    if (def && !def.isBuiltin) {
+      return (
+        def.permissions.canManageTeam ||
+        def.permissions.canManageOps ||
+        def.permissions.canManagePlayers ||
+        def.permissions.canEditScore
+      );
+    }
+  }
+  return false;
+}
+
+export function isParentCategoryRoleKey(roleKey: string): boolean {
+  const clean = roleKey.trim().toLowerCase();
+  return clean === ROLES.PARENT || clean === "mother" || clean === "father";
+}
+
+export function countEnabledRolePermissions(perms: RolePermissions): number {
+  let count = 0;
+  if (perms.canManageTeam) count += 1;
+  if (perms.canManageOps) count += 1;
+  if (perms.canManagePlayers) count += 1;
+  if (perms.canEditScore) count += 1;
+  if (perms.canEditSchedule) count += 1;
+  if (perms.canEditCarpool) count += 1;
+  if (perms.canMutate) count += 1;
+  return count;
+}
+
+export function computeRolePermissionsWeight(perms: RolePermissions): number {
+  return (
+    (perms.canManageTeam ? 64 : 0) +
+    (perms.canManageOps ? 32 : 0) +
+    (perms.canManagePlayers ? 16 : 0) +
+    (perms.canEditScore ? 8 : 0) +
+    (perms.canEditSchedule ? 4 : 0) +
+    (perms.canEditCarpool ? 2 : 0) +
+    (perms.canMutate ? 1 : 0)
+  );
+}
+
+export function compareStaffVsParentPermissions(
+  staffRoleKeys: readonly string[],
+  parentRoleKeys: readonly string[],
+  roleDefinitions?: ReadonlyArray<TeamRoleDefinition> | null
+): "staff" | "parent" {
+  const defs =
+    roleDefinitions && roleDefinitions.length > 0
+      ? roleDefinitions
+      : parseTeamRoleDefinitions(null, null);
+
+  const staffPerms =
+    staffRoleKeys.length > 0
+      ? evaluateEffectiveRolePermissions(
+          staffRoleKeys[0],
+          staffRoleKeys.slice(1),
+          defs
+        )
+      : EMPTY_ROLE_PERMISSIONS;
+
+  const parentPerms =
+    parentRoleKeys.length > 0
+      ? evaluateEffectiveRolePermissions(
+          parentRoleKeys[0],
+          parentRoleKeys.slice(1),
+          defs
+        )
+      : EMPTY_ROLE_PERMISSIONS;
+
+  const staffCount = countEnabledRolePermissions(staffPerms);
+  const parentCount = countEnabledRolePermissions(parentPerms);
+  if (staffCount !== parentCount) {
+    return staffCount > parentCount ? "staff" : "parent";
+  }
+
+  const staffWeight = computeRolePermissionsWeight(staffPerms);
+  const parentWeight = computeRolePermissionsWeight(parentPerms);
+  if (staffWeight !== parentWeight) {
+    return staffWeight > parentWeight ? "staff" : "parent";
+  }
+
+  const priorityByKey = new Map<string, number>();
+  for (const d of defs) {
+    priorityByKey.set(d.role.toLowerCase(), d.priority);
+  }
+  const minPriority = (keys: readonly string[]) => {
+    let best = 99;
+    for (const k of keys) {
+      const p = priorityByKey.get(k.toLowerCase()) ?? 99;
+      if (p < best) best = p;
+    }
+    return best;
+  };
+  const staffPriority = minPriority(staffRoleKeys);
+  const parentPriority = minPriority(parentRoleKeys);
+  if (staffPriority !== parentPriority) {
+    return staffPriority < parentPriority ? "staff" : "parent";
+  }
+
+  return "staff";
+}
+
+export function resolvePrimaryStaffRoleKey(
+  staffRoleKeys: readonly string[],
+  roleDefinitions?: ReadonlyArray<TeamRoleDefinition> | null
+): string {
+  if (staffRoleKeys.length === 0) return ROLES.STAFF;
+  const defs =
+    roleDefinitions && roleDefinitions.length > 0
+      ? roleDefinitions
+      : parseTeamRoleDefinitions(null, null);
+  const priorityByKey = new Map<string, number>();
+  for (const d of defs) {
+    priorityByKey.set(d.role.toLowerCase(), d.priority);
+  }
+  let bestKey = staffRoleKeys[0]!;
+  let bestPriority = priorityByKey.get(bestKey.toLowerCase()) ?? 99;
+  for (let i = 1; i < staffRoleKeys.length; i += 1) {
+    const candidate = staffRoleKeys[i]!;
+    const p = priorityByKey.get(candidate.toLowerCase()) ?? 99;
+    if (p < bestPriority) {
+      bestPriority = p;
+      bestKey = candidate;
+    }
+  }
+  return bestKey;
+}
+
+export interface AdultMemberGroupAffiliationInput {
+  role?: string | null;
+  subRoles?: string | readonly string[] | null;
+  memberType?: string | null;
+  name?: string | null;
+  hasKids?: boolean;
+  roleDefinitions?: ReadonlyArray<TeamRoleDefinition> | null;
+}
+
+export interface AdultMemberGroupAffiliation {
+  hasAdminRole: boolean;
+  staffRoleKeys: string[];
+  parentRoleKeys: string[];
+  includeInStaff: boolean;
+  includeInParent: boolean;
+  primaryGroup: "staff" | "parent" | "none";
+  isMother: boolean;
+}
+
+export function resolveAdultMemberGroupAffiliation(
+  input: AdultMemberGroupAffiliationInput
+): AdultMemberGroupAffiliation {
+  const defs =
+    input.roleDefinitions && input.roleDefinitions.length > 0
+      ? input.roleDefinitions
+      : parseTeamRoleDefinitions(null, null);
+
+  const primary = (input.role || "").trim().toLowerCase();
+  const subs = parseMemberSubRoles(input.subRoles);
+  const allAssignedKeys: string[] = [];
+  const seenKeys = new Set<string>();
+  if (primary) {
+    allAssignedKeys.push(primary);
+    seenKeys.add(primary);
+  }
+  for (const sr of subs) {
+    if (!seenKeys.has(sr)) {
+      seenKeys.add(sr);
+      allAssignedKeys.push(sr);
+    }
+  }
+
+  const hasAdminRole = seenKeys.has(ROLES.ADMIN);
+  const nonAdminKeys = allAssignedKeys.filter((k) => k !== ROLES.ADMIN);
+  const staffRoleKeys = nonAdminKeys.filter((k) =>
+    isStaffCategoryRoleKey(k, defs)
+  );
+  const parentRoleKeys = nonAdminKeys.filter((k) =>
+    isParentCategoryRoleKey(k)
+  );
+
+  const name = (input.name || "").trim();
+  const memberType = (input.memberType || "").trim().toLowerCase();
+  const hasKids = Boolean(input.hasKids);
+
+  if (
+    memberType === "player" ||
+    primary === ROLES.PLAYER ||
+    primary === ROLES.VIEWER ||
+    primary === ROLES.PENDING
+  ) {
+    return {
+      hasAdminRole,
+      staffRoleKeys: [],
+      parentRoleKeys: [],
+      includeInStaff: false,
+      includeInParent: false,
+      primaryGroup: "none",
+      isMother: false,
+    };
+  }
+
+  const hasMotherKeyword =
+    name.includes("母") ||
+    name.includes("ママ") ||
+    name.includes("妻") ||
+    name.includes("お母さん");
+  const hasFatherKeyword =
+    name.includes("父") ||
+    name.includes("パパ") ||
+    name.includes("夫") ||
+    name.includes("お父さん");
+
+  const isMother =
+    memberType === "mother" ||
+    primary === "mother" ||
+    subs.includes("mother") ||
+    hasMotherKeyword;
+
+  // IT管理者 (admin) を主役職または兼務ロールに持つ場合：
+  // - admin 単体はスタッフにも保護者にも入れない（お子様紐付けがある場合のみ保護者）
+  // - スタッフ系兼務のみ → スタッフ
+  // - 保護者系兼務のみ → 保護者
+  // - 両方兼務 → 実効権限が多い方（1グループのみ所属）
+  if (hasAdminRole) {
+    const hasStaffSide = staffRoleKeys.length > 0;
+    const hasParentSide = parentRoleKeys.length > 0;
+
+    if (hasStaffSide && hasParentSide) {
+      const winner = compareStaffVsParentPermissions(
+        staffRoleKeys,
+        parentRoleKeys,
+        defs
+      );
+      return {
+        hasAdminRole: true,
+        staffRoleKeys,
+        parentRoleKeys,
+        includeInStaff: winner === "staff",
+        includeInParent: winner === "parent",
+        primaryGroup: winner,
+        isMother,
+      };
+    }
+
+    if (hasStaffSide) {
+      return {
+        hasAdminRole: true,
+        staffRoleKeys,
+        parentRoleKeys,
+        includeInStaff: true,
+        includeInParent: false,
+        primaryGroup: "staff",
+        isMother,
+      };
+    }
+
+    if (hasParentSide || hasKids) {
+      return {
+        hasAdminRole: true,
+        staffRoleKeys,
+        parentRoleKeys,
+        includeInStaff: false,
+        includeInParent: true,
+        primaryGroup: "parent",
+        isMother,
+      };
+    }
+
+    return {
+      hasAdminRole: true,
+      staffRoleKeys,
+      parentRoleKeys,
+      includeInStaff: false,
+      includeInParent: false,
+      primaryGroup: "none",
+      isMother,
+    };
+  }
+
+  // 非 IT管理者メンバーの従来互換判定
+  const hasStaffNameKeyword =
+    name.includes("監督") || name.includes("コーチ") || name.includes("代表");
+  const isStaffByTypeOrKeyword =
+    memberType === "staff" || hasStaffNameKeyword;
+  const includeInStaff = staffRoleKeys.length > 0 || isStaffByTypeOrKeyword;
+
+  const isExplicitParent =
+    parentRoleKeys.length > 0 ||
+    memberType === "parent" ||
+    memberType === "mother" ||
+    hasKids ||
+    hasMotherKeyword ||
+    hasFatherKeyword;
+  const includeInParent =
+    isExplicitParent ||
+    (!hasStaffNameKeyword &&
+      staffRoleKeys.length === 0 &&
+      memberType !== "staff" &&
+      memberType !== "other");
+
+  let primaryGroup: "staff" | "parent" | "none" = "none";
+  if (includeInStaff && includeInParent) {
+    if (staffRoleKeys.length > 0 && parentRoleKeys.length > 0) {
+      primaryGroup = compareStaffVsParentPermissions(
+        staffRoleKeys,
+        parentRoleKeys,
+        defs
+      );
+    } else if (staffRoleKeys.length > 0 || isStaffByTypeOrKeyword) {
+      primaryGroup = "staff";
+    } else {
+      primaryGroup = "parent";
+    }
+  } else if (includeInStaff) {
+    primaryGroup = "staff";
+  } else if (includeInParent) {
+    primaryGroup = "parent";
+  }
+
+  return {
+    hasAdminRole: false,
+    staffRoleKeys,
+    parentRoleKeys,
+    includeInStaff,
+    includeInParent,
+    primaryGroup,
+    isMother,
+  };
+}

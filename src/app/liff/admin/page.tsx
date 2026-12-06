@@ -772,7 +772,9 @@ function LiffAdminDashboardContent() {
     setFormName(m.name);
     setFormKana(m.nameKana || "");
     setFormMemberType(
-      m.memberType === "staff" || m.memberType === "player"
+      m.memberType === "staff" ||
+        m.memberType === "player" ||
+        m.memberType === "other"
         ? m.memberType
         : "parent"
     );
@@ -3645,6 +3647,10 @@ function LiffAdminDashboardContent() {
                         val === "staff"
                       ) {
                         setFormMemberType("staff");
+                      } else if (val === "admin") {
+                        if (!editingMember) {
+                          setFormMemberType("other");
+                        }
                       } else if (val === "umpire") {
                         if (!editingMember) {
                           setFormMemberType("staff");
@@ -3710,6 +3716,11 @@ function LiffAdminDashboardContent() {
                         );
                       })}
                   </div>
+                  {(formRole === "admin" || formSubRoles.includes("admin")) && (
+                    <div className="bg-amber-500/10 border border-amber-500/30 text-amber-900 dark:text-amber-200 rounded-xl px-2.5 py-2 text-[10.5px] font-bold leading-relaxed">
+                      ※ IT管理者単体は出欠表・名簿等の「スタッフ」には含まれません。兼任ロールにスタッフ系があれば「スタッフ」、保護者があれば「保護者」、両方が入っている場合は権限が多い方のグループへ自動分類されます。
+                    </div>
+                  )}
                 </div>
 
                 {/* 実効権限のリアルタイム合算プレビュー */}
@@ -3765,6 +3776,7 @@ function LiffAdminDashboardContent() {
                         { value: "parent", label: "保護者" },
                         { value: "staff", label: "指導者・スタッフ" },
                         { value: "player", label: "選手本人" },
+                        { value: "other", label: "その他（IT管理者・役員等）" },
                       ]}
                       title="名簿区分を選択"
                       accent="slate"
