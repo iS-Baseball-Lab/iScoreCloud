@@ -265,6 +265,47 @@ function getHmacSigningKey(secret: string): Promise<CryptoKey> {
   return keyPromise;
 }
 
+/**
+ * 絵文字等のサロゲートペア境界で切断されて孤立サロゲート（lone surrogate）が発生し、
+ * `encodeURIComponent` が `URIError` を投げる事故を防ぐ安全な UTF-16 文字列サニタイザ。
+ */
+export function sanitizeSafeUtf16String(
+  raw: string | null | undefined,
+  maxCodeUnits = 80
+): string {
+  const trimmed = (raw || "").trim();
+  if (!trimmed) return "";
+  const clipped =
+    trimmed.length > maxCodeUnits ? trimmed.slice(0, maxCodeUnits) : trimmed;
+  let out = "";
+  for (let i = 0; i < clipped.length; i++) {
+    const code = clipped.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < clipped.length ? clipped.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += clipped[i] + clipped[i + 1];
+        i++;
+      }
+      // 孤立した高サロゲートは除去
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      // 孤立した低サロゲートは除去
+    } else {
+      out += clipped[i];
+    }
+  }
+  return out;
+}
+
+function safeEncodeHeaderUserName(raw: string | null | undefined): string {
+  const safe = sanitizeSafeUtf16String(raw, 120);
+  if (!safe) return "";
+  try {
+    return encodeURIComponent(safe);
+  } catch {
+    return "";
+  }
+}
+
 async function signLiffSessionProof(
   secret: string,
   params: { uid: string; name?: string; ttlSeconds?: number }
@@ -274,7 +315,7 @@ async function signLiffSessionProof(
     const nowSec = Math.floor(Date.now() / 1000);
     const payload: LiffSessionProofPayload = {
       uid: params.uid,
-      name: (params.name || "").trim().slice(0, 80) || undefined,
+      name: sanitizeSafeUtf16String(params.name, 80) || undefined,
       iat: nowSec,
       exp: nowSec + (params.ttlSeconds ?? LIFF_SESSION_TTL_SECONDS),
     };
@@ -726,8 +767,8 @@ export async function sanitizeIncomingApiRequest(
       mutated = true;
     }
     if (identity.userName) {
-      const encodedName = encodeURIComponent(identity.userName);
-      if (headers.get("x-liff-user-name") !== encodedName) {
+      const encodedName = safeEncodeHeaderUserName(identity.userName);
+      if (encodedName && headers.get("x-liff-user-name") !== encodedName) {
         headers.set("X-Liff-User-Name", encodedName);
         mutated = true;
       }
@@ -757,8 +798,9 @@ export async function sanitizeIncomingApiRequest(
 
   if (url.searchParams.has("userName")) {
     if (identity.userId && identity.userName) {
-      if (url.searchParams.get("userName") !== identity.userName) {
-        url.searchParams.set("userName", identity.userName);
+      const safeName = sanitizeSafeUtf16String(identity.userName, 120);
+      if (safeName && url.searchParams.get("userName") !== safeName) {
+        url.searchParams.set("userName", safeName);
         mutated = true;
       }
     } else if (!identity.userId) {
@@ -785,6 +827,7 @@ export async function sanitizeIncomingApiRequest(
     url.pathname.endsWith("/cover") ||
     contentLength > 262_144;
 
+  let cachedBodyText: string | null = null;
   let rewrittenJsonBody: string | null = null;
   if (
     url.pathname.startsWith("/api/liff/") &&
@@ -795,6 +838,9 @@ export async function sanitizeIncomingApiRequest(
   ) {
     try {
       const rawText = await request.clone().text();
+      if (rawText.length <= 262_144) {
+        cachedBodyText = rawText;
+      }
       const trimmed = rawText.trim();
       if (trimmed.length <= 262_144 && trimmed.startsWith("{")) {
         const parsed: unknown = JSON.parse(trimmed);
@@ -824,12 +870,18 @@ export async function sanitizeIncomingApiRequest(
     };
   }
 
+  const effectiveBodyText =
+    rewrittenJsonBody !== null ? rewrittenJsonBody : cachedBodyText;
+  if (effectiveBodyText !== null) {
+    headers.delete("content-length");
+  }
+
   const baseRewritten =
-    rewrittenJsonBody !== null
+    effectiveBodyText !== null
       ? new Request(url.toString(), {
           method: request.method,
           headers,
-          body: rewrittenJsonBody,
+          body: effectiveBodyText,
           redirect: request.redirect,
         })
       : new Request(new Request(url.toString(), request), { headers });
@@ -1922,8 +1974,16 @@ export function createLiffTeamIsolationMiddleware(options?: {
     }
 
     if (segs[2] === "special-events") {
+      const specialEventNonIdSubroutes = new Set([
+        "resolve-map",
+        "group-rename",
+      ]);
+      const pathSpecialEventId =
+        segs[3] && !specialEventNonIdSubroutes.has(segs[3].trim())
+          ? segs[3].trim()
+          : "";
       const specialEventId =
-        (segs[3] && segs[3].trim()) ||
+        pathSpecialEventId ||
         (c.req.query("specialEventId") || "").trim() ||
         pickStringField(bodyFields, "specialEventId");
       if (specialEventId && !isDemoEntityId(specialEventId)) {

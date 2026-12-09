@@ -54,8 +54,10 @@ import {
 import {
   LIFF_CACHE_INVALIDATED_EVENT,
   fetchLiffJsonSWR,
-  invalidateLiffApiCache,
+  normalizeClientFetchErrorMessage,
   peekLiffApiCache,
+  readJsonResponseSafely,
+  type SafeJsonResponseResult,
 } from "@/lib/liff/api-cache";
 import { LIFF_WEBVIEW_RESUMED_EVENT } from "@/lib/liff/runtime-recovery";
 import {
@@ -135,6 +137,36 @@ function buildSpecialEventsUrl(teamId: string, userName: string): string {
   const qs = new URLSearchParams({ teamId });
   if (userName) qs.set("userName", userName);
   return `/api/liff/special-events?${qs.toString()}`;
+}
+
+interface SpecialEventMutationBaseResponse {
+  success?: boolean;
+  isDemo?: boolean;
+  error?: string;
+  errorCode?: string;
+}
+
+function formatSpecialEventApiFailureMessage(
+  parsed: SafeJsonResponseResult<SpecialEventMutationBaseResponse>,
+  fallbackMessage: string
+): string {
+  const apiError = parsed.data?.error?.trim();
+  if (apiError) {
+    if (parsed.status >= 500 && parsed.data?.errorCode) {
+      return `${apiError}（${parsed.data.errorCode}）`;
+    }
+    return apiError;
+  }
+  if (parsed.parseError) {
+    if (!parsed.ok && parsed.status > 0) {
+      return `サーバー応答の取得に失敗しました（HTTP ${parsed.status}）。少し待ってからもう一度お試しください`;
+    }
+    return `応答データの読み取りに失敗しました（HTTP ${parsed.status || 0}）。画面を再読み込みしてお試しください`;
+  }
+  if (!parsed.ok && parsed.status > 0) {
+    return `${fallbackMessage}（HTTP ${parsed.status}）`;
+  }
+  return fallbackMessage;
 }
 
 function buildDemoUnitsForMode(
@@ -428,6 +460,7 @@ function LiffSpecialEventsContent() {
   const hasLoadedRef = useRef<boolean>(Boolean(initialCached));
   const prevTeamIdRef = useRef<string>(activeTeamId);
   const didAutoFocusRef = useRef<string>("");
+  const suppressInvalidationReloadUntilRef = useRef<number>(0);
 
   const effectiveCanEdit =
     canEditSchedule ||
@@ -516,6 +549,9 @@ function LiffSpecialEventsContent() {
       }
     };
     const onCacheInvalidated = () => {
+      if (Date.now() < suppressInvalidationReloadUntilRef.current) {
+        return;
+      }
       if (activeTeamId !== "demo-team" && !isDemo) {
         void loadEvents(true);
       }
@@ -688,6 +724,7 @@ function LiffSpecialEventsContent() {
     }
     setIsRenamingGroup(true);
     try {
+      suppressInvalidationReloadUntilRef.current = Date.now() + 3_000;
       const res = await fetch("/api/liff/special-events/group-rename", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
@@ -697,13 +734,16 @@ function LiffSpecialEventsContent() {
           newGroupTitle,
         }),
       });
-      const json = (await res.json()) as {
-        success?: boolean;
-        isDemo?: boolean;
-        error?: string;
-      };
-      if (!res.ok || !json.success) {
-        toast.error(json.error || "くくり名の変更に失敗しました");
+      const parsed =
+        await readJsonResponseSafely<SpecialEventMutationBaseResponse>(res);
+      const json = parsed.data;
+      if (!parsed.ok || !json?.success) {
+        toast.error(
+          formatSpecialEventApiFailureMessage(
+            parsed,
+            "くくり名の変更に失敗しました"
+          )
+        );
         return;
       }
 
@@ -716,7 +756,6 @@ function LiffSpecialEventsContent() {
           )
         );
       } else {
-        invalidateLiffApiCache();
         await loadEvents(true);
       }
       setRenamingGroupTitle(null);
@@ -725,8 +764,9 @@ function LiffSpecialEventsContent() {
           ? `くくり名を「${newGroupTitle}」に変更しました`
           : "くくりを解除して単独表示に戻しました"
       );
-    } catch {
-      toast.error("通信エラーが発生しました");
+    } catch (err) {
+      console.error("[SpecialEvents] handleRenameGroup failed:", err);
+      toast.error(normalizeClientFetchErrorMessage(err));
     } finally {
       setIsRenamingGroup(false);
     }
@@ -745,6 +785,7 @@ function LiffSpecialEventsContent() {
         : "/api/liff/special-events";
       const method = isEditing ? "PUT" : "POST";
 
+      suppressInvalidationReloadUntilRef.current = Date.now() + 3_000;
       const res = await fetch(url, {
         method,
         headers: { "Content-Type": "application/json" },
@@ -754,18 +795,20 @@ function LiffSpecialEventsContent() {
           ...payload,
         }),
       });
-      const json = (await res.json()) as {
-        success?: boolean;
-        isDemo?: boolean;
-        id?: string;
-        locationUrl?: string;
-        venueSiteUrl?: string;
-        embedMapUrl?: string;
-        error?: string;
-      };
+      const parsed = await readJsonResponseSafely<
+        SpecialEventMutationBaseResponse & {
+          id?: string;
+          locationUrl?: string;
+          venueSiteUrl?: string;
+          embedMapUrl?: string;
+        }
+      >(res);
+      const json = parsed.data;
 
-      if (!res.ok || !json.success) {
-        toast.error(json.error || "保存に失敗しました");
+      if (!parsed.ok || !json?.success) {
+        toast.error(
+          formatSpecialEventApiFailureMessage(parsed, "保存に失敗しました")
+        );
         return false;
       }
 
@@ -979,7 +1022,6 @@ function LiffSpecialEventsContent() {
           setEvents((prev) => [created, ...prev]);
         }
       } else {
-        invalidateLiffApiCache();
         await loadEvents(true);
       }
 
@@ -1033,8 +1075,9 @@ function LiffSpecialEventsContent() {
         );
       }
       return true;
-    } catch {
-      toast.error("通信エラーが発生しました");
+    } catch (err) {
+      console.error("[SpecialEvents] handleSaveEvent failed:", err);
+      toast.error(normalizeClientFetchErrorMessage(err));
       return false;
     } finally {
       setIsSavingEvent(false);
@@ -1051,6 +1094,7 @@ function LiffSpecialEventsContent() {
       const nextStatus = action === "publish_now" ? "open" : "draft";
       const nextPublishDate = action === "publish_now" ? null : ev.publishDate;
 
+      suppressInvalidationReloadUntilRef.current = Date.now() + 3_000;
       const res = await fetch(
         `/api/liff/special-events/${encodeURIComponent(ev.id)}`,
         {
@@ -1064,13 +1108,16 @@ function LiffSpecialEventsContent() {
           }),
         }
       );
-      const json = (await res.json()) as {
-        success?: boolean;
-        isDemo?: boolean;
-        error?: string;
-      };
-      if (!res.ok || !json.success) {
-        toast.error(json.error || "公開設定の変更に失敗しました");
+      const parsed =
+        await readJsonResponseSafely<SpecialEventMutationBaseResponse>(res);
+      const json = parsed.data;
+      if (!parsed.ok || !json?.success) {
+        toast.error(
+          formatSpecialEventApiFailureMessage(
+            parsed,
+            "公開設定の変更に失敗しました"
+          )
+        );
         if (action === "publish_now") {
           setEditingEvent(ev);
           setEditorInitialMode(ev.mode);
@@ -1094,7 +1141,6 @@ function LiffSpecialEventsContent() {
           })
         );
       } else {
-        invalidateLiffApiCache();
         await loadEvents(true);
       }
 
@@ -1105,8 +1151,9 @@ function LiffSpecialEventsContent() {
         setTabFilter("unpublished");
         toast.success(`「${ev.title}」を下書き（非公開）に戻しました`);
       }
-    } catch {
-      toast.error("通信エラーが発生しました");
+    } catch (err) {
+      console.error("[SpecialEvents] handleQuickPublishAction failed:", err);
+      toast.error(normalizeClientFetchErrorMessage(err));
     } finally {
       setQuickUpdatingEventId(null);
     }
@@ -1114,31 +1161,36 @@ function LiffSpecialEventsContent() {
 
   // イベント削除
   const handleDeleteEvent = async (eventId: string) => {
-    const res = await fetch(
-      `/api/liff/special-events/${encodeURIComponent(
-        eventId
-      )}?teamId=${encodeURIComponent(activeTeamId)}`,
-      { method: "DELETE" }
-    );
-    const json = (await res.json()) as {
-      success?: boolean;
-      isDemo?: boolean;
-      error?: string;
-    };
-    if (!res.ok || !json.success) {
-      toast.error(json.error || "削除に失敗しました");
-      return;
-    }
+    try {
+      suppressInvalidationReloadUntilRef.current = Date.now() + 3_000;
+      const res = await fetch(
+        `/api/liff/special-events/${encodeURIComponent(
+          eventId
+        )}?teamId=${encodeURIComponent(activeTeamId)}`,
+        { method: "DELETE" }
+      );
+      const parsed =
+        await readJsonResponseSafely<SpecialEventMutationBaseResponse>(res);
+      const json = parsed.data;
+      if (!parsed.ok || !json?.success) {
+        toast.error(
+          formatSpecialEventApiFailureMessage(parsed, "削除に失敗しました")
+        );
+        return;
+      }
 
-    if (json.isDemo || activeTeamId === "demo-team") {
-      setEvents((prev) => prev.filter((e) => e.id !== eventId));
-    } else {
-      invalidateLiffApiCache();
-      await loadEvents(true);
+      if (json.isDemo || activeTeamId === "demo-team") {
+        setEvents((prev) => prev.filter((e) => e.id !== eventId));
+      } else {
+        await loadEvents(true);
+      }
+      setIsEditorOpen(false);
+      setEditingEvent(null);
+      toast.success("イベントを削除しました");
+    } catch (err) {
+      console.error("[SpecialEvents] handleDeleteEvent failed:", err);
+      toast.error(normalizeClientFetchErrorMessage(err));
     }
-    setIsEditorOpen(false);
-    setEditingEvent(null);
-    toast.success("イベントを削除しました");
   };
 
   // 家族出欠・同伴・アンケートの回答保存
@@ -1148,6 +1200,7 @@ function LiffSpecialEventsContent() {
     if (!respondingEvent) return;
     setIsSubmittingResponse(true);
     try {
+      suppressInvalidationReloadUntilRef.current = Date.now() + 3_000;
       const res = await fetch(
         `/api/liff/special-events/${encodeURIComponent(
           respondingEvent.id
@@ -1162,13 +1215,16 @@ function LiffSpecialEventsContent() {
           }),
         }
       );
-      const json = (await res.json()) as {
-        success?: boolean;
-        isDemo?: boolean;
-        error?: string;
-      };
-      if (!res.ok || !json.success) {
-        toast.error(json.error || "回答の保存に失敗しました");
+      const parsed =
+        await readJsonResponseSafely<SpecialEventMutationBaseResponse>(res);
+      const json = parsed.data;
+      if (!parsed.ok || !json?.success) {
+        toast.error(
+          formatSpecialEventApiFailureMessage(
+            parsed,
+            "回答の保存に失敗しました"
+          )
+        );
         return;
       }
 
@@ -1199,16 +1255,16 @@ function LiffSpecialEventsContent() {
         )
       );
 
-      if (!json.isDemo && activeTeamId !== "demo-team") {
-        invalidateLiffApiCache();
-        await loadEvents(true);
-      }
-
       setRespondingEventId(null);
       setRespondingHouseholdKey(null);
       toast.success(`${payload.householdLabel}の回答を保存しました！`);
-    } catch {
-      toast.error("通信エラーが発生しました");
+
+      if (!json.isDemo && activeTeamId !== "demo-team") {
+        await loadEvents(true);
+      }
+    } catch (err) {
+      console.error("[SpecialEvents] handleSubmitHouseholdResponse failed:", err);
+      toast.error(normalizeClientFetchErrorMessage(err));
     } finally {
       setIsSubmittingResponse(false);
     }
@@ -1220,62 +1276,70 @@ function LiffSpecialEventsContent() {
     householdKey: string,
     nextPaid: boolean
   ) => {
-    const res = await fetch(
-      `/api/liff/special-events/${encodeURIComponent(eventId)}/fee-paid`,
-      {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          teamId: activeTeamId,
-          householdKey,
-          feePaid: nextPaid,
-        }),
-      }
-    );
-    const json = (await res.json()) as {
-      success?: boolean;
-      isDemo?: boolean;
-      error?: string;
-    };
-    if (!res.ok || !json.success) {
-      toast.error(json.error || "集金状態の更新に失敗しました");
-      return;
-    }
-
-    setEvents((prev) =>
-      prev.map((ev) => {
-        if (ev.id !== eventId) return ev;
-        const targetHh = ev.households.find(
-          (h) => h.householdKey === householdKey
-        );
-        if (!targetHh) return ev;
-        return rebuildClientEventFromHouseholds(
-          ev,
-          {
-            id: targetHh.responseId || `resp_${householdKey}`,
-            specialEventId: ev.id,
+    try {
+      suppressInvalidationReloadUntilRef.current = Date.now() + 3_000;
+      const res = await fetch(
+        `/api/liff/special-events/${encodeURIComponent(eventId)}/fee-paid`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            teamId: activeTeamId,
             householdKey,
-            householdLabel: targetHh.householdLabel,
-            memberEntriesJson: JSON.stringify(targetHh.memberEntries),
-            companionsJson: JSON.stringify(targetHh.companions),
-            dateVotesJson: JSON.stringify(targetHh.dateVotes),
-            surveyAnswersJson: JSON.stringify(targetHh.surveyAnswers),
-            comment: targetHh.comment,
             feePaid: nextPaid,
-            updatedByUserId: null,
-            updatedByName: targetHh.updatedByName,
-            updatedAt: new Date().toISOString(),
-          },
-          myHouseholdKey
+          }),
+        }
+      );
+      const parsed =
+        await readJsonResponseSafely<SpecialEventMutationBaseResponse>(res);
+      const json = parsed.data;
+      if (!parsed.ok || !json?.success) {
+        toast.error(
+          formatSpecialEventApiFailureMessage(
+            parsed,
+            "集金状態の更新に失敗しました"
+          )
         );
-      })
-    );
+        return;
+      }
 
-    if (!json.isDemo && activeTeamId !== "demo-team") {
-      invalidateLiffApiCache();
-      await loadEvents(true);
+      setEvents((prev) =>
+        prev.map((ev) => {
+          if (ev.id !== eventId) return ev;
+          const targetHh = ev.households.find(
+            (h) => h.householdKey === householdKey
+          );
+          if (!targetHh) return ev;
+          return rebuildClientEventFromHouseholds(
+            ev,
+            {
+              id: targetHh.responseId || `resp_${householdKey}`,
+              specialEventId: ev.id,
+              householdKey,
+              householdLabel: targetHh.householdLabel,
+              memberEntriesJson: JSON.stringify(targetHh.memberEntries),
+              companionsJson: JSON.stringify(targetHh.companions),
+              dateVotesJson: JSON.stringify(targetHh.dateVotes),
+              surveyAnswersJson: JSON.stringify(targetHh.surveyAnswers),
+              comment: targetHh.comment,
+              feePaid: nextPaid,
+              updatedByUserId: null,
+              updatedByName: targetHh.updatedByName,
+              updatedAt: new Date().toISOString(),
+            },
+            myHouseholdKey
+          );
+        })
+      );
+
+      toast.success(nextPaid ? "集金済にしました！" : "未集金に戻しました");
+      if (!json.isDemo && activeTeamId !== "demo-team") {
+        await loadEvents(true);
+      }
+    } catch (err) {
+      console.error("[SpecialEvents] handleToggleFeePaid failed:", err);
+      toast.error(normalizeClientFetchErrorMessage(err));
     }
-    toast.success(nextPaid ? "集金済にしました！" : "未集金に戻しました");
   };
 
   const todayJstKey = useMemo(() => {
@@ -1311,6 +1375,7 @@ function LiffSpecialEventsContent() {
         .replace(/\s*(?:開催日|日程調整)?アンケート\s*$/, "")
         .trim();
 
+      suppressInvalidationReloadUntilRef.current = Date.now() + 3_000;
       const res = await fetch(
         `/api/liff/special-events/${encodeURIComponent(finalizingEvent.id)}`,
         {
@@ -1334,16 +1399,21 @@ function LiffSpecialEventsContent() {
           }),
         }
       );
-      const json = (await res.json()) as {
-        success?: boolean;
-        isDemo?: boolean;
-        locationUrl?: string;
-        venueSiteUrl?: string;
-        embedMapUrl?: string;
-        error?: string;
-      };
-      if (!res.ok || !json.success) {
-        toast.error(json.error || "本出欠への切替に失敗しました");
+      const parsed = await readJsonResponseSafely<
+        SpecialEventMutationBaseResponse & {
+          locationUrl?: string;
+          venueSiteUrl?: string;
+          embedMapUrl?: string;
+        }
+      >(res);
+      const json = parsed.data;
+      if (!parsed.ok || !json?.success) {
+        toast.error(
+          formatSpecialEventApiFailureMessage(
+            parsed,
+            "本出欠への切替に失敗しました"
+          )
+        );
         return;
       }
 
@@ -1420,7 +1490,6 @@ function LiffSpecialEventsContent() {
           })
         );
       } else {
-        invalidateLiffApiCache();
         await loadEvents(true);
       }
 
@@ -1428,8 +1497,9 @@ function LiffSpecialEventsContent() {
       toast.success(
         "開催日を確定し、本出欠・同伴家族募集へ切り替えました！（カレンダーにも反映されました）"
       );
-    } catch {
-      toast.error("通信エラーが発生しました");
+    } catch (err) {
+      console.error("[SpecialEvents] handleFinalizeCandidateDate failed:", err);
+      toast.error(normalizeClientFetchErrorMessage(err));
     } finally {
       setIsSavingEvent(false);
     }

@@ -115,6 +115,20 @@ function applySecurityHeaders(headers: Headers, isHttps: boolean): void {
 
 const app = new Hono<{ Bindings: WorkerEnv }>()
 
+// 🛡️ ミドルウェア・ルート未捕捉例外でも必ずJSONを返し、クライアント側の res.json() 失敗（通信エラー誤認）を防止
+app.onError((err, c) => {
+  console.error('[Hono Unhandled Error]', c.req.method, c.req.path, err)
+  return c.json(
+    {
+      success: false,
+      error:
+        'サーバー処理中に一時的なエラーが発生しました。少し待ってからもう一度お試しください',
+      errorCode: 'WORKER_INTERNAL_ERROR',
+    },
+    500
+  )
+})
+
 // 🌟 CORSを全APIルートに適用（信頼済みオリジンのみに厳格制限）
 app.use('*', async (c, next) => {
   const reqUrl = new URL(c.req.url)
@@ -228,70 +242,94 @@ export default {
 
     // 💡 規約: API パスは Hono に、静的アセットは ASSETS (Cloudflare Workers) に振り分け
     if (url.pathname.startsWith('/api/')) {
-      // ⚡ 公開環境設定エンドポイント（D1・個人セッション不使用）の 0ms 即時応答パス
-      if (request.method === 'GET' && url.pathname === '/api/liff/config') {
-        const cfgRes = await app.fetch(request, env, ctx)
-        const cfgHeaders = new Headers(cfgRes.headers)
-        applySecurityHeaders(cfgHeaders, isHttps)
-        cfgHeaders.set('Cache-Control', 'no-store, no-cache, must-revalidate')
-        return new Response(cfgRes.body, {
-          status: cfgRes.status,
-          headers: cfgHeaders,
-        })
-      }
-
-      const {
-        sanitizedRequest,
-        issuedSessionToken,
-        clearInvalidSessionProof,
-      } = await sanitizeIncomingApiRequest(request, env)
-      const apiRes = await app.fetch(sanitizedRequest, env, ctx)
-
-      // Better-Auth コールバック（複数 Set-Cookie・302リダイレクト）のヘッダー構造を維持しつつセキュリティヘッダーを付与
-      if (url.pathname.startsWith('/api/auth/')) {
-        const authHeaders = new Headers(apiRes.headers)
-        applySecurityHeaders(authHeaders, isHttps)
-        if (!authHeaders.has('Cache-Control')) {
-          authHeaders.set('Cache-Control', 'no-store, no-cache, must-revalidate')
+      try {
+        // ⚡ 公開環境設定エンドポイント（D1・個人セッション不使用）の 0ms 即時応答パス
+        if (request.method === 'GET' && url.pathname === '/api/liff/config') {
+          const cfgRes = await app.fetch(request, env, ctx)
+          const cfgHeaders = new Headers(cfgRes.headers)
+          applySecurityHeaders(cfgHeaders, isHttps)
+          cfgHeaders.set('Cache-Control', 'no-store, no-cache, must-revalidate')
+          return new Response(cfgRes.body, {
+            status: cfgRes.status,
+            headers: cfgHeaders,
+          })
         }
+
+        const {
+          sanitizedRequest,
+          issuedSessionToken,
+          clearInvalidSessionProof,
+        } = await sanitizeIncomingApiRequest(request, env)
+        const apiRes = await app.fetch(sanitizedRequest, env, ctx)
+
+        // Better-Auth コールバック（複数 Set-Cookie・302リダイレクト）のヘッダー構造を維持しつつセキュリティヘッダーを付与
+        if (url.pathname.startsWith('/api/auth/')) {
+          const authHeaders = new Headers(apiRes.headers)
+          applySecurityHeaders(authHeaders, isHttps)
+          if (!authHeaders.has('Cache-Control')) {
+            authHeaders.set('Cache-Control', 'no-store, no-cache, must-revalidate')
+          }
+          return new Response(apiRes.body, {
+            status: apiRes.status,
+            statusText: apiRes.statusText,
+            headers: authHeaders,
+          })
+        }
+
+        const headers = new Headers(apiRes.headers)
+        applySecurityHeaders(headers, isHttps)
+
+        if (issuedSessionToken) {
+          headers.set('X-Liff-Session-Token', issuedSessionToken)
+          headers.append(
+            'Set-Cookie',
+            buildLiffSessionSetCookieHeader(issuedSessionToken, isHttps)
+          )
+        } else if (clearInvalidSessionProof) {
+          headers.set('X-Liff-Auth-Invalid', '1')
+          headers.append(
+            'Set-Cookie',
+            buildClearLiffSessionCookieHeader(isHttps)
+          )
+        }
+
+        if (
+          !url.pathname.startsWith('/api/images/') &&
+          !url.pathname.startsWith('/api/liff/gallery/media/') &&
+          apiRes.status < 300 &&
+          !headers.has('Cache-Control')
+        ) {
+          headers.set('Cache-Control', 'no-store, no-cache, must-revalidate')
+        }
+
         return new Response(apiRes.body, {
           status: apiRes.status,
           statusText: apiRes.statusText,
-          headers: authHeaders,
+          headers,
         })
-      }
-
-      const headers = new Headers(apiRes.headers)
-      applySecurityHeaders(headers, isHttps)
-
-      if (issuedSessionToken) {
-        headers.set('X-Liff-Session-Token', issuedSessionToken)
-        headers.append(
-          'Set-Cookie',
-          buildLiffSessionSetCookieHeader(issuedSessionToken, isHttps)
+      } catch (err) {
+        console.error('[Worker API Fatal Error]', request.method, url.pathname, err)
+        const errHeaders = new Headers({
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'no-store, no-cache, must-revalidate',
+        })
+        applySecurityHeaders(errHeaders, isHttps)
+        const origin = request.headers.get('origin') || ''
+        const allowedOrigin = resolveAllowedCorsOrigin(origin, url, env)
+        if (allowedOrigin) {
+          errHeaders.set('Access-Control-Allow-Origin', allowedOrigin)
+          errHeaders.set('Access-Control-Allow-Credentials', 'true')
+        }
+        return new Response(
+          JSON.stringify({
+            success: false,
+            error:
+              'サーバー処理中に予期しないエラーが発生しました。少し待ってからもう一度お試しください',
+            errorCode: 'WORKER_UNHANDLED_EXCEPTION',
+          }),
+          { status: 500, headers: errHeaders }
         )
-      } else if (clearInvalidSessionProof) {
-        headers.set('X-Liff-Auth-Invalid', '1')
-        headers.append(
-          'Set-Cookie',
-          buildClearLiffSessionCookieHeader(isHttps)
-        )
       }
-
-      if (
-        !url.pathname.startsWith('/api/images/') &&
-        !url.pathname.startsWith('/api/liff/gallery/media/') &&
-        apiRes.status < 300 &&
-        !headers.has('Cache-Control')
-      ) {
-        headers.set('Cache-Control', 'no-store, no-cache, must-revalidate')
-      }
-
-      return new Response(apiRes.body, {
-        status: apiRes.status,
-        statusText: apiRes.statusText,
-        headers,
-      })
     }
 
     let assetRes = await env.ASSETS.fetch(request)

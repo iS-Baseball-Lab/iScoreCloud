@@ -125,6 +125,99 @@ export function resolveMutationTimeoutMs(
   return MUTATION_JSON_TIMEOUT_MS;
 }
 
+export function isRetryableMutationNetworkError(err: unknown): boolean {
+  if (!err) return false;
+  const name = err instanceof Error ? err.name : "";
+  if (name === "AbortError" || name === "TimeoutError") return false;
+  const raw =
+    err instanceof Error
+      ? err.message
+      : typeof err === "string"
+        ? err
+        : String(err ?? "");
+  const lower = raw.trim().toLowerCase();
+  return (
+    lower === "failed to fetch" ||
+    lower === "load failed" ||
+    lower.includes("networkerror when attempting to fetch") ||
+    lower.includes("network request failed") ||
+    lower.includes("the network connection was lost") ||
+    lower.includes("the internet connection appears to be offline")
+  );
+}
+
+export function isIdempotentMutationRequest(
+  method: string,
+  rawUrl: string
+): boolean {
+  const m = method.toUpperCase();
+  if (m === "PUT" || m === "PATCH" || m === "DELETE") return true;
+  if (m === "POST") {
+    return (
+      /\/api\/liff\/special-events\/[^/?#]+\/respond(?:\?|$)/.test(rawUrl) ||
+      /\/api\/liff\/attendance(?:\?|$)/.test(rawUrl) ||
+      /\/api\/liff\/active-team(?:\?|$)/.test(rawUrl)
+    );
+  }
+  return false;
+}
+
+export interface SafeJsonResponseResult<T> {
+  ok: boolean;
+  status: number;
+  data: T | null;
+  parseError: boolean;
+  rawText: string;
+}
+
+/**
+ * サーバーが HTML エラーページやプレーンテキスト（500/502/503/524 等）を返した場合でも
+ * `SyntaxError` で通信エラーに誤分類されないよう安全に JSON を読み取る。
+ */
+export async function readJsonResponseSafely<T>(
+  res: Response
+): Promise<SafeJsonResponseResult<T>> {
+  let rawText = "";
+  try {
+    rawText = await res.text();
+  } catch {
+    return {
+      ok: res.ok,
+      status: res.status,
+      data: null,
+      parseError: true,
+      rawText: "",
+    };
+  }
+  const trimmed = rawText.trim();
+  if (!trimmed) {
+    return {
+      ok: res.ok,
+      status: res.status,
+      data: null,
+      parseError: true,
+      rawText,
+    };
+  }
+  try {
+    return {
+      ok: res.ok,
+      status: res.status,
+      data: JSON.parse(trimmed) as T,
+      parseError: false,
+      rawText,
+    };
+  } catch {
+    return {
+      ok: res.ok,
+      status: res.status,
+      data: null,
+      parseError: true,
+      rawText,
+    };
+  }
+}
+
 export function normalizeClientFetchErrorMessage(
   err: unknown,
   fallbackMessage = "通信エラーが発生しました。電波状況をご確認のうえもう一度お試しください"
@@ -146,13 +239,9 @@ export function normalizeClientFetchErrorMessage(
     lower === "the user aborted a request." ||
     lower === "request aborted"
   ) {
-    return "通信が中断またはタイムアウトしました。解析中は画面を閉じず、電波状況をご確認のうえもう一度お試しください";
+    return "通信が中断またはタイムアウトしました。電波状況をご確認のうえもう一度お試しください";
   }
-  if (
-    lower === "failed to fetch" ||
-    lower === "load failed" ||
-    lower.includes("networkerror when attempting to fetch")
-  ) {
+  if (isRetryableMutationNetworkError(err)) {
     return "ネットワーク通信が途切れました。電波状況をご確認のうえもう一度お試しください";
   }
   return trimmed || fallbackMessage;
@@ -560,7 +649,11 @@ function withSameOriginApiAuthHeaders(
       headers.set("X-Liff-User-Id", uid);
     }
     if (uName && !headers.has("x-liff-user-name")) {
-      headers.set("X-Liff-User-Name", encodeURIComponent(uName));
+      try {
+        headers.set("X-Liff-User-Name", encodeURIComponent(uName));
+      } catch {
+        // 表示名に孤立サロゲート等が含まれる場合も他の認証ヘッダーを巻き添え破棄しない
+      }
     }
     return {
       nextInput: input,
@@ -965,8 +1058,10 @@ async function executeGetSnapshotWithRetry(params: {
 
       captureLiffSessionProofFromResponse(res);
 
+      const isAuthInvalid =
+        res.status === 401 || res.headers.get("x-liff-auth-invalid") === "1";
       if (
-        res.status === 401 &&
+        isAuthInvalid &&
         attempt + 1 < totalAttempts &&
         Boolean(resolveActiveLiffAccessTokenFromSdk())
       ) {
@@ -1327,10 +1422,73 @@ export function installLiffFastFetchCache(): void {
 
     const cacheKey = normalizeCacheKey(rawUrl);
 
+    const executeDirectFetchWithRecovery = async (
+      signal: AbortSignal,
+      callerSignal: AbortSignal | null
+    ): Promise<Response> => {
+      const canReplayBody =
+        !(input instanceof Request) &&
+        !(
+          typeof ReadableStream !== "undefined" &&
+          init?.body instanceof ReadableStream
+        );
+      const canRetryNetwork =
+        canReplayBody &&
+        (method === "GET" || isIdempotentMutationRequest(method, rawUrl));
+
+      let res: Response;
+      try {
+        const firstAuth = withSameOriginApiAuthHeaders(rawUrl, input, init);
+        res = await baseFetch(firstAuth.nextInput, {
+          ...firstAuth.nextInit,
+          cache: firstAuth.nextInit?.cache ?? "no-store",
+          signal,
+        });
+      } catch (err) {
+        if (
+          canRetryNetwork &&
+          !callerSignal?.aborted &&
+          !signal.aborted &&
+          isRetryableMutationNetworkError(err)
+        ) {
+          await sleepMs(AUTO_RETRY_BACKOFF_MS);
+          const retryAuth = withSameOriginApiAuthHeaders(rawUrl, input, init);
+          res = await baseFetch(retryAuth.nextInput, {
+            ...retryAuth.nextInit,
+            cache: "reload",
+            signal,
+          });
+        } else {
+          throw err;
+        }
+      }
+
+      captureLiffSessionProofFromResponse(res);
+
+      const isAuthInvalid =
+        res.status === 401 || res.headers.get("x-liff-auth-invalid") === "1";
+      if (
+        isAuthInvalid &&
+        canReplayBody &&
+        !callerSignal?.aborted &&
+        !signal.aborted &&
+        Boolean(resolveActiveLiffAccessTokenFromSdk())
+      ) {
+        const retriedAuth = withSameOriginApiAuthHeaders(rawUrl, input, init);
+        res = await baseFetch(retriedAuth.nextInput, {
+          ...retriedAuth.nextInit,
+          cache: "reload",
+          signal,
+        });
+        captureLiffSessionProofFromResponse(res);
+      }
+
+      return res;
+    };
+
     // 2. キャッシュ対象外の `/api/*`（認証API・画像バイナリ・ポーリング専用API・ギャラリー写真アップロード等）
     if (!cacheKey) {
       await ensureClientAuthReadyIfNeeded(rawUrl);
-      const { nextInput, nextInit } = withSameOriginApiAuthHeaders(rawUrl, input, init);
       const isAuthOrStaticMedia =
         rawUrl.includes("/api/auth/") ||
         (method === "GET" &&
@@ -1338,6 +1496,7 @@ export function installLiffFastFetchCache(): void {
             rawUrl.includes("/api/liff/gallery/media/") ||
             rawUrl.includes("/api/documents/files/")));
       if (isAuthOrStaticMedia) {
+        const { nextInput, nextInit } = withSameOriginApiAuthHeaders(rawUrl, input, init);
         const res = await baseFetch(nextInput, nextInit);
         captureLiffSessionProofFromResponse(res);
         return res;
@@ -1353,25 +1512,10 @@ export function installLiffFastFetchCache(): void {
         createTimedSignal(uncachedTimeoutMs, callerUncachedSignal);
 
       try {
-        let res = await baseFetch(nextInput, {
-          ...nextInit,
-          signal: uncachedController.signal,
-        });
-        captureLiffSessionProofFromResponse(res);
-        if (
-          res.status === 401 &&
-          !(input instanceof Request) &&
-          !(typeof ReadableStream !== "undefined" && init?.body instanceof ReadableStream) &&
-          Boolean(resolveActiveLiffAccessTokenFromSdk())
-        ) {
-          const retriedAuth = withSameOriginApiAuthHeaders(rawUrl, input, init);
-          res = await baseFetch(retriedAuth.nextInput, {
-            ...retriedAuth.nextInit,
-            signal: uncachedController.signal,
-          });
-          captureLiffSessionProofFromResponse(res);
-        }
-        return res;
+        return await executeDirectFetchWithRecovery(
+          uncachedController.signal,
+          callerUncachedSignal
+        );
       } finally {
         cleanupUncached();
         if (method !== "GET" && !isReadOnlyAiMutationUrl(rawUrl)) {
@@ -1394,10 +1538,9 @@ export function installLiffFastFetchCache(): void {
       }
     }
 
-    // 3. 更新系リクエスト（POST / PUT / PATCH / DELETE）：ハング防止タイムアウト保護＋完了時1回のみキャッシュ無効化
+    // 3. 更新系リクエスト（POST / PUT / PATCH / DELETE）：ハング防止タイムアウト保護＋ハーフオープン切断自動リトライ＋完了時1回のみキャッシュ無効化
     if (method !== "GET") {
       await ensureClientAuthReadyIfNeeded(rawUrl);
-      const { nextInput, nextInit } = withSameOriginApiAuthHeaders(rawUrl, input, init);
       const callerMutationSignal =
         init?.signal || (input instanceof Request ? input.signal : null);
       const isReadOnlyAiPost = isReadOnlyAiMutationUrl(rawUrl);
@@ -1411,25 +1554,10 @@ export function installLiffFastFetchCache(): void {
         timeoutMsg
       );
       try {
-        let res = await baseFetch(nextInput, {
-          ...nextInit,
-          signal: mutController.signal,
-        });
-        captureLiffSessionProofFromResponse(res);
-        if (
-          res.status === 401 &&
-          !(input instanceof Request) &&
-          !(typeof ReadableStream !== "undefined" && init?.body instanceof ReadableStream) &&
-          Boolean(resolveActiveLiffAccessTokenFromSdk())
-        ) {
-          const retriedAuth = withSameOriginApiAuthHeaders(rawUrl, input, init);
-          res = await baseFetch(retriedAuth.nextInput, {
-            ...retriedAuth.nextInit,
-            signal: mutController.signal,
-          });
-          captureLiffSessionProofFromResponse(res);
-        }
-        return res;
+        return await executeDirectFetchWithRecovery(
+          mutController.signal,
+          callerMutationSignal
+        );
       } finally {
         cleanupMut();
         if (!isReadOnlyAiPost) {
