@@ -40,6 +40,10 @@ import {
   BookOpen,
 } from "lucide-react";
 import type { RulesGuideTabId } from "@/lib/liff/baseball-rules-guide-data";
+import {
+  isImageDocumentSource,
+  isPdfDocumentSource,
+} from "@/lib/liff/pdf-viewer-utils";
 const PdfCanvasViewer = dynamic(
   () => import("@/components/common/PdfCanvasViewer").then((m) => m.PdfCanvasViewer),
   { ssr: false }
@@ -318,8 +322,9 @@ export default function LiffDocumentsPage() {
     setEditFileUrl(doc.fileUrl);
     const isExcelDoc = doc.fileType === "XLSX" || Boolean(doc.fileUrl.match(/\.(xlsx?|csv|xlsm)($|\?)/i));
     const isDocxDoc = doc.fileType === "DOCX" || Boolean(doc.fileUrl.match(/\.docx?($|\?)/i));
-    const isImgDoc = doc.fileType === "IMG" || Boolean(doc.fileUrl.match(/\.(png|jpe?g|webp|gif)($|\?)/i));
-    setEditFileType(isExcelDoc ? "XLSX" : isDocxDoc ? "DOCX" : isImgDoc ? "IMG" : (doc.fileType || "PDF"));
+    const isImgDoc = isImageDocumentSource(doc.fileType, doc.fileUrl);
+    const isPdfDoc = isPdfDocumentSource(doc.fileType, doc.fileUrl);
+    setEditFileType(isExcelDoc ? "XLSX" : isDocxDoc ? "DOCX" : isImgDoc ? "IMG" : isPdfDoc ? "PDF" : (doc.fileType || "PDF"));
     setEditFileSize(doc.fileSize);
     setEditDescription(doc.description || "");
     setEditUploadMode("current");
@@ -607,9 +612,9 @@ export default function LiffDocumentsPage() {
     const matchesCategory = selectedCategory === "all" || doc.category === selectedCategory;
     const matchesScope = selectedScope === "all" || doc.scope === selectedScope;
     const isExcelDoc = doc.fileType === "XLSX" || Boolean(doc.fileUrl.match(/\.(xlsx?|csv|xlsm)($|\?)/i));
-    const isPdfDoc = doc.fileType === "PDF" || Boolean(doc.fileUrl.match(/\.pdf($|\?)/i));
+    const isPdfDoc = isPdfDocumentSource(doc.fileType, doc.fileUrl);
     const isWordDoc = doc.fileType === "DOCX" || Boolean(doc.fileUrl.match(/\.docx?($|\?)/i));
-    const isImgDoc = doc.fileType === "IMG" || Boolean(doc.fileUrl.match(/\.(png|jpe?g|webp|gif)($|\?)/i));
+    const isImgDoc = isImageDocumentSource(doc.fileType, doc.fileUrl);
 
     const matchesFileType =
       selectedFileType === "all" ||
@@ -897,8 +902,8 @@ export default function LiffDocumentsPage() {
                 {filteredDocs.map((doc) => {
                   const isExcel = doc.fileType === "XLSX" || Boolean(doc.fileUrl.match(/\.(xlsx?|csv|xlsm)($|\?)/i));
                   const isWord = doc.fileType === "DOCX" || Boolean(doc.fileUrl.match(/\.docx?($|\?)/i));
-                  const isPdf = doc.fileType === "PDF" || Boolean(doc.fileUrl.match(/\.pdf($|\?)/i));
-                  const isImg = doc.fileType === "IMG" || Boolean(doc.fileUrl.match(/\.(png|jpe?g|webp|gif)($|\?)/i));
+                  const isPdf = isPdfDocumentSource(doc.fileType, doc.fileUrl);
+                  const isImg = isImageDocumentSource(doc.fileType, doc.fileUrl);
 
                   return (
                     <div
@@ -1623,7 +1628,7 @@ export default function LiffDocumentsPage() {
           >
             <div
               onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-lg rounded-t-2xl sm:rounded-2xl border border-border bg-card shadow-xl overflow-hidden flex flex-col max-h-[90dvh] relative z-10"
+              className="w-full max-w-2xl rounded-t-2xl sm:rounded-2xl border border-border bg-card shadow-xl overflow-hidden flex flex-col max-h-[90dvh] relative z-10"
             >
               {/* モーダルヘッダー (A-3 Dark Solid Header Cap) */}
               <div className="bg-[#0f172a] text-slate-50 border-b-[3px] border-amber-500 px-4 py-3 flex items-center justify-between gap-2 shrink-0">
@@ -1632,8 +1637,7 @@ export default function LiffDocumentsPage() {
                     {previewDoc.fileType === "XLSX" ||
                     previewDoc.fileUrl.match(/\.(xlsx?|csv|xlsm)($|\?)/i) ? (
                       <FileSpreadsheet className="w-4 h-4" />
-                    ) : previewDoc.fileType === "IMG" ||
-                      previewDoc.fileUrl.startsWith("data:image/") ? (
+                    ) : isImageDocumentSource(previewDoc.fileType, previewDoc.fileUrl) ? (
                       <ImageIcon className="w-4 h-4" />
                     ) : (
                       <FileText className="w-4 h-4" />
@@ -1672,11 +1676,9 @@ export default function LiffDocumentsPage() {
               </div>
 
               {/* プレビューコンテンツ本体 */}
-              <div className="flex-1 min-h-0 overflow-y-auto p-4 flex flex-col items-center justify-center bg-muted/35 min-h-[260px]">
-                {previewDoc.fileType === "IMG" ||
-                previewDoc.fileUrl.startsWith("data:image/") ||
-                previewDoc.fileUrl.match(/\.(png|jpg|jpeg|webp|gif)$/i) ? (
-                  <div className="flex flex-col items-center justify-center w-full space-y-3">
+              <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-4 flex flex-col items-center bg-muted/35">
+                {isImageDocumentSource(previewDoc.fileType, previewDoc.fileUrl) ? (
+                  <div className="flex flex-col items-center justify-center w-full space-y-3 my-auto">
                     <div className="relative max-w-full rounded-2xl overflow-hidden shadow-xs border border-border bg-black/5 flex items-center justify-center">
                       <img
                         src={previewDoc.fileUrl}
@@ -1688,33 +1690,57 @@ export default function LiffDocumentsPage() {
                       💡 画像を長押しするとスマートフォンに保存できます
                     </p>
                   </div>
-                ) : previewDoc.fileType === "PDF" ||
-                  previewDoc.fileUrl.startsWith("data:application/pdf") ||
-                  previewDoc.fileUrl.endsWith(".pdf") ? (
-                  <div className="w-full flex flex-col items-center justify-center space-y-2">
+                ) : isPdfDocumentSource(previewDoc.fileType, previewDoc.fileUrl) ? (
+                  <div className="w-full flex flex-col items-center justify-center space-y-2 my-auto">
                     <PdfCanvasViewer
                       url={previewDoc.fileUrl}
                       title={previewDoc.title}
                       aspectRatioA4={true}
                     />
-                    <div className="flex items-center justify-between w-full px-1 text-[10px] text-muted-foreground font-medium">
-                      <span>💡 端末によって表示されない場合は右のボタンをお試しください</span>
-                      {isValidHttpUrl(getExternalBrowserUrl(previewDoc.fileUrl)) && (
-                        <a
-                          href={getExternalBrowserUrl(previewDoc.fileUrl)}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="text-primary font-black hover:underline flex items-center gap-0.5 shrink-0"
-                        >
-                          <span>ブラウザで開く</span>
-                          <ExternalLink className="w-2.5 h-2.5" />
-                        </a>
-                      )}
+                    <div className="flex items-center justify-between gap-2 w-full px-1 text-[10px] text-muted-foreground font-medium">
+                      <span className="min-w-0">💡 端末によって表示されない場合は右のボタンをお試しください</span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        {isValidHttpUrl(getExternalBrowserUrl(previewDoc.fileUrl)) && (
+                          <a
+                            href={getExternalBrowserUrl(previewDoc.fileUrl)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-primary font-black hover:underline flex items-center gap-0.5 shrink-0"
+                          >
+                            <span>ブラウザで開く</span>
+                            <ExternalLink className="w-2.5 h-2.5" />
+                          </a>
+                        )}
+                        {isValidHttpUrl(getExternalBrowserUrl(previewDoc.fileUrl)) &&
+                          (isValidHttpUrl(getAbsoluteUrl(previewDoc.fileUrl)) ||
+                            previewDoc.fileUrl.startsWith("data:")) && (
+                            <span className="text-border">•</span>
+                          )}
+                        {(isValidHttpUrl(getAbsoluteUrl(previewDoc.fileUrl)) ||
+                          previewDoc.fileUrl.startsWith("data:")) && (
+                          <a
+                            href={
+                              previewDoc.fileUrl.startsWith("data:")
+                                ? previewDoc.fileUrl
+                                : getAbsoluteUrl(previewDoc.fileUrl)
+                            }
+                            download={
+                              /\.pdf$/i.test(previewDoc.title)
+                                ? previewDoc.title
+                                : `${previewDoc.title}.pdf`
+                            }
+                            className="text-muted-foreground hover:text-foreground font-black flex items-center gap-0.5 shrink-0"
+                          >
+                            <span>保存</span>
+                            <Download className="w-2.5 h-2.5" />
+                          </a>
+                        )}
+                      </div>
                     </div>
                   </div>
                 ) : previewDoc.fileType === "XLSX" ||
                   previewDoc.fileUrl.match(/\.(xlsx?|csv|xlsm)($|\?)/i) ? (
-                  <div className="flex flex-col items-center justify-center py-8 px-4 text-center space-y-4 max-w-sm w-full">
+                  <div className="flex flex-col items-center justify-center py-8 px-4 text-center space-y-4 max-w-sm w-full my-auto">
                     <div className="w-16 h-16 rounded-2xl bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 flex items-center justify-center border border-emerald-500/25">
                       <FileSpreadsheet className="w-8 h-8" />
                     </div>
@@ -1771,7 +1797,7 @@ export default function LiffDocumentsPage() {
                     ) : null}
                   </div>
                 ) : (
-                  <div className="flex flex-col items-center justify-center py-10 text-center space-y-3">
+                  <div className="flex flex-col items-center justify-center py-10 text-center space-y-3 my-auto">
                     <div
                       className={`w-16 h-16 rounded-2xl flex items-center justify-center ${
                         previewDoc.fileType === "DOCX" ||

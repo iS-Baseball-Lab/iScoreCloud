@@ -1605,7 +1605,7 @@ function LiffNoticesContent() {
                   </button>
                 </div>
               </div>
-              <div className="flex-1 overflow-y-auto overscroll-contain p-3 pb-[max(env(safe-area-inset-bottom),20px)] sm:pb-3 bg-muted/40">
+              <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-3 pb-[max(env(safe-area-inset-bottom),20px)] sm:pb-3 bg-muted/40">
                 <PdfCanvasViewer
                   url={previewPdf.url}
                   title={previewPdf.name}

@@ -474,7 +474,7 @@ function isSameOriginApiRequestUrl(rawUrl: string): boolean {
   }
 }
 
-function shouldAttachClientAuthHeaders(rawUrl: string): boolean {
+export function shouldAttachClientAuthHeaders(rawUrl: string): boolean {
   if (typeof window === "undefined") return false;
   try {
     const u = new URL(rawUrl, window.location.origin);
@@ -483,7 +483,9 @@ function shouldAttachClientAuthHeaders(rawUrl: string): boolean {
     if (
       u.pathname.startsWith("/api/auth/") ||
       u.pathname.startsWith("/api/images/") ||
-      u.pathname.startsWith("/api/liff/gallery/media/")
+      u.pathname.startsWith("/api/liff/gallery/media/") ||
+      u.pathname.startsWith("/api/documents/files/") ||
+      u.pathname.startsWith("/api/liff/documents/files/")
     ) {
       return false;
     }
@@ -775,12 +777,14 @@ function getNativeFetch(): typeof fetch {
   return fetch;
 }
 
-function shouldCacheApiPath(pathname: string): boolean {
+export function shouldCacheApiPath(pathname: string): boolean {
   if (!pathname.startsWith("/api/")) return false;
   if (
     pathname.startsWith("/api/auth/") ||
     pathname.startsWith("/api/images/") ||
     pathname.startsWith("/api/liff/gallery/media/") ||
+    pathname.startsWith("/api/documents/files/") ||
+    pathname.startsWith("/api/liff/documents/files/") ||
     (pathname.startsWith("/api/liff/gallery/") &&
       (pathname.endsWith("/photos") || pathname.endsWith("/original"))) ||
     pathname.startsWith("/api/seed") ||
@@ -1491,10 +1495,11 @@ export function installLiffFastFetchCache(): void {
       await ensureClientAuthReadyIfNeeded(rawUrl);
       const isAuthOrStaticMedia =
         rawUrl.includes("/api/auth/") ||
-        (method === "GET" &&
+        ((method === "GET" || method === "HEAD") &&
           (rawUrl.includes("/api/images/") ||
             rawUrl.includes("/api/liff/gallery/media/") ||
-            rawUrl.includes("/api/documents/files/")));
+            rawUrl.includes("/api/documents/files/") ||
+            rawUrl.includes("/api/liff/documents/files/")));
       if (isAuthOrStaticMedia) {
         const { nextInput, nextInit } = withSameOriginApiAuthHeaders(rawUrl, input, init);
         const res = await baseFetch(nextInput, nextInit);
@@ -1518,7 +1523,7 @@ export function installLiffFastFetchCache(): void {
         );
       } finally {
         cleanupUncached();
-        if (method !== "GET" && !isReadOnlyAiMutationUrl(rawUrl)) {
+        if (method !== "GET" && method !== "HEAD" && !isReadOnlyAiMutationUrl(rawUrl)) {
           if (rawUrl.includes("/api/liff/news-generator/draft")) {
             invalidateLiffApiCache("/api/liff/hub");
             invalidateLiffApiCache("/api/liff/matches");

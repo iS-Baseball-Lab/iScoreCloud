@@ -178,7 +178,8 @@ app.use('/api/*', async (c, next) => {
     pathname === '/api/liff/config' ||
     (c.req.method === 'GET' &&
       (pathname.startsWith('/api/images/') ||
-        pathname.startsWith('/api/liff/gallery/media/')))
+        pathname.startsWith('/api/liff/gallery/media/') ||
+        pathname.startsWith('/api/documents/files/')))
   if (!isReadOnlyMediaOrConfig) {
     await ensureAllSchemasOnce(c.env.DB)
   }
@@ -296,6 +297,7 @@ export default {
         if (
           !url.pathname.startsWith('/api/images/') &&
           !url.pathname.startsWith('/api/liff/gallery/media/') &&
+          !url.pathname.startsWith('/api/documents/files/') &&
           apiRes.status < 300 &&
           !headers.has('Cache-Control')
         ) {

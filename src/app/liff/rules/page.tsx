@@ -1057,7 +1057,7 @@ export default function LiffRulesPage() {
                 </div>
               </div>
 
-              <div className="flex-1 min-h-0 bg-muted/35 relative w-full overflow-y-auto p-2 sm:p-4 flex items-center justify-center">
+              <div className="flex-1 min-h-0 bg-muted/35 relative w-full overflow-y-auto p-2 sm:p-4 flex flex-col items-center">
                 <div className="w-full max-w-2xl h-auto my-auto rounded-2xl overflow-hidden">
                   <PdfCanvasViewer
                     url={previewPdfModal.url}
