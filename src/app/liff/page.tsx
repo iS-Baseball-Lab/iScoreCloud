@@ -19,9 +19,11 @@ import type { MatchCardData } from "@/components/liff/MatchScoreCard";
 import {
   canManageCurrentTeam,
   useLiff,
+  useLiffPermissions,
   usePracticeMatchLabel,
   useScoreTeamDisplayName,
 } from "@/components/liff/LiffProvider";
+import { useTeamWeather } from "@/lib/liff/use-team-weather";
 import {
   LIFF_CACHE_INVALIDATED_EVENT,
   buildLiffHubUrl,
@@ -145,6 +147,11 @@ export default function LiffHubPage() {
   } = useLiff();
   const { scoreTeamName } = useScoreTeamDisplayName("チーム");
   const practiceMatchLabel = usePracticeMatchLabel();
+  const { canManageOps, canManageTeam, isDemoMode } = useLiffPermissions();
+  const { weather: teamWeather } = useTeamWeather(currentTeam?.id, {
+    isDemo: isDemo || isDemoMode,
+    isLoadingTeam,
+  });
   const [userName, setUserName] = useState<string>(() => {
     if (typeof window !== "undefined") {
       return localStorage.getItem("iscore_user_name") || "メンバー";
@@ -1239,6 +1246,7 @@ export default function LiffHubPage() {
                 latestMatch={matches[0] || null}
                 isLoading={isLoading && !hasLoaded}
                 attendanceStatusConfig={attendanceStatusConfig}
+                weather={teamWeather}
                 onRefreshHub={() => void loadHubData(currentTeam?.id, true)}
               />
             )}
@@ -1259,6 +1267,8 @@ export default function LiffHubPage() {
             eventsList={events}
             specialEvents={specialEvents}
             isDemo={isDemo}
+            weather={teamWeather}
+            canManageWeather={canManageOps || canManageTeam || isDemo || isDemoMode}
           />
         </section>
 

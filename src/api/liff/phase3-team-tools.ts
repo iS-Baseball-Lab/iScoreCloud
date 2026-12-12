@@ -34,6 +34,10 @@ import {
   serializeHubTickerConfigJson,
   type HubTickerConfig,
 } from "@/lib/liff/hub-ticker";
+import {
+  normalizeTeamWeatherAreaSetting,
+  type TeamWeatherAreaSetting,
+} from "@/lib/liff/jma-weather";
 import { resolveCallerTeamAccess } from "@/lib/team-access";
 import type { WorkerEnv } from "@/types/api";
 
@@ -55,6 +59,7 @@ export interface TeamScheduleSettingsPayload {
   targetGroups: string[];
   dutyGroups: string[];
   useDutyGroups: boolean;
+  weatherArea?: TeamWeatherAreaSetting | null;
 }
 
 export const DEFAULT_TEAM_TARGET_GROUPS: readonly string[] = [
@@ -133,11 +138,13 @@ export function parseTeamScheduleSettingsJson(
     typeof obj.useDutyGroups === "boolean"
       ? obj.useDutyGroups
       : dutyGroups.length > 0;
+  const weatherArea = normalizeTeamWeatherAreaSetting(obj.weatherArea);
 
   return {
     targetGroups: finalTargetGroups,
     dutyGroups,
     useDutyGroups,
+    ...(weatherArea ? { weatherArea } : {}),
   };
 }
 
@@ -337,6 +344,7 @@ liffPhase3TeamToolsRouter.post("/team-schedule-settings", async (c) => {
       targetGroups?: unknown;
       dutyGroups?: unknown;
       useDutyGroups?: unknown;
+      weatherArea?: unknown;
     };
     const teamId = (body.teamId || "").trim();
     if (!teamId) {
@@ -347,6 +355,7 @@ liffPhase3TeamToolsRouter.post("/team-schedule-settings", async (c) => {
       targetGroups: body.targetGroups,
       dutyGroups: body.dutyGroups,
       useDutyGroups: body.useDutyGroups,
+      weatherArea: body.weatherArea,
     });
 
     if (teamId === "demo-team") {
@@ -370,6 +379,20 @@ liffPhase3TeamToolsRouter.post("/team-schedule-settings", async (c) => {
     }
 
     const db = drizzle(c.env.DB);
+    if (body.weatherArea === undefined) {
+      const existingRow = await db
+        .select({ scheduleSettings: teams.scheduleSettings })
+        .from(teams)
+        .where(eq(teams.id, teamId))
+        .get();
+      const existingParsed = parseTeamScheduleSettingsJson(
+        existingRow?.scheduleSettings
+      );
+      if (existingParsed.weatherArea) {
+        sanitized.weatherArea = existingParsed.weatherArea;
+      }
+    }
+
     await db
       .update(teams)
       .set({ scheduleSettings: JSON.stringify(sanitized) })

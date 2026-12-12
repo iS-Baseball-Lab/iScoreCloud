@@ -30,6 +30,7 @@ import { LiffPageHeader } from "@/components/liff/LiffPageHeader";
 import { LiffSelect, type LiffSelectOption } from "@/components/liff/LiffSelect";
 import { LineGroupReminderSettingsSection } from "@/components/liff/LineGroupReminderSettingsSection";
 import { GoogleMapsSettingsSection } from "@/components/liff/GoogleMapsSettingsSection";
+import { WeatherSettingsSection } from "@/components/liff/WeatherSettingsSection";
 import {
   DEMO_TEAM_DEFAULT_LOGO_URL,
   useLiff,
@@ -1692,6 +1693,13 @@ export default function LiffTeamSettingsPage() {
             </section>
           );
         })()}
+
+        {/* ━━━ セクション 3.5: 🌤️ 天気予報エリア設定（気象庁データ・無償） ━━━ */}
+        <WeatherSettingsSection
+          teamId={currentTeam?.id || "demo-team"}
+          isDemoTeam={isDemoTeam}
+          canManageWeather={effectiveCanManageOps}
+        />
 
         {/* ━━━ セクション 4: 💬 LINEグループ連携 ＆ 週末自動リマインド（初期値OFF） ━━━ */}
         <LineGroupReminderSettingsSection

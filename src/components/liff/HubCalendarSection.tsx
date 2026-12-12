@@ -20,6 +20,13 @@ import { getJapaneseHolidayNameFromDateStr } from "@/lib/liff/japanese-holidays"
 import { CalendarMonthPhotoMelt } from "@/components/liff/CalendarMonthPhotoMelt";
 import { CalendarSwipeSurface } from "@/components/liff/CalendarSwipeSurface";
 import {
+  ActivityCardWeatherStrip,
+  CalendarDayWeatherBadge,
+  CalendarWeatherFooterBar,
+  formatWeatherTooltip,
+} from "@/components/liff/WeatherBadge";
+import type { JmaWeatherApiResponse } from "@/lib/liff/jma-weather";
+import {
   parseHubCalendarActivityGroups,
   resolveHubCalendarEventCategory,
   resolveHubCalendarEventDutyLabel,
@@ -169,6 +176,8 @@ interface HubCalendarSectionProps {
   eventsList?: HubCalendarEventInput[];
   specialEvents?: HubSpecialEventSummary[];
   isDemo?: boolean;
+  weather?: JmaWeatherApiResponse | null;
+  canManageWeather?: boolean;
 }
 
 interface ParsedCalendarItem {
@@ -202,9 +211,12 @@ export function HubCalendarSection({
   eventsList = [],
   specialEvents = [],
   isDemo = false,
+  weather = null,
+  canManageWeather = false,
 }: HubCalendarSectionProps) {
   const [calendarMonth, setCalendarMonth] = useState<Date>(new Date());
   const [selectedDate, setSelectedDate] = useState<Date>(new Date());
+  const weatherByDate = weather?.enabled ? weather.daysByDate : undefined;
 
   const currentYear = calendarMonth.getFullYear();
   const currentMonth = calendarMonth.getMonth(); // 0-11
@@ -561,6 +573,7 @@ export function HubCalendarSection({
     const amLocationText = (ev.amLocation || "").trim() || "確認中";
     const pmLocationText = (ev.pmLocation || ev.amLocation || "").trim() || "確認中";
     const noticeText = (ev.importantNotice || "").trim().replace(/\s+/g, " ");
+    const rowForecast = ev.dateStr ? weatherByDate?.[ev.dateStr] : undefined;
 
     const calBoxClass = isTodayRow
       ? "border-primary/40 bg-primary/8"
@@ -675,6 +688,14 @@ export function HubCalendarSection({
                 </span>
               )}
             </div>
+
+            {rowForecast && (
+              <ActivityCardWeatherStrip
+                forecast={rowForecast}
+                areaLabel={weather?.areaLabel}
+                variant="pill"
+              />
+            )}
 
             {isMultiGroup ? (
               <div className="rounded-lg bg-muted/45 border border-border/80 divide-y divide-border/80 overflow-hidden">
@@ -946,6 +967,14 @@ export function HubCalendarSection({
                       const isSelected = selectedDateStr === dayStr;
                       const isToday = todayStr === dayStr;
                       const flags = getDateFlags(dayStr);
+                      const dayForecast = weatherByDate?.[dayStr];
+                      const weatherTitle = dayForecast
+                        ? formatWeatherTooltip(dayForecast, weather?.areaLabel)
+                        : "";
+                      const cellTitle =
+                        [day.holidayName, weatherTitle]
+                          .filter(Boolean)
+                          .join(" / ") || undefined;
 
                       const dayOfWeek = day.date.getDay();
                       const isRedDay = dayOfWeek === 0 || day.isHoliday;
@@ -955,10 +984,10 @@ export function HubCalendarSection({
                         <button
                           key={idx}
                           type="button"
-                          title={day.holidayName || undefined}
+                          title={cellTitle}
                           onClick={() => setSelectedDate(day.date)}
                           className={cn(
-                            "relative h-7 sm:h-8 flex flex-col items-center justify-center rounded-lg transition-all active:scale-95 cursor-pointer border border-transparent select-none py-0.5",
+                            "relative min-h-[42px] sm:min-h-[46px] flex flex-col items-center justify-between rounded-lg transition-all active:scale-95 cursor-pointer border border-transparent select-none py-1",
                             !day.isCurrentMonth && "text-muted-foreground/30",
                             day.isCurrentMonth && "hover:bg-muted/60",
                             day.isCurrentMonth && isRedDay && "text-red-500",
@@ -981,31 +1010,37 @@ export function HubCalendarSection({
                             {day.date.getDate()}
                           </span>
 
+                          {dayForecast ? (
+                            <CalendarDayWeatherBadge
+                              forecast={dayForecast}
+                              isSelected={isSelected}
+                              isCurrentMonth={day.isCurrentMonth}
+                            />
+                          ) : null}
+
                           {/* 試合・練習・特別行事のインジケータードット */}
-                          {(flags.hasRegular || flags.hasSpecial) && (
-                            <span className="absolute bottom-0.5 flex items-center gap-0.5 justify-center">
-                              {flags.hasRegular && (
-                                <span
-                                  className={cn(
-                                    "h-1 w-1 rounded-full",
-                                    isSelected
-                                      ? "bg-primary-foreground"
-                                      : "bg-primary"
-                                  )}
-                                />
-                              )}
-                              {flags.hasSpecial && (
-                                <span
-                                  className={cn(
-                                    "h-1.5 w-1.5 rounded-full",
-                                    isSelected
-                                      ? "bg-amber-300"
-                                      : "bg-amber-500"
-                                  )}
-                                />
-                              )}
-                            </span>
-                          )}
+                          <span className="h-[5px] flex items-center gap-0.5 justify-center">
+                            {flags.hasRegular && (
+                              <span
+                                className={cn(
+                                  "h-1 w-1 rounded-full",
+                                  isSelected
+                                    ? "bg-primary-foreground"
+                                    : "bg-primary"
+                                )}
+                              />
+                            )}
+                            {flags.hasSpecial && (
+                              <span
+                                className={cn(
+                                  "h-1.5 w-1.5 rounded-full",
+                                  isSelected
+                                    ? "bg-amber-300"
+                                    : "bg-amber-500"
+                                )}
+                              />
+                            )}
+                          </span>
                         </button>
                       );
                     })}
@@ -1015,6 +1050,11 @@ export function HubCalendarSection({
             );
           }}
         </CalendarSwipeSurface>
+
+        <CalendarWeatherFooterBar
+          weather={weather}
+          canManageWeather={canManageWeather}
+        />
 
         {/* ━━ 4. 予定一覧（案B：2段ミニ日付 × 午前/午後3列整列 ＆ 行事・アンケート段組整理） ━━ */}
         <div className="border-t border-border bg-card">

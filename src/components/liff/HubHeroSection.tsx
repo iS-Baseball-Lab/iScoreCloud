@@ -33,6 +33,8 @@ import type { MatchCardData } from "@/components/liff/MatchScoreCard";
 import { MatchScoreCard, MatchScoreCardSkeleton } from "@/components/liff/MatchScoreCard";
 import { EventGroupAttendanceSummary } from "@/components/liff/EventGroupAttendanceSummary";
 import { ImportantNoticeBanner } from "@/components/liff/ImportantNoticeBanner";
+import { ActivityCardWeatherStrip } from "@/components/liff/WeatherBadge";
+import type { JmaWeatherApiResponse } from "@/lib/liff/jma-weather";
 import { useLiffPermissions } from "@/components/liff/LiffProvider";
 import { invalidateLiffApiCache, peekLiffApiCache } from "@/lib/liff/api-cache";
 import { getJapaneseHolidayNameFromDateStr } from "@/lib/liff/japanese-holidays";
@@ -179,6 +181,7 @@ interface HubHeroSectionProps {
   latestMatch?: MatchCardData | null;
   isLoading?: boolean;
   attendanceStatusConfig?: GroupStatusConfigSummary;
+  weather?: JmaWeatherApiResponse | null;
   onRefreshHub?: () => void;
 }
 
@@ -315,6 +318,7 @@ export function HubHeroSection({
   latestMatch,
   isLoading = false,
   attendanceStatusConfig,
+  weather = null,
   onRefreshHub,
 }: HubHeroSectionProps) {
   const { canMutate } = useLiffPermissions();
@@ -1206,6 +1210,10 @@ export function HubHeroSection({
                 const isBlueDay = !isRedDay && dayOfWeek === "土";
                 const displayDutyGroup =
                   (ev.activityGroups && ev.activityGroups[0]?.dutyGroup) || ev.dutyGroup;
+                const evForecast =
+                  ev.dateStr && weather?.enabled
+                    ? weather.daysByDate[ev.dateStr]
+                    : undefined;
 
                 const getSlotBadge = (slotType?: string) => {
                   switch (slotType) {
@@ -1316,6 +1324,14 @@ export function HubHeroSection({
 
                     <div className="p-4 pt-3 space-y-3.5 flex-1 flex flex-col justify-between">
                       <div className="space-y-3">
+                        {evForecast && (
+                          <ActivityCardWeatherStrip
+                            forecast={evForecast}
+                            areaLabel={weather?.areaLabel}
+                            variant="card-bar"
+                          />
+                        )}
+
                         {/* 活動スケジュール表示 */}
                         {ev.activityGroups && ev.activityGroups.length > 0 ? (
                           <div className="space-y-1.5">

@@ -42,6 +42,13 @@ import { buildCalendarMonthGridDays } from "@/lib/liff/calendar-month-bg";
 import { getJapaneseHolidayNameFromDateStr } from "@/lib/liff/japanese-holidays";
 import { CalendarMonthPhotoMelt } from "@/components/liff/CalendarMonthPhotoMelt";
 import { CalendarSwipeSurface } from "@/components/liff/CalendarSwipeSurface";
+import {
+  ActivityCardWeatherStrip,
+  CalendarDayWeatherBadge,
+  CalendarWeatherFooterBar,
+  formatWeatherTooltip,
+} from "@/components/liff/WeatherBadge";
+import { useTeamWeather } from "@/lib/liff/use-team-weather";
 import { MonthlySchedulePlanner } from "@/components/schedule/MonthlySchedulePlanner";
 import {
   getSpecialEventCategoryMeta,
@@ -331,10 +338,22 @@ const getAttendanceBadgeInfo = (st: string | undefined) => {
 };
 
 export default function LiffSchedulePage() {
-  const { currentTeam, profile, liff } = useLiff();
-  const { canEditSchedule, canManageTeam, isDemoMode } = useLiffPermissions();
+  const { currentTeam, profile, liff, isLoadingTeam, isDemo } = useLiff();
+  const { canEditSchedule, canManageOps, canManageTeam, isDemoMode } =
+    useLiffPermissions();
+  const isDemoTeam = Boolean(
+    isDemoMode ||
+      isDemo ||
+      currentTeam?.id === "demo-team" ||
+      currentTeam?.isDemo
+  );
   const effectiveCanEditSchedule =
     canEditSchedule || canManageTeam || isDemoMode;
+  const { weather: teamWeather } = useTeamWeather(currentTeam?.id, {
+    isDemo: isDemoTeam,
+    isLoadingTeam,
+  });
+  const weatherByDate = teamWeather?.enabled ? teamWeather.daysByDate : undefined;
   const practiceMatchLabel = usePracticeMatchLabel();
 
   const [sharingScheduleEvent, setSharingScheduleEvent] =
@@ -1701,6 +1720,14 @@ export default function LiffSchedulePage() {
                         const isToday = d.dateStr === todayStr;
                         const isRedDay = d.date.getDay() === 0 || d.isHoliday;
                         const isBlueDay = !isRedDay && d.date.getDay() === 6;
+                        const dayForecast = weatherByDate?.[d.dateStr];
+                        const weatherTitle = dayForecast
+                          ? formatWeatherTooltip(dayForecast, teamWeather?.areaLabel)
+                          : "";
+                        const cellTitle =
+                          [d.holidayName, weatherTitle]
+                            .filter(Boolean)
+                            .join(" / ") || undefined;
 
                         const hasMatch = dayEvents.some(
                           (e) =>
@@ -1722,7 +1749,7 @@ export default function LiffSchedulePage() {
                           <button
                             key={idx}
                             type="button"
-                            title={d.holidayName || undefined}
+                            title={cellTitle}
                             onClick={() => {
                               if (isSelected) {
                                 setSelectedDateStr(null);
@@ -1730,7 +1757,7 @@ export default function LiffSchedulePage() {
                                 setSelectedDateStr(d.dateStr);
                               }
                             }}
-                            className={`flex flex-col items-center justify-center py-1 px-0.5 rounded-lg min-h-[30px] sm:min-h-[32px] transition-all relative cursor-pointer ${
+                            className={`flex flex-col items-center justify-between py-1 px-0.5 rounded-lg min-h-[42px] sm:min-h-[46px] transition-all relative cursor-pointer ${
                               isSelected
                                 ? "bg-primary text-primary-foreground font-black shadow-xs"
                                 : isToday
@@ -1760,42 +1787,48 @@ export default function LiffSchedulePage() {
                               {d.date.getDate()}
                             </span>
 
+                            {dayForecast ? (
+                              <CalendarDayWeatherBadge
+                                forecast={dayForecast}
+                                isSelected={isSelected}
+                                isCurrentMonth={d.isCurrentMonth}
+                              />
+                            ) : null}
+
                             {/* 予定マーカー（通常活動 ＋ 特別行事） */}
-                            {(hasEvents || hasSpecial) && (
-                              <div className="flex items-center gap-0.5 mt-0.5">
-                                {hasEvents && (
-                                  <span
-                                    className={`w-1.5 h-1.5 rounded-full ${
-                                      isSelected
-                                        ? "bg-primary-foreground"
-                                        : hasMatch
-                                        ? "bg-primary"
-                                        : "bg-primary/60"
-                                    }`}
-                                  />
-                                )}
-                                {hasGroups && (
-                                  <span
-                                    className={`w-1 h-1 rounded-full ${
-                                      isSelected
-                                        ? "bg-primary-foreground/80"
-                                        : "bg-primary/40"
-                                    }`}
-                                    title="複数グループ活動あり"
-                                  />
-                                )}
-                                {hasSpecial && (
-                                  <span
-                                    className={`w-1.5 h-1.5 rounded-full ${
-                                      isSelected
-                                        ? "bg-amber-300"
-                                        : "bg-amber-500"
-                                    }`}
-                                    title="チーム行事・特別イベントあり"
-                                  />
-                                )}
-                              </div>
-                            )}
+                            <div className="h-[5px] flex items-center gap-0.5 justify-center">
+                              {hasEvents && (
+                                <span
+                                  className={`w-1.5 h-1.5 rounded-full ${
+                                    isSelected
+                                      ? "bg-primary-foreground"
+                                      : hasMatch
+                                      ? "bg-primary"
+                                      : "bg-primary/60"
+                                  }`}
+                                />
+                              )}
+                              {hasGroups && (
+                                <span
+                                  className={`w-1 h-1 rounded-full ${
+                                    isSelected
+                                      ? "bg-primary-foreground/80"
+                                      : "bg-primary/40"
+                                  }`}
+                                  title="複数グループ活動あり"
+                                />
+                              )}
+                              {hasSpecial && (
+                                <span
+                                  className={`w-1.5 h-1.5 rounded-full ${
+                                    isSelected
+                                      ? "bg-amber-300"
+                                      : "bg-amber-500"
+                                  }`}
+                                  title="チーム行事・特別イベントあり"
+                                />
+                              )}
+                            </div>
                           </button>
                         );
                       })}
@@ -1805,6 +1838,11 @@ export default function LiffSchedulePage() {
               );
             }}
           </CalendarSwipeSurface>
+
+          <CalendarWeatherFooterBar
+            weather={teamWeather}
+            canManageWeather={canManageOps || canManageTeam || isDemoTeam}
+          />
         </div>
 
         {/* 🎉 同月・選択日に確定済みの特別行事がある場合、通常出欠と混ざらない別枠カードとして連動表示 */}
@@ -2033,6 +2071,7 @@ export default function LiffSchedulePage() {
               const displayDutyGroup = (hasActivityGroups && currentGroup?.dutyGroup) ? currentGroup.dutyGroup : ev.dutyGroup;
               const displayCarInfo = (hasActivityGroups && currentGroup?.carInfo) ? currentGroup.carInfo : ev.carInfo;
               const displayTargetGroup = (hasActivityGroups && currentGroup?.targetGroup) ? currentGroup.targetGroup : ev.targetGroup;
+              const evForecast = ev.dateStr ? weatherByDate?.[ev.dateStr] : undefined;
 
               // 🗓️ 日付の曜日・日本の祝日パース（土=青、日・祝=赤の明確な色分け）
               const dateMatch = ev.date?.match(/^(.*?)(?:\((.)\))?$/);
@@ -2263,6 +2302,14 @@ export default function LiffSchedulePage() {
                   </div>
 
                   <div className="p-4 pt-3.5 space-y-3.5">
+                    {evForecast && (
+                      <ActivityCardWeatherStrip
+                        forecast={evForecast}
+                        areaLabel={teamWeather?.areaLabel}
+                        variant="card-bar"
+                      />
+                    )}
+
                     {/* ③ 活動スケジュール表示（午前・午後 ＆ グループ切り替え） */}
                     {hasActivityGroups ? (
                       <div className="space-y-2.5">
