@@ -1,5 +1,5 @@
 // filepath: src/lib/line/weekend-reminder.ts
-import { drizzle } from "drizzle-orm/d1";
+import { getCachedDrizzleWithSchema } from "@/lib/worker-perf";
 import { and, asc, eq, gte, inArray, isNotNull, lt, sql } from "drizzle-orm";
 import * as schema from "@/db/schema";
 import { ensureAllSchemasOnce } from "@/lib/db-helper";
@@ -381,7 +381,7 @@ export async function loadTeamWeekendReminderDigest(
   now: Date,
   appBaseUrl: string
 ): Promise<WeekendReminderDigest | null> {
-  const db = drizzle(d1, { schema });
+  const db = getCachedDrizzleWithSchema(d1);
   const teamRow = await db
     .select({
       id: teams.id,
@@ -552,7 +552,7 @@ export async function runScheduledWeekendReminders(
   }
 
   await ensureAllSchemasOnce(env.DB);
-  const db = drizzle(env.DB, { schema });
+  const db = getCachedDrizzleWithSchema(env.DB);
 
   // line_group_id と weekend_reminder_settings の両方が設定されているチームのみ抽出（D1読取最小化）
   const candidateTeams = await db

@@ -1,6 +1,6 @@
 // filepath: src/api/liff/player-growth.ts
 import { Hono } from "hono";
-import { drizzle } from "drizzle-orm/d1";
+import { getCachedDrizzle } from "@/lib/worker-perf";
 import { asc, eq, inArray } from "drizzle-orm";
 import * as schema from "@/db/schema";
 import { ensurePlayerProfileColumns } from "@/lib/db-helper";
@@ -1633,7 +1633,7 @@ function buildDemoPlayerGrowthResponse(
 
 liffPlayerGrowthRouter.get("/", async (c) => {
   await ensurePlayerProfileColumns(c.env.DB);
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const teamId = c.req.query("teamId") || "demo-team";
   const requestedPlayerId = c.req.query("playerId") || null;
 

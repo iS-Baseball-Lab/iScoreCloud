@@ -1,6 +1,7 @@
 // filepath: src/api/liff/news-generator.ts
 import { Hono, type Context } from "hono";
-import { drizzle } from "drizzle-orm/d1";
+import type { drizzle } from "drizzle-orm/d1";
+import { getCachedDrizzle } from "@/lib/worker-perf";
 import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import * as schema from "@/db/schema";
 import { computeRecentPitchWorkloadByPlayerId } from "@/api/teams/players";
@@ -860,7 +861,7 @@ liffNewsGeneratorRouter.get("/context", async (c) => {
     }
 
     await ensureAllSchemasOnce(c.env.DB);
-    const db = drizzle(c.env.DB);
+    const db = getCachedDrizzle(c.env.DB);
 
     const [
       callerCtx,
@@ -1189,7 +1190,7 @@ liffNewsGeneratorRouter.get("/match-bundle", async (c) => {
     }
 
     await ensureAllSchemasOnce(c.env.DB);
-    const db = drizzle(c.env.DB);
+    const db = getCachedDrizzle(c.env.DB);
     const [callerAccess, matchBundle] = await Promise.all([
       resolveCallerTeamAccess(c),
       loadMatchBundleFromDb(db, teamId, matchId),
@@ -1238,7 +1239,7 @@ liffNewsGeneratorRouter.get("/draft", async (c) => {
     }
 
     await ensureAllSchemasOnce(c.env.DB);
-    const db = drizzle(c.env.DB);
+    const db = getCachedDrizzle(c.env.DB);
 
     if (draftId.startsWith("free:")) {
       const parsedFree = parsePersonalFreeDraftId(draftId, teamId);
@@ -1387,7 +1388,7 @@ liffNewsGeneratorRouter.post("/editor-lock", async (c) => {
     }
 
     await ensureAllSchemasOnce(c.env.DB);
-    const db = drizzle(c.env.DB);
+    const db = getCachedDrizzle(c.env.DB);
     const draftId = `match:${matchId}`;
 
     const [callerCtx, matchRow, existingRow] = await Promise.all([
@@ -1625,7 +1626,7 @@ liffNewsGeneratorRouter.put("/draft", async (c) => {
     }
 
     await ensureAllSchemasOnce(c.env.DB);
-    const db = drizzle(c.env.DB);
+    const db = getCachedDrizzle(c.env.DB);
 
     const [callerCtx, existingGlobalRow] = await Promise.all([
       resolveCallerReporterContext(c, db, teamId),
@@ -1985,7 +1986,7 @@ liffNewsGeneratorRouter.delete("/draft", async (c) => {
     }
 
     await ensureAllSchemasOnce(c.env.DB);
-    const db = drizzle(c.env.DB);
+    const db = getCachedDrizzle(c.env.DB);
     const callerCtx = await resolveCallerReporterContext(c, db, teamId);
     const effectiveOwnerKey = resolveEffectiveOwnerKey(
       callerCtx,

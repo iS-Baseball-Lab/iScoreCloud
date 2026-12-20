@@ -58,6 +58,7 @@ import {
 } from "lucide-react";
 import type {
   ConvoyDirection,
+  ConvoyPositionsPollResponse,
   ConvoySnapshotResponse,
   ConvoyVehicleLiveState,
   ConvoyVehicleStatus,
@@ -760,6 +761,9 @@ export function CarpoolConvoyLiveMap({
   const lastSentAtRef = useRef<number>(0);
   const isPollingInFlightRef = useRef(false);
   const pendingRefetchRef = useRef(false);
+  const pendingFullRefetchRef = useRef(false);
+  const snapshotRef = useRef<ConvoySnapshotResponse | null>(null);
+  snapshotRef.current = snapshot;
 
   // イベント・チーム切替時に自動割当・フィットフラグをリセット
   useEffect(() => {
@@ -770,25 +774,82 @@ export function CarpoolConvoyLiveMap({
   }, [teamId, eventId, direction]);
 
   // ==========================================
-  // 1. サーバーからの隊列スナップショット取得（稼働号車あり: 5秒 / 待機中: 15秒 省電力ポーリング）
+  // 1. サーバーからの隊列スナップショット取得（稼働号車あり: 5秒 / 待機中: 15秒 省電力・軽量差分ポーリング）
   // ==========================================
   const carsRef = useRef(cars);
   carsRef.current = cars;
 
-  const fetchSnapshot = useCallback(async () => {
+  const fetchSnapshot = useCallback(async (options?: { positionsOnly?: boolean }) => {
     if (!eventId) return;
     if (isPollingInFlightRef.current) {
       pendingRefetchRef.current = true;
+      if (!options?.positionsOnly) {
+        pendingFullRefetchRef.current = true;
+      }
       return;
     }
     if (typeof navigator !== "undefined" && navigator.onLine === false) return;
     isPollingInFlightRef.current = true;
     try {
+      const currentSnap = snapshotRef.current;
+      const canUsePositionsPoll =
+        Boolean(options?.positionsOnly) &&
+        Boolean(currentSnap) &&
+        !currentSnap?.isDemo &&
+        currentSnap?.eventId === eventId &&
+        currentSnap?.direction === direction &&
+        teamId !== "demo-team" &&
+        eventId !== "demo-event-carpool";
+
       const qs = new URLSearchParams({
         teamId: teamId || "demo-team",
         eventId,
         direction,
       });
+
+      if (canUsePositionsPoll && currentSnap) {
+        qs.set("mode", "positions");
+        const stateValues = Object.values(currentSnap.states || {});
+        let maxUpdatedAt = 0;
+        for (const st of stateValues) {
+          if (st.updatedAt > maxUpdatedAt) maxUpdatedAt = st.updatedAt;
+        }
+        qs.set("sinceUpdatedAt", String(maxUpdatedAt));
+        qs.set("sinceCount", String(stateValues.length));
+
+        const res = await fetch(`/api/liff/carpool-convoy?${qs.toString()}`, {
+          cache: "no-store",
+        });
+        if (!res.ok) return;
+        const pollData = (await res.json()) as ConvoyPositionsPollResponse;
+        if (!pollData.success) return;
+
+        if (pollData.unchanged) {
+          if (stateValues.length > 0) {
+            setSnapshot((prev) =>
+              prev && prev.eventId === eventId && prev.direction === direction
+                ? { ...prev, serverTime: pollData.serverTime }
+                : prev
+            );
+          }
+          return;
+        }
+
+        if (pollData.states) {
+          const nextStates = pollData.states;
+          setSnapshot((prev) =>
+            prev && prev.eventId === eventId && prev.direction === direction
+              ? {
+                  ...prev,
+                  serverTime: pollData.serverTime,
+                  states: nextStates,
+                }
+              : prev
+          );
+        }
+        return;
+      }
+
       if (effectiveUserId) qs.set("userId", effectiveUserId);
       if (effectiveUserName) qs.set("userName", effectiveUserName);
 
@@ -825,8 +886,10 @@ export function CarpoolConvoyLiveMap({
       isPollingInFlightRef.current = false;
       setIsInitialLoading(false);
       if (pendingRefetchRef.current) {
+        const shouldRunFull = pendingFullRefetchRef.current;
         pendingRefetchRef.current = false;
-        void fetchSnapshot();
+        pendingFullRefetchRef.current = false;
+        void fetchSnapshot(shouldRunFull ? undefined : { positionsOnly: true });
       }
     }
   }, [teamId, eventId, direction, effectiveUserId, effectiveUserName]);
@@ -857,13 +920,13 @@ export function CarpoolConvoyLiveMap({
     const pollIntervalMs = hasActiveSharingVehicle ? 5000 : 15_000;
     const timer = window.setInterval(() => {
       if (document.visibilityState === "visible") {
-        void fetchSnapshot();
+        void fetchSnapshot({ positionsOnly: true });
       }
     }, pollIntervalMs);
 
     const onVisibility = () => {
       if (document.visibilityState === "visible") {
-        void fetchSnapshot();
+        void fetchSnapshot({ positionsOnly: true });
       }
     };
     document.addEventListener("visibilitychange", onVisibility);

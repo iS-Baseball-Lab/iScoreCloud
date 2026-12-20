@@ -16,6 +16,7 @@ import {
   type PlayerConditionStatus,
 } from "@/lib/liff/player-condition";
 import type { PlayerProfileDetails } from "@/lib/liff/player-profile-schema";
+import { BoundedVersionedCache } from "@/lib/versioned-cache";
 
 export type CanonicalDefensivePosition =
   | "P"
@@ -597,6 +598,62 @@ function cleanUniformKey(raw: string | null | undefined): string {
   return (raw || "").trim().replace(/^#/, "");
 }
 
+type AggregatedTeamPlayerPositionsResult = {
+  byPlayerId: Map<string, AggregatedPlayerPositions>;
+  perMatchPlayerPositions: Map<string, Map<string, CanonicalDefensivePosition[]>>;
+  perMatchPlayerOrders: Map<string, Map<string, number[]>>;
+};
+
+const teamPositionsCache = new BoundedVersionedCache<AggregatedTeamPlayerPositionsResult>({
+  maxEntries: 24,
+  ttlMs: 5 * 60 * 1000,
+});
+
+function buildRosterSignatureForPositions(
+  rosterPlayers: RosterPlayerProfileForPos[]
+): string {
+  return rosterPlayers
+    .map(
+      (rp) =>
+        `${rp.id}:${rp.name || ""}:${rp.uniformNumber || ""}:${rp.primaryPosition || ""}:${
+          Array.isArray(rp.subPositions)
+            ? rp.subPositions.join(",")
+            : String(rp.subPositions || "")
+        }`
+    )
+    .join("|");
+}
+
+async function computeTeamPositionsVersionKey(
+  d1: D1Database,
+  teamId: string,
+  rosterPlayers: RosterPlayerProfileForPos[]
+): Promise<string | null> {
+  try {
+    const row = await d1
+      .prepare(
+        `SELECT
+          (SELECT COUNT(*) || ':' ||
+                  COALESCE(SUM(LENGTH(COALESCE(status,'')) + LENGTH(COALESCE(batting_order,'')) + LENGTH(COALESCE(my_lineup,''))), 0) || ':' ||
+                  COALESCE(MAX(created_at), 0)
+             FROM matches WHERE team_id = ?1) AS mSig,
+          (SELECT COUNT(*) || ':' || COALESCE(SUM(LENGTH(COALESCE(ml.position,'')) + COALESCE(ml.batting_order,0)), 0)
+             FROM match_lineups ml INNER JOIN matches m ON ml.match_id = m.id WHERE m.team_id = ?1) AS luSig,
+          (SELECT COUNT(*) || ':' || COALESCE(MAX(s.updated_at), 0) || ':' ||
+                  COALESCE(SUM(LENGTH(COALESCE(s.top_structure_json,'')) + LENGTH(COALESCE(s.bottom_structure_json,''))), 0)
+             FROM match_scorebook_snapshots s INNER JOIN matches m ON s.match_id = m.id WHERE m.team_id = ?1) AS snapSig,
+          (SELECT COUNT(*) || ':' || COALESCE(MAX(ab.created_at), 0)
+             FROM at_bats ab INNER JOIN matches m ON ab.match_id = m.id WHERE m.team_id = ?1) AS abSig`
+      )
+      .bind(teamId)
+      .first<Record<string, string | number | null>>();
+    if (!row) return null;
+    return `${row.mSig ?? ""}#${row.luSig ?? ""}#${row.snapSig ?? ""}#${row.abSig ?? ""}#${buildRosterSignatureForPositions(rosterPlayers)}`;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * チームの実戦試合データ（スナップショット構造・スタメンJSON・match_lineups・投手打席履歴）から
  * 各選手の守備位置出場試合数・打順出場試合数を一括集計し、
@@ -606,11 +663,19 @@ export async function aggregateTeamPlayerPositions(
   d1: D1Database,
   teamId: string,
   rosterPlayers: RosterPlayerProfileForPos[]
-): Promise<{
-  byPlayerId: Map<string, AggregatedPlayerPositions>;
-  perMatchPlayerPositions: Map<string, Map<string, CanonicalDefensivePosition[]>>;
-  perMatchPlayerOrders: Map<string, Map<string, number[]>>;
-}> {
+): Promise<AggregatedTeamPlayerPositionsResult> {
+  const versionKey = await computeTeamPositionsVersionKey(
+    d1,
+    teamId,
+    rosterPlayers
+  );
+  if (versionKey) {
+    const cached = teamPositionsCache.get(teamId, versionKey);
+    if (cached) {
+      return cached;
+    }
+  }
+
   const byPlayerId = new Map<string, AggregatedPlayerPositions>();
   const perMatchPlayerPositions = new Map<
     string,
@@ -1003,11 +1068,15 @@ export async function aggregateTeamPlayerPositions(
     }
   }
 
-  return {
+  const result: AggregatedTeamPlayerPositionsResult = {
     byPlayerId,
     perMatchPlayerPositions,
     perMatchPlayerOrders,
   };
+  if (versionKey) {
+    teamPositionsCache.set(teamId, versionKey, result);
+  }
+  return result;
 }
 
 /**

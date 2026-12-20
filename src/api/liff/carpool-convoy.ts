@@ -41,10 +41,12 @@ import {
   type RoadRouteGeometryResult,
   type RouteAnchorPoint,
 } from "@/lib/liff/carpool-route-geometry";
+import { getCachedDrizzle } from "@/lib/worker-perf";
 import type { WorkerEnv } from "@/types/api";
 import type {
   ConvoyDirection,
   ConvoyLocationUpdatePayload,
+  ConvoyPositionsPollResponse,
   ConvoySnapshotResponse,
   ConvoyTargetLocationInfo,
   ConvoyVehicleLiveState,
@@ -456,6 +458,9 @@ liffCarpoolConvoyRouter.get("/", async (c) => {
   const eventIdParam = (c.req.query("eventId") || "").trim();
   const direction = normalizeDirection(c.req.query("direction"));
   const rawUserName = (c.req.query("userName") || "").trim();
+  const pollMode = (c.req.query("mode") || "").trim();
+  const sinceUpdatedAtRaw = Number(c.req.query("sinceUpdatedAt") || "");
+  const sinceCountRaw = Number(c.req.query("sinceCount") || "");
 
   if (!teamId || teamId === "demo-team" || eventIdParam === "demo-event-carpool") {
     return c.json(buildDemoSnapshot(c.env, direction));
@@ -471,8 +476,122 @@ liffCarpoolConvoyRouter.get("/", async (c) => {
       );
     }
 
-    const db = drizzle(c.env.DB);
+    const db = getCachedDrizzle(c.env.DB);
     const now = Date.now();
+
+    // ⚡ 5秒/15秒の定期ポーリング用軽量パス（位置テーブルのみ取得し、メンバー・球場・Mapsキー・短縮URL展開を完全スキップ）
+    if (pollMode === "positions" && eventIdParam) {
+      const isTestConvoyPoll = eventIdParam === TEST_CONVOY_EVENT_ID;
+      let validCarpoolIdSet: Set<string>;
+      let liveRows: Array<typeof carpoolLiveLocations.$inferSelect>;
+
+      if (isTestConvoyPoll) {
+        validCarpoolIdSet = TEST_CARPOOL_IDS;
+        liveRows = await db
+          .select()
+          .from(carpoolLiveLocations)
+          .where(
+            and(
+              eq(carpoolLiveLocations.teamId, teamId),
+              eq(carpoolLiveLocations.eventId, TEST_CONVOY_EVENT_ID),
+              eq(carpoolLiveLocations.direction, direction)
+            )
+          )
+          .all();
+      } else {
+        const [eventCheckRows, carpoolIdRows, fetchedLiveRows] = await db.batch([
+          db
+            .select({ id: events.id })
+            .from(events)
+            .where(and(eq(events.id, eventIdParam), eq(events.teamId, teamId)))
+            .limit(1),
+          db
+            .select({ id: eventCarpools.id })
+            .from(eventCarpools)
+            .where(eq(eventCarpools.eventId, eventIdParam)),
+          db
+            .select()
+            .from(carpoolLiveLocations)
+            .where(
+              and(
+                eq(carpoolLiveLocations.teamId, teamId),
+                eq(carpoolLiveLocations.eventId, eventIdParam),
+                eq(carpoolLiveLocations.direction, direction)
+              )
+            ),
+        ]);
+        if (!eventCheckRows[0]) {
+          const emptyPoll: ConvoyPositionsPollResponse = {
+            success: true,
+            mode: "positions",
+            eventId: eventIdParam,
+            direction,
+            serverTime: now,
+            states: {},
+          };
+          return c.json(emptyPoll);
+        }
+        validCarpoolIdSet = new Set(carpoolIdRows.map((r) => r.id));
+        liveRows = fetchedLiveRows;
+      }
+
+      const states: Record<string, ConvoyVehicleLiveState> = {};
+      let maxUpdatedAt = 0;
+      let stateCount = 0;
+      for (const row of liveRows) {
+        if (!validCarpoolIdSet.has(row.carpoolId)) continue;
+        if (now - row.updatedAt > LIVE_LOCATION_TTL_MS) continue;
+        const status = normalizeStatus(row.status);
+        const isSharing = Boolean(row.isSharing) && status !== "arrived";
+        const exposeCoords = isSharing || status === "arrived";
+        states[row.carpoolId] = {
+          carpoolId: row.carpoolId,
+          direction,
+          isSharing,
+          status,
+          latitude: exposeCoords ? row.latitude ?? null : null,
+          longitude: exposeCoords ? row.longitude ?? null : null,
+          heading: isSharing ? row.heading ?? null : null,
+          speedKmh: isSharing ? row.speedKmh ?? null : null,
+          accuracyM: exposeCoords ? row.accuracyM ?? null : null,
+          senderName: row.senderName || null,
+          updatedAt: row.updatedAt,
+        };
+        stateCount += 1;
+        if (row.updatedAt > maxUpdatedAt) {
+          maxUpdatedAt = row.updatedAt;
+        }
+      }
+
+      if (
+        Number.isFinite(sinceUpdatedAtRaw) &&
+        sinceUpdatedAtRaw >= 0 &&
+        Number.isFinite(sinceCountRaw) &&
+        sinceCountRaw >= 0 &&
+        maxUpdatedAt <= sinceUpdatedAtRaw &&
+        stateCount === sinceCountRaw
+      ) {
+        const unchangedRes: ConvoyPositionsPollResponse = {
+          success: true,
+          mode: "positions",
+          eventId: eventIdParam,
+          direction,
+          serverTime: now,
+          unchanged: true,
+        };
+        return c.json(unchangedRes);
+      }
+
+      const pollRes: ConvoyPositionsPollResponse = {
+        success: true,
+        mode: "positions",
+        eventId: eventIdParam,
+        direction,
+        serverTime: now,
+        states,
+      };
+      return c.json(pollRes);
+    }
 
     const [
       teamRow,
@@ -995,7 +1114,7 @@ liffCarpoolConvoyRouter.put("/location", async (c) => {
       );
     }
 
-    const db = drizzle(c.env.DB);
+    const db = getCachedDrizzle(c.env.DB);
     const rowId = isTestConvoy
       ? `${teamId}:${carpoolId}:${direction}`
       : `${carpoolId}:${direction}`;
@@ -1226,7 +1345,7 @@ liffCarpoolConvoyRouter.get("/maps-key", async (c) => {
       );
     }
 
-    const db = drizzle(c.env.DB);
+    const db = getCachedDrizzle(c.env.DB);
     const [teamRow, allMembers] = await Promise.all([
       db
         .select({
@@ -1329,7 +1448,7 @@ liffCarpoolConvoyRouter.put("/maps-key", async (c) => {
       return c.json({ success: false, error: "認証が必要です" }, 401);
     }
 
-    const db = drizzle(c.env.DB);
+    const db = getCachedDrizzle(c.env.DB);
 
     const [teamRow, allMembers] = await Promise.all([
       db

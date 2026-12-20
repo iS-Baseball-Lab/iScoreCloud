@@ -1,6 +1,7 @@
 // filepath: src/api/liff/gallery.ts
 import { Hono } from "hono";
-import { drizzle } from "drizzle-orm/d1";
+import type { drizzle } from "drizzle-orm/d1";
+import { getCachedDrizzle } from "@/lib/worker-perf";
 import { and, asc, desc, eq, inArray, isNotNull, lte, sql } from "drizzle-orm";
 import {
   galleryAlbums,
@@ -224,7 +225,7 @@ async function purgeExpiredOriginalsForTeam(
   if (nowMs - prevMs < 5 * 60_000) return;
   lastCleanupByTeam.set(teamId, nowMs);
 
-  const db = drizzle(env.DB);
+  const db = getCachedDrizzle(env.DB);
   const nowSec = Math.floor(nowMs / 1000);
   const expiredRows = await db
     .select({
@@ -675,7 +676,7 @@ app.get("/", async (c) => {
     );
   }
 
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const nowSec = Math.floor(Date.now() / 1000);
 
   const [albumRows, photoRows, matchRows, tournamentRows] = await Promise.all([
@@ -958,7 +959,7 @@ app.get("/albums/:albumId", async (c) => {
   }
 
   await ensureGallerySchema(c.env.DB);
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const nowSec = Math.floor(Date.now() / 1000);
 
   const albumRow = await db
@@ -1158,7 +1159,7 @@ app.post("/albums", async (c) => {
   }
 
   await ensureGallerySchema(c.env.DB);
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
 
   const matchId = body.matchId ? body.matchId.trim() : null;
   if (matchId) {
@@ -1284,7 +1285,7 @@ app.patch("/albums/:albumId", async (c) => {
   }
 
   await ensureGallerySchema(c.env.DB);
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
 
   const album = await db
     .select()
@@ -1381,7 +1382,7 @@ app.delete("/albums/:albumId", async (c) => {
   }
 
   await ensureGallerySchema(c.env.DB);
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
 
   const album = await db
     .select()
@@ -1465,7 +1466,7 @@ app.post("/albums/:albumId/photos", async (c) => {
   }
 
   await ensureGallerySchema(c.env.DB);
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
 
   const album = await db
     .select({ id: galleryAlbums.id, teamId: galleryAlbums.teamId })
@@ -1646,7 +1647,7 @@ app.put("/photos/:photoId/original", async (c) => {
   }
 
   await ensureGallerySchema(c.env.DB);
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
 
   const photo = await db
     .select({
@@ -1769,7 +1770,7 @@ app.post("/albums/:albumId/purge-originals", async (c) => {
   }
 
   await ensureGallerySchema(c.env.DB);
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
 
   const album = await db
     .select()
@@ -1883,7 +1884,7 @@ app.post("/photos/delete", async (c) => {
   }
 
   await ensureGallerySchema(c.env.DB);
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
 
   const album = await db
     .select()

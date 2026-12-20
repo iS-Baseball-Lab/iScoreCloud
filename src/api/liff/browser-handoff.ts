@@ -1,7 +1,7 @@
 // filepath: src/api/liff/browser-handoff.ts
 import { Hono } from "hono";
 import { and, eq, gt, isNull, lt, or } from "drizzle-orm";
-import { drizzle } from "drizzle-orm/d1";
+import { getCachedDrizzle } from "@/lib/worker-perf";
 import { browserHandoffTokens } from "@/db/schema/auth";
 import { ensureAllSchemasOnce } from "@/lib/db-helper";
 import {
@@ -146,7 +146,7 @@ app.post("/issue", async (c) => {
       : access.primaryUserPicture || access.sessionUser?.image || null;
   const safePictureUrl = sanitizeHandoffPictureUrl(rawPic);
 
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const now = Date.now();
   const cleanupCutoff = now - CLEANUP_GRACE_MS;
 
@@ -345,7 +345,7 @@ app.post("/redeem", async (c) => {
 
   const secretHash = await hashHandoffSecret(kind, secret);
   const now = Date.now();
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
 
   const row = await db
     .select()

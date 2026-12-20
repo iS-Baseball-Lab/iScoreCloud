@@ -1,6 +1,7 @@
 // filepath: src/api/liff/baseball-board.ts
 import { Hono } from "hono";
-import { drizzle } from "drizzle-orm/d1";
+import type { drizzle } from "drizzle-orm/d1";
+import { getCachedDrizzle } from "@/lib/worker-perf";
 import { and, desc, eq, inArray, lt } from "drizzle-orm";
 import * as schema from "@/db/schema";
 import { resolveCallerTeamAccess, type CallerTeamAccess } from "@/lib/team-access";
@@ -402,7 +403,7 @@ liffBaseballBoardRouter.get("/rooms", async (c) => {
       );
     }
 
-    const db = drizzle(c.env.DB);
+    const db = getCachedDrizzle(c.env.DB);
     const nowMs = Date.now();
 
     // 古い終了・放置ルームの非同期クリーンアップ（レスポンスを一切ブロックしない）
@@ -499,7 +500,7 @@ liffBaseballBoardRouter.post("/rooms", async (c) => {
     const hostBatsFirst = body.hostBatsFirst !== false;
     const hostSide: OnlineTeamSide = hostBatsFirst ? "away" : "home";
 
-    const db = drizzle(c.env.DB);
+    const db = getCachedDrizzle(c.env.DB);
     const [defaultName, rosterCandidates, roomCode] = await Promise.all([
       resolveCallerDisplayNameInTeam(db, teamId, access),
       loadTeamRosterCandidates(db, teamId),
@@ -607,7 +608,7 @@ liffBaseballBoardRouter.post("/rooms/join", async (c) => {
       );
     }
 
-    const db = drizzle(c.env.DB);
+    const db = getCachedDrizzle(c.env.DB);
     let targetRoom: RoomRow | undefined;
 
     if (roomId) {
@@ -798,7 +799,7 @@ liffBaseballBoardRouter.get("/rooms/:roomId", async (c) => {
       );
     }
 
-    const db = drizzle(c.env.DB);
+    const db = getCachedDrizzle(c.env.DB);
     const row = await db
       .select()
       .from(baseballBoardRooms)
@@ -894,7 +895,7 @@ liffBaseballBoardRouter.post("/rooms/:roomId/pitch", async (c) => {
       );
     }
 
-    const db = drizzle(c.env.DB);
+    const db = getCachedDrizzle(c.env.DB);
     const row = await db
       .select()
       .from(baseballBoardRooms)
@@ -1075,7 +1076,7 @@ liffBaseballBoardRouter.post("/rooms/:roomId/resolve", async (c) => {
       );
     }
 
-    const db = drizzle(c.env.DB);
+    const db = getCachedDrizzle(c.env.DB);
     const row = await db
       .select()
       .from(baseballBoardRooms)
@@ -1235,7 +1236,7 @@ liffBaseballBoardRouter.post("/rooms/:roomId/rematch", async (c) => {
       );
     }
 
-    const db = drizzle(c.env.DB);
+    const db = getCachedDrizzle(c.env.DB);
     const row = await db
       .select()
       .from(baseballBoardRooms)
@@ -1374,7 +1375,7 @@ liffBaseballBoardRouter.post("/rooms/:roomId/leave", async (c) => {
       );
     }
 
-    const db = drizzle(c.env.DB);
+    const db = getCachedDrizzle(c.env.DB);
     const row = await db
       .select()
       .from(baseballBoardRooms)

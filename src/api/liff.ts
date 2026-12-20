@@ -181,9 +181,12 @@ import {
   bytesToDataUrlFast,
   compareJa,
   compareJaNumeric,
+  computeTeamStatsVersionKey,
   formatJaMonthDayWeekday,
   formatJaYmdSlash,
   getCachedDrizzle,
+  getCachedTeamStatsJson,
+  setCachedTeamStatsJson,
 } from "@/lib/worker-perf";
 import {
   canManageSystem,
@@ -1214,7 +1217,7 @@ app.get("/official-account-friendship", async (c) => {
   // 🔗 公式LINEトーク（Webhook は LINE ユーザーIDのみ受信）でチームを認識できるよう、
   // 検証済み LIFF LINE ID をアプリ本人IDへ紐付ける（メール/Google ログイン・旧 LINE ID 参加者向け）
   if (verifiedLiffUser?.uid && access.isAuthenticated && access.primaryUserId) {
-    await linkVerifiedLiffLineUserToCaller(drizzle(c.env.DB), {
+    await linkVerifiedLiffLineUserToCaller(getCachedDrizzle(c.env.DB), {
       verifiedLineUserId: verifiedLiffUser.uid,
       primaryUserId: access.primaryUserId,
       primaryUserName: access.primaryUserName,
@@ -7950,6 +7953,17 @@ app.get("/stats", async (c) => {
       return c.json(buildDemoStatsResponse());
     }
 
+    const bypassCache = c.req.header("X-iScore-Bypass-Cache") === "1";
+    const statsVersionKey = await computeTeamStatsVersionKey(c.env.DB, teamId);
+    if (!bypassCache && statsVersionKey) {
+      const cachedJson = getCachedTeamStatsJson(teamId, statsVersionKey);
+      if (cachedJson) {
+        return c.body(cachedJson, 200, {
+          "Content-Type": "application/json; charset=utf-8",
+        });
+      }
+    }
+
     const [teamRow, rawTeamMatches, rosterPlayers] = await Promise.all([
       db
         .select({
@@ -9383,7 +9397,7 @@ app.get("/stats", async (c) => {
       practice: finalizeSection(sectionAccs.practice),
     };
 
-    return c.json({
+    const statsPayload = {
       success: true,
       isDemo: false,
       team: {
@@ -9401,6 +9415,13 @@ app.get("/stats", async (c) => {
       stats: sectionsByFilter.all.summary,
       sectionsByFilter,
       matches: enrichedMatches,
+    };
+    const serializedStatsJson = JSON.stringify(statsPayload);
+    if (statsVersionKey) {
+      setCachedTeamStatsJson(teamId, statsVersionKey, serializedStatsJson);
+    }
+    return c.body(serializedStatsJson, 200, {
+      "Content-Type": "application/json; charset=utf-8",
     });
   } catch (error: unknown) {
     console.error("Failed to load liff stats:", error);

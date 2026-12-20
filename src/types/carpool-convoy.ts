@@ -57,6 +57,16 @@ export interface ConvoySnapshotResponse {
   states: Record<string, ConvoyVehicleLiveState>;
 }
 
+export interface ConvoyPositionsPollResponse {
+  success: boolean;
+  mode: "positions";
+  eventId: string;
+  direction: ConvoyDirection;
+  serverTime: number;
+  unchanged?: boolean;
+  states?: Record<string, ConvoyVehicleLiveState>;
+}
+
 export interface ConvoyLocationUpdatePayload {
   teamId: string;
   eventId: string;

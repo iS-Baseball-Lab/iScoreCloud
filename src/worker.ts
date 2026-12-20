@@ -119,7 +119,15 @@ const app = new Hono<{ Bindings: WorkerEnv }>()
 
 // 🛡️ ミドルウェア・ルート未捕捉例外でも必ずJSONを返し、クライアント側の res.json() 失敗（通信エラー誤認）を防止
 app.onError((err, c) => {
-  console.error('[Hono Unhandled Error]', c.req.method, c.req.path, err)
+  console.error(
+    JSON.stringify({
+      event: 'hono_unhandled_error',
+      method: c.req.method,
+      path: c.req.path,
+      errorCode: 'WORKER_INTERNAL_ERROR',
+      error: err instanceof Error ? err.message : String(err),
+    })
+  )
   return c.json(
     {
       success: false,
@@ -248,6 +256,7 @@ export default {
 
     // 💡 規約: API パスは Hono に、静的アセットは ASSETS (Cloudflare Workers) に振り分け
     if (url.pathname.startsWith('/api/')) {
+      const apiStartedAt = Date.now()
       try {
         // ⚡ 公開環境設定エンドポイント（D1・個人セッション不使用）の 0ms 即時応答パス
         if (request.method === 'GET' && url.pathname === '/api/liff/config') {
@@ -284,6 +293,25 @@ export default {
           clearInvalidSessionProof,
         } = await sanitizeIncomingApiRequest(request, env)
         const apiRes = await app.fetch(sanitizedRequest, env, ctx)
+
+        const durationMs = Date.now() - apiStartedAt
+        const isLongIoRoute =
+          url.pathname.startsWith('/api/liff/scorebook/') ||
+          url.pathname.startsWith('/api/liff/grounds/ai-lookup') ||
+          url.pathname.startsWith('/api/liff/related-teams') ||
+          url.pathname.startsWith('/api/matches/')
+        const slowThresholdMs = isLongIoRoute ? 15_000 : 3_000
+        if (durationMs >= slowThresholdMs) {
+          console.warn(
+            JSON.stringify({
+              event: 'slow_api_request',
+              method: request.method,
+              path: url.pathname,
+              status: apiRes.status,
+              durationMs,
+            })
+          )
+        }
 
         // Better-Auth コールバック（複数 Set-Cookie・302リダイレクト）のヘッダー構造を維持しつつセキュリティヘッダーを付与
         if (url.pathname.startsWith('/api/auth/')) {
@@ -332,7 +360,16 @@ export default {
           headers,
         })
       } catch (err) {
-        console.error('[Worker API Fatal Error]', request.method, url.pathname, err)
+        console.error(
+          JSON.stringify({
+            event: 'worker_api_fatal_error',
+            method: request.method,
+            path: url.pathname,
+            errorCode: 'WORKER_UNHANDLED_EXCEPTION',
+            durationMs: Date.now() - apiStartedAt,
+            error: err instanceof Error ? err.message : String(err),
+          })
+        )
         const errHeaders = new Headers({
           'Content-Type': 'application/json; charset=utf-8',
           'Cache-Control': 'no-store, no-cache, must-revalidate',
@@ -435,7 +472,13 @@ export default {
       : new Date()
     ctx.waitUntil(
       runScheduledWeekendReminders(env, scheduledDate).catch((err) => {
-        console.error('[Scheduled Weekend Reminder Error]:', err)
+        console.error(
+          JSON.stringify({
+            event: 'scheduled_weekend_reminder_error',
+            cron: controller.cron || null,
+            error: err instanceof Error ? err.message : String(err),
+          })
+        )
       })
     )
   },

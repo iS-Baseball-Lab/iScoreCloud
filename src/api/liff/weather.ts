@@ -1,6 +1,6 @@
 // filepath: src/api/liff/weather.ts
 import { Hono } from "hono";
-import { drizzle } from "drizzle-orm/d1";
+import { getCachedDrizzle } from "@/lib/worker-perf";
 import { eq, or } from "drizzle-orm";
 import * as schema from "@/db/schema";
 import { ensureAllSchemasOnce } from "@/lib/db-helper";
@@ -241,7 +241,7 @@ liffWeatherRouter.get("/", async (c) => {
         targetAreaCode = queryAreaCode || null;
         source = "preview";
       } else {
-        const db = drizzle(c.env.DB);
+        const db = getCachedDrizzle(c.env.DB);
         const teamRow = await db
           .select({
             id: teams.id,
@@ -440,7 +440,7 @@ liffWeatherRouter.post("/settings", async (c) => {
       );
     }
 
-    const db = drizzle(c.env.DB);
+    const db = getCachedDrizzle(c.env.DB);
     const existingRow = await db
       .select({ scheduleSettings: teams.scheduleSettings })
       .from(teams)

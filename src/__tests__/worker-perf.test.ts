@@ -179,4 +179,62 @@ describe("Worker CPU optimization helpers", () => {
     const fields = await peekJsonBodyFields(fakeCtx);
     expect(fields).toBeNull();
   });
+
+  it("validates version, TTL expiration, and LRU eviction in BoundedVersionedCache", async () => {
+    const { BoundedVersionedCache } = await import("@/lib/versioned-cache");
+    const cache = new BoundedVersionedCache<string>({
+      maxEntries: 2,
+      ttlMs: 10_000,
+    });
+
+    cache.set("team-a", "v1", "payload-a1", 1_000);
+    cache.set("team-b", "v1", "payload-b1", 1_000);
+    expect(cache.size).toBe(2);
+
+    // Hit refreshes LRU order for team-a
+    expect(cache.get("team-a", "v1", 2_000)).toBe("payload-a1");
+    // Version mismatch immediately invalidates without returning stale data
+    expect(cache.get("team-b", "v2", 2_000)).toBeUndefined();
+    expect(cache.size).toBe(1);
+
+    // Re-insert team-b and add team-c -> evicts oldest (team-a if team-b is newer)
+    cache.set("team-b", "v2", "payload-b2", 3_000);
+    cache.set("team-c", "v1", "payload-c1", 4_000);
+    expect(cache.size).toBe(2);
+    expect(cache.get("team-a", "v1", 5_000)).toBeUndefined();
+    expect(cache.get("team-b", "v2", 5_000)).toBe("payload-b2");
+    expect(cache.get("team-c", "v1", 5_000)).toBe("payload-c1");
+
+    // Expired entry is evicted on read
+    expect(cache.get("team-c", "v1", 20_000)).toBeUndefined();
+  });
+
+  it("caches team stats JSON by version key and skips oversized payloads", async () => {
+    const { getCachedTeamStatsJson, setCachedTeamStatsJson } = await import(
+      "@/lib/worker-perf"
+    );
+    setCachedTeamStatsJson("team-stats-test", "ver-1", '{"ok":true}');
+    expect(getCachedTeamStatsJson("team-stats-test", "ver-1")).toBe('{"ok":true}');
+    expect(getCachedTeamStatsJson("team-stats-test", "ver-2")).toBeUndefined();
+
+    // Oversized JSON (> 512KB) is not retained to protect 128MB isolate memory limit
+    setCachedTeamStatsJson("team-stats-huge", "ver-1", "x".repeat(600_000));
+    expect(getCachedTeamStatsJson("team-stats-huge", "ver-1")).toBeUndefined();
+  });
+
+  it("declares Paid-plan safety limits, source maps, and Observability in wrangler.toml", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const toml = fs.readFileSync(
+      path.resolve(process.cwd(), "wrangler.toml"),
+      "utf8"
+    );
+    expect(toml).toContain("upload_source_maps = true");
+    expect(toml).toMatch(/\[limits\][\s\S]*cpu_ms\s*=\s*\d+/);
+    expect(toml).toMatch(/\[limits\][\s\S]*subrequests\s*=\s*\d+/);
+    expect(toml).toContain("redact_query_string = true");
+    expect(toml).toContain("[observability.traces]");
+    expect(toml).toContain("head_sampling_rate = 0.05");
+    expect(toml).toContain("[observability.issues]");
+  });
 });
