@@ -53,8 +53,10 @@ export interface PrecedingRunnerSummary {
   /** インプレー打球時点の所在塁（投球間アウト時は null、本塁生還済時は "HP"） */
   baseAtInPlay: OccupiedBaseKey | "HP" | null;
   isOutPrePlay: boolean;
-  /** インプレーでの明示的 ScorebookV2Advance（未登録なら null） */
+  /** インプレーでの明示的 ScorebookV2Advance（未登録なら null。複数段階時は最終段階） */
   inPlayExplicitMove: ScorebookV2Advance | null;
+  /** インプレーでの明示的 ScorebookV2Advance 一覧（同一打席内の2段階進塁等を順番通り保持） */
+  inPlayExplicitMoves: ScorebookV2Advance[];
   /** 打席終了時点の最終到達塁（アウト時はアウトになった塁） */
   finalBase: OccupiedBaseKey | "HP";
   isOut: boolean;
@@ -527,6 +529,7 @@ interface InternalTrackedRunner {
   currentBase: OccupiedBaseKey | "HP" | null;
   isOutPrePlay: boolean;
   inPlayExplicitMove: ScorebookV2Advance | null;
+  inPlayExplicitMoves: ScorebookV2Advance[];
   finalBase: OccupiedBaseKey | "HP";
   isOut: boolean;
   effectiveMethod: AdvanceMethodCode;
@@ -783,6 +786,7 @@ export function simulateSheetRunners(
             currentBase: bKey,
             isOutPrePlay: false,
             inPlayExplicitMove: null,
+            inPlayExplicitMoves: [],
             finalBase: bKey,
             isOut: false,
             effectiveMethod: "other",
@@ -862,6 +866,7 @@ export function simulateSheetRunners(
                   currentBase: fromBase,
                   isOutPrePlay: false,
                   inPlayExplicitMove: null,
+            inPlayExplicitMoves: [],
                   finalBase: fromBase,
                   isOut: false,
                   effectiveMethod: "other",
@@ -1047,6 +1052,7 @@ export function simulateSheetRunners(
           if (matchAdv) {
             usedAdvIds.add(matchAdv.id);
             matchedAny = true;
+            tr.inPlayExplicitMoves.push(matchAdv);
             tr.inPlayExplicitMove = matchAdv;
             tr.effectiveMethod = matchAdv.method;
             tr.isImplicit = false;
@@ -1090,6 +1096,7 @@ export function simulateSheetRunners(
             ...byName,
             from: curBase,
           };
+          tr.inPlayExplicitMoves.push(normalizedAdv);
           tr.inPlayExplicitMove = normalizedAdv;
           tr.effectiveMethod = normalizedAdv.method;
           tr.isImplicit = false;
@@ -1124,6 +1131,7 @@ export function simulateSheetRunners(
             from: leadTarget.currentBase,
             runnerName: leadTarget.runner.name,
           };
+          leadTarget.inPlayExplicitMoves.push(normalizedAdv);
           leadTarget.inPlayExplicitMove = normalizedAdv;
           leadTarget.effectiveMethod = normalizedAdv.method;
           leadTarget.isImplicit = false;
@@ -1495,6 +1503,10 @@ export function simulateSheetRunners(
                 to: "HP",
                 method: "hit",
               };
+              if (tr.inPlayExplicitMoves.length > 0) {
+                tr.inPlayExplicitMoves[tr.inPlayExplicitMoves.length - 1] =
+                  tr.inPlayExplicitMove;
+              }
             }
             if (!wasAtHp && remainingRunsToAssign > 0) {
               remainingRunsToAssign -= 1;
@@ -1549,6 +1561,10 @@ export function simulateSheetRunners(
                   to: "HP",
                   method: "hit",
                 };
+                if (tr.inPlayExplicitMoves.length > 0) {
+                  tr.inPlayExplicitMoves[tr.inPlayExplicitMoves.length - 1] =
+                    tr.inPlayExplicitMove;
+                }
               }
               if (!wasAtHp && remainingRunsToAssign > 0) {
                 remainingRunsToAssign -= 1;
@@ -1749,6 +1765,11 @@ export function simulateSheetRunners(
                   to: "HP",
                   method: cand.effectiveMethod,
                 };
+                if (cand.inPlayExplicitMoves.length > 0) {
+                  cand.inPlayExplicitMoves[
+                    cand.inPlayExplicitMoves.length - 1
+                  ] = cand.inPlayExplicitMove;
+                }
               }
               deficitRuns -= 1;
             }
@@ -1801,6 +1822,10 @@ export function simulateSheetRunners(
                   ...tr.inPlayExplicitMove,
                   to: pushedBase,
                 };
+                if (tr.inPlayExplicitMoves.length > 0) {
+                  tr.inPlayExplicitMoves[tr.inPlayExplicitMoves.length - 1] =
+                    tr.inPlayExplicitMove;
+                }
               }
               occupiedFloor = Math.max(occupiedFloor, pushedLv);
             } else {
@@ -1864,6 +1889,7 @@ export function simulateSheetRunners(
               baseAtInPlay,
               isOutPrePlay: tr.isOutPrePlay,
               inPlayExplicitMove: tr.inPlayExplicitMove,
+              inPlayExplicitMoves: tr.inPlayExplicitMoves,
               finalBase: tr.finalBase,
               isOut: tr.isOut,
               effectiveMethod: tr.effectiveMethod,
@@ -1923,7 +1949,24 @@ export function simulateSheetRunners(
             : tr.startBase;
 
         if (!tr.isOutPrePlay && inPlayStart !== "HP") {
-          if (
+          if (tr.inPlayExplicitMoves.length >= 2) {
+            for (const mv of tr.inPlayExplicitMoves) {
+              if (isNoOpHoldAdvance(mv)) continue;
+              precedingRunnerMoves.push({
+                explicitAdvanceId: mv.id,
+                runnerOrder: tr.runner.battingOrder,
+                runnerName: tr.runner.name || mv.runnerName,
+                runnerPlayerId: tr.runner.playerId,
+                from: mv.from,
+                to: mv.to,
+                method: mv.method,
+                isOut: mv.isOut,
+                isImplicit: false,
+                pitchNumber: mv.pitchNumber,
+                throwChain: normalizeThrowChainToken(mv.throwChain),
+              });
+            }
+          } else if (
             tr.inPlayExplicitMove &&
             !isNoOpHoldAdvance(tr.inPlayExplicitMove) &&
             (tr.isOut || tr.finalBase !== inPlayStart)
@@ -2235,9 +2278,29 @@ export function materializeSheetRunnerAdvances(
         continue;
       }
       const matchedPr = snap.precedingRunners.find(
-        (pr) => pr.inPlayExplicitMove?.id === a.id
+        (pr) =>
+          pr.inPlayExplicitMove?.id === a.id ||
+          pr.inPlayExplicitMoves.some((m) => m.id === a.id)
       );
       if (matchedPr) {
+        if (matchedPr.inPlayExplicitMoves.length >= 2) {
+          const stepMove = matchedPr.inPlayExplicitMoves.find(
+            (m) => m.id === a.id
+          );
+          if (stepMove && !isNoOpHoldAdvance(stepMove)) {
+            const stepChain = normalizeThrowChainToken(stepMove.throwChain);
+            cleanedExplicit.push({
+              ...a,
+              runnerName: matchedPr.runner.name || a.runnerName,
+              from: stepMove.from,
+              to: stepMove.to,
+              method: stepMove.method,
+              isOut: stepMove.isOut,
+              ...(stepChain ? { throwChain: stepChain } : {}),
+            });
+          }
+          continue;
+        }
         const startFrom: OccupiedBaseKey =
           matchedPr.baseAtInPlay && matchedPr.baseAtInPlay !== "HP"
             ? matchedPr.baseAtInPlay
@@ -2546,10 +2609,14 @@ export function applyPrecedingRunnerSelection(params: {
       : summary.startBase;
 
   const existingInPlayId = summary.inPlayExplicitMove?.id || null;
+  const existingInPlayIds = new Set(
+    (summary.inPlayExplicitMoves || []).map((m) => m.id)
+  );
+  if (existingInPlayId) existingInPlayIds.add(existingInPlayId);
 
-  // この走者の既存インプレー進塁以外の advances を保持
+  // この走者の既存インプレー進塁（複数段階分すべて含む）以外の advances を保持
   const preserved: ScorebookV2Advance[] = ab.advances.filter((a) => {
-    if (existingInPlayId && a.id === existingInPlayId) return false;
+    if (existingInPlayIds.has(a.id)) return false;
     if (
       !isPrePlayAdvanceMethod(a.method) &&
       a.method !== "tiebreak" &&
@@ -2707,6 +2774,170 @@ export function applyPrecedingRunnerSelection(params: {
     nextAdvances = sortAdvancesClosestToHomeFirst(nextAdvances);
   }
 
+  const synced = computeSyncedStatsFromAdvances(
+    ab,
+    nextAdvances,
+    outsBefore,
+    basesBefore
+  );
+
+  return {
+    advances: nextAdvances,
+    outsInPlay: synced.outsInPlay,
+    runsInPlay: synced.runsInPlay,
+    rbi: synced.rbi,
+  };
+}
+
+/**
+ * 同一打席内で先行走者に「追加段階のインプレー進塁（例: 1塁→2塁(打撃) に続けて 2塁→本塁(悪送球E)）」を追加する。
+ * 清書シート上で各段階の区間にそれぞれの記号（例: 右上(3) ＋ 左下3E）を描き分けるための単一情報源ヘルパー。
+ */
+export function applyPrecedingRunnerAdditionalStep(params: {
+  ab: ScorebookV2AtBat;
+  summary: PrecedingRunnerSummary;
+  allSummaries?: PrecedingRunnerSummary[];
+  nextBase: OccupiedBaseKey | "HP";
+  isOut: boolean;
+  method: AdvanceMethodCode;
+  throwChain?: string;
+  outsBefore: number;
+  basesBefore: BaseRunnerMap;
+}): Pick<ScorebookV2AtBat, "advances" | "outsInPlay" | "runsInPlay" | "rbi"> {
+  const {
+    ab,
+    summary,
+    allSummaries = [],
+    nextBase,
+    isOut,
+    method,
+    throwChain,
+    outsBefore,
+    basesBefore,
+  } = params;
+
+  const inPlayStartBase: OccupiedBaseKey | "HP" | null = summary.baseAtInPlay;
+  if (
+    summary.isOut ||
+    summary.isOutPrePlay ||
+    !inPlayStartBase ||
+    inPlayStartBase === "HP" ||
+    summary.finalBase === "HP"
+  ) {
+    const synced = computeSyncedStatsFromAdvances(
+      ab,
+      ab.advances,
+      outsBefore,
+      basesBefore
+    );
+    return {
+      advances: ab.advances,
+      outsInPlay: synced.outsInPlay,
+      runsInPlay: synced.runsInPlay,
+      rbi: synced.rbi,
+    };
+  }
+
+  const nextAdvances: ScorebookV2Advance[] = [...ab.advances];
+
+  // 他の暗黙走者の進塁が消えないよう同時に実体化（applyPrecedingRunnerSelection と同一規約）
+  for (const other of allSummaries) {
+    if (other.startBase === summary.startBase) continue;
+    if (
+      !other.isImplicit ||
+      other.isOutPrePlay ||
+      !other.baseAtInPlay ||
+      other.baseAtInPlay === "HP"
+    ) {
+      continue;
+    }
+    if (!other.isOut && other.finalBase === other.baseAtInPlay) continue;
+    const alreadyExists = nextAdvances.some(
+      (p) =>
+        !isPrePlayAdvanceMethod(p.method) &&
+        p.from === other.baseAtInPlay &&
+        (!p.runnerName || namesLikelyMatch(p.runnerName, other.runner.name))
+    );
+    if (!alreadyExists) {
+      nextAdvances.push({
+        id: crypto.randomUUID(),
+        runnerName: other.runner.name,
+        from: other.baseAtInPlay,
+        to: other.finalBase,
+        method: other.effectiveMethod,
+        isOut: other.isOut,
+      });
+    }
+  }
+
+  // 1段階目がまだ暗黙進塁なら明示化する
+  const hasExplicitStep = (summary.inPlayExplicitMoves || []).length > 0;
+  if (!hasExplicitStep && summary.finalBase !== inPlayStartBase) {
+    nextAdvances.push({
+      id: crypto.randomUUID(),
+      runnerName: summary.runner.name,
+      from: inPlayStartBase,
+      to: summary.finalBase,
+      method: summary.effectiveMethod,
+      isOut: false,
+    });
+  }
+
+  const normChain = normalizeThrowChainToken(throwChain);
+  nextAdvances.push({
+    id: crypto.randomUUID(),
+    runnerName: summary.runner.name,
+    from: summary.finalBase,
+    to: nextBase,
+    method,
+    isOut,
+    ...(normChain ? { throwChain: normChain } : {}),
+  });
+
+  const sortedAdvances = sortAdvancesClosestToHomeFirst(nextAdvances);
+  const synced = computeSyncedStatsFromAdvances(
+    ab,
+    sortedAdvances,
+    outsBefore,
+    basesBefore
+  );
+
+  return {
+    advances: sortedAdvances,
+    outsInPlay: synced.outsInPlay,
+    runsInPlay: synced.runsInPlay,
+    rbi: synced.rbi,
+  };
+}
+
+/**
+ * 同一打席内の複数段階インプレー進塁から最終段階（末尾の1ステップ）を削除する。
+ */
+export function removePrecedingRunnerLastStep(params: {
+  ab: ScorebookV2AtBat;
+  summary: PrecedingRunnerSummary;
+  outsBefore: number;
+  basesBefore: BaseRunnerMap;
+}): Pick<ScorebookV2AtBat, "advances" | "outsInPlay" | "runsInPlay" | "rbi"> {
+  const { ab, summary, outsBefore, basesBefore } = params;
+  const moves = summary.inPlayExplicitMoves || [];
+  if (moves.length < 2) {
+    const synced = computeSyncedStatsFromAdvances(
+      ab,
+      ab.advances,
+      outsBefore,
+      basesBefore
+    );
+    return {
+      advances: ab.advances,
+      outsInPlay: synced.outsInPlay,
+      runsInPlay: synced.runsInPlay,
+      rbi: synced.rbi,
+    };
+  }
+
+  const lastId = moves[moves.length - 1]!.id;
+  const nextAdvances = ab.advances.filter((a) => a.id !== lastId);
   const synced = computeSyncedStatsFromAdvances(
     ab,
     nextAdvances,

@@ -1079,6 +1079,7 @@ export function syncSheetAtBatsWithStructure(
       const byExplicitId = snap.precedingRunners.find(
         (pr) =>
           pr.inPlayExplicitMove?.id === adv.id ||
+          pr.inPlayExplicitMoves.some((m) => m.id === adv.id) ||
           pr.prePlayMoves.some((pm) => pm.id === adv.id)
       );
       if (byExplicitId && byExplicitId.runner.name.trim() !== "") {

@@ -1621,21 +1621,49 @@ export function compileScorebookSheetModel(
                 isRunnerForced,
                 pr.inPlayExplicitMove?.throwChain
               );
-              applyRunnerStepSegments(
-                originCell,
-                inPlayFrom,
-                pr.finalBase,
-                true,
-                {
-                  isBatterHit: false,
-                  hitBases: 0,
-                  method: pr.effectiveMethod,
-                  drivingBatterOrder: ab.battingOrder,
-                  isPrePlay: false,
-                  isForceOut: isRunnerForced,
-                  throwChain: runnerThrowChain || undefined,
+              if (pr.inPlayExplicitMoves.length >= 2) {
+                for (let mIdx = 0; mIdx < pr.inPlayExplicitMoves.length; mIdx++) {
+                  const mv = pr.inPlayExplicitMoves[mIdx]!;
+                  if (!mv.isOut && mv.from === mv.to) continue;
+                  const isLast = mIdx === pr.inPlayExplicitMoves.length - 1;
+                  applyRunnerStepSegments(
+                    originCell,
+                    mv.from as OccupiedBaseKey,
+                    mv.to,
+                    mv.isOut,
+                    {
+                      isBatterHit: false,
+                      hitBases: 0,
+                      method: mv.method,
+                      drivingBatterOrder: isPrePlayAdvanceMethod(mv.method)
+                        ? undefined
+                        : ab.battingOrder,
+                      isPrePlay: isPrePlayAdvanceMethod(mv.method),
+                      isForceOut: mv.isOut ? isRunnerForced : false,
+                      throwChain:
+                        mv.isOut && isLast
+                          ? runnerThrowChain || undefined
+                          : normalizeThrowChainToken(mv.throwChain),
+                    }
+                  );
                 }
-              );
+              } else {
+                applyRunnerStepSegments(
+                  originCell,
+                  inPlayFrom,
+                  pr.finalBase,
+                  true,
+                  {
+                    isBatterHit: false,
+                    hitBases: 0,
+                    method: pr.effectiveMethod,
+                    drivingBatterOrder: ab.battingOrder,
+                    isPrePlay: false,
+                    isForceOut: isRunnerForced,
+                    throwChain: runnerThrowChain || undefined,
+                  }
+                );
+              }
               assignInningOutOrdinal(originCell, true);
             } else {
               assignInningOutOrdinal(undefined, false);
@@ -1664,26 +1692,52 @@ export function compileScorebookSheetModel(
               }
             }
             if (originCell) {
-              applyRunnerStepSegments(
-                originCell,
-                inPlayFrom,
-                pr.finalBase,
-                false,
-                {
-                  isBatterHit: false,
-                  hitBases: 0,
-                  method: pr.effectiveMethod,
-                  drivingBatterOrder: isPrePlayAdvanceMethod(pr.effectiveMethod)
-                    ? undefined
-                    : ab.battingOrder,
-                  isPrePlay: isPrePlayAdvanceMethod(pr.effectiveMethod),
-                  nullifiedStealByCompanionCs:
-                    isInPlayNullifiedSteal || undefined,
-                  throwChain: normalizeThrowChainToken(
-                    pr.inPlayExplicitMove?.throwChain
-                  ),
+              if (pr.inPlayExplicitMoves.length >= 2) {
+                for (const mv of pr.inPlayExplicitMoves) {
+                  if (!mv.isOut && mv.from === mv.to) continue;
+                  applyRunnerStepSegments(
+                    originCell,
+                    mv.from as OccupiedBaseKey,
+                    mv.to,
+                    false,
+                    {
+                      isBatterHit: false,
+                      hitBases: 0,
+                      method: mv.method,
+                      drivingBatterOrder: isPrePlayAdvanceMethod(mv.method)
+                        ? undefined
+                        : ab.battingOrder,
+                      isPrePlay: isPrePlayAdvanceMethod(mv.method),
+                      nullifiedStealByCompanionCs:
+                        mv.method === "steal" && isInPlayNullifiedSteal
+                          ? true
+                          : undefined,
+                      throwChain: normalizeThrowChainToken(mv.throwChain),
+                    }
+                  );
                 }
-              );
+              } else {
+                applyRunnerStepSegments(
+                  originCell,
+                  inPlayFrom,
+                  pr.finalBase,
+                  false,
+                  {
+                    isBatterHit: false,
+                    hitBases: 0,
+                    method: pr.effectiveMethod,
+                    drivingBatterOrder: isPrePlayAdvanceMethod(pr.effectiveMethod)
+                      ? undefined
+                      : ab.battingOrder,
+                    isPrePlay: isPrePlayAdvanceMethod(pr.effectiveMethod),
+                    nullifiedStealByCompanionCs:
+                      isInPlayNullifiedSteal || undefined,
+                    throwChain: normalizeThrowChainToken(
+                      pr.inPlayExplicitMove?.throwChain
+                    ),
+                  }
+                );
+              }
             }
             if (pr.finalBase === "HP") {
               innRuns += 1;
@@ -1695,9 +1749,13 @@ export function compileScorebookSheetModel(
                   inn
                 );
               }
+              const hasUnearnedStepMethod = pr.inPlayExplicitMoves.some(
+                (m) => m.method === "error" || m.method === "pb"
+              );
               const isUnearnedInPlay =
                 pr.effectiveMethod === "error" ||
                 pr.effectiveMethod === "pb" ||
+                hasUnearnedStepMethod ||
                 pr.effectiveMethod === "tiebreak" ||
                 ab.resultCode === "error" ||
                 isOriginCellReachedByErrorOrUncharged(originCell) ||

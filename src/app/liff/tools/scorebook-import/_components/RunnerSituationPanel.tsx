@@ -22,6 +22,7 @@ import {
   type ScorebookV2AtBat,
 } from "@/types/scorebook-v2";
 import {
+  applyPrecedingRunnerAdditionalStep,
   applyPrecedingRunnerSelection,
   computeBasesAtInPlayFromAdvances,
   computeSyncedStatsFromAdvances,
@@ -31,6 +32,7 @@ import {
   formatRunnerBadgeName,
   isForceOutGroundout,
   isPrePlayAdvanceMethod,
+  removePrecedingRunnerLastStep,
   sortAdvancesClosestToHomeFirst,
   sortPrecedingRunnersClosestToHomeFirst,
   type AtBatRunnerSnapshot,
@@ -824,6 +826,8 @@ export function AtBatModalRunnerEditor({
   const [showOtherEventPresets, setShowOtherEventPresets] = useState(false);
   const [openPrePlayForBase, setOpenPrePlayForBase] =
     useState<OccupiedBaseKey | null>(null);
+  const [openExtraInPlayForBase, setOpenExtraInPlayForBase] =
+    useState<OccupiedBaseKey | null>(null);
   const [pendingPrePlayPitchNumber, setPendingPrePlayPitchNumber] = useState<
     number | undefined
   >(undefined);
@@ -1238,6 +1242,54 @@ export function AtBatModalRunnerEditor({
       return {
         ...prev,
         advances: patchedAdvances,
+        outsInPlay: res.outsInPlay,
+        runsInPlay: res.runsInPlay,
+        rbi: res.rbi,
+        confidence: "high",
+      };
+    });
+  };
+
+  const handleAddRunnerExtraInPlayStep = (
+    summary: PrecedingRunnerSummary,
+    nextBase: OccupiedBaseKey | "HP",
+    isOut: boolean,
+    method: AdvanceMethodCode
+  ) => {
+    onUpdateAtBat((prev) => {
+      const res = applyPrecedingRunnerAdditionalStep({
+        ab: prev,
+        summary,
+        allSummaries: precedingRunners,
+        nextBase,
+        isOut,
+        method,
+        outsBefore,
+        basesBefore,
+      });
+      return {
+        ...prev,
+        advances: res.advances,
+        outsInPlay: res.outsInPlay,
+        runsInPlay: res.runsInPlay,
+        rbi: res.rbi,
+        confidence: "high",
+      };
+    });
+    setOpenExtraInPlayForBase(null);
+  };
+
+  const handleRemoveRunnerLastInPlayStep = (summary: PrecedingRunnerSummary) => {
+    onUpdateAtBat((prev) => {
+      const res = removePrecedingRunnerLastStep({
+        ab: prev,
+        summary,
+        outsBefore,
+        basesBefore,
+      });
+      return {
+        ...prev,
+        advances: res.advances,
         outsInPlay: res.outsInPlay,
         runsInPlay: res.runsInPlay,
         rbi: res.rbi,
@@ -2431,64 +2483,327 @@ export function AtBatModalRunnerEditor({
                       </button>
                     </div>
 
-                    {/* セーフ進塁時の理由ワンタップ選択 */}
-                    {!pr.isOut && pr.finalBase !== inPlayBase && (
-                      <div className="pt-1 space-y-1">
-                        <span className="text-[9px] font-bold text-muted-foreground block">
-                          進塁理由（タップで切替）:
-                        </span>
-                        <div className="flex flex-wrap gap-1">
-                          {IN_PLAY_SAFE_REASON_CHIPS.map((chip) => {
-                            const active = pr.effectiveMethod === chip.code;
-                            return (
-                              <button
-                                key={chip.code}
-                                type="button"
-                                onClick={() =>
-                                  handleSelectRunnerOutcome(
-                                    pr,
-                                    pr.finalBase,
-                                    false,
-                                    chip.code
-                                  )
-                                }
-                                className={`px-2 py-1 rounded-lg border text-[10px] font-black cursor-pointer ${
-                                  active
-                                    ? "bg-primary text-primary-foreground border-primary"
-                                    : "bg-muted border-border text-foreground"
-                                }`}
-                              >
-                                {chip.label}
-                              </button>
-                            );
-                          })}
+                    {/* 複数段階のインプレー進塁（例: 1塁→2塁(打撃)＋2塁→本塁(悪送球E)） */}
+                    {pr.inPlayExplicitMoves.length >= 2 && (
+                      <div className="pt-1 space-y-2 rounded-xl border border-primary/30 bg-muted/60 p-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[10px] font-black text-primary">
+                            この打席内の段階進塁（{pr.inPlayExplicitMoves.length}段階・清書に個別表示）
+                          </span>
                         </div>
-                        {(pr.effectiveMethod === "error" ||
-                          pr.effectiveMethod === "obstruction") && (
-                          <ThrowChainSelectorRow
-                            value={pr.inPlayExplicitMove?.throwChain}
-                            isOut={false}
-                            method={pr.effectiveMethod}
-                            symbolRules={symbolRules}
-                            targetBase={baseKeyToSegmentLevel(pr.finalBase)}
-                            isForceOut={false}
-                            suggestions={buildSuggestedThrowChains({
-                              battedDirection: atBat.battedDirection,
-                              targetBase: pr.finalBase,
-                              isOut: false,
-                              method: pr.effectiveMethod,
-                              isBatterStretch: false,
-                            })}
-                            onSelect={(nextChain) =>
-                              handleSetRunnerThrowChain(pr, nextChain)
-                            }
-                          />
-                        )}
+                        {pr.inPlayExplicitMoves.map((mv, mvIdx) => {
+                          const isLastStep =
+                            mvIdx === pr.inPlayExplicitMoves.length - 1;
+                          const stepChips = mv.isOut
+                            ? IN_PLAY_OUT_REASON_CHIPS
+                            : IN_PLAY_SAFE_REASON_CHIPS;
+                          return (
+                            <div
+                              key={mv.id}
+                              className="rounded-lg border border-border bg-card p-2 space-y-1.5"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[10px] font-black text-foreground">
+                                  {mvIdx + 1}段階目：{formatBaseJa(mv.from)}→
+                                  {formatBaseJa(mv.to)}
+                                  {mv.isOut ? "（アウト）" : ""}
+                                </span>
+                                {isLastStep && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleRemoveRunnerLastInPlayStep(pr)
+                                    }
+                                    className="px-1.5 py-0.5 rounded border border-destructive/30 bg-destructive/10 text-[9px] font-black text-destructive cursor-pointer"
+                                  >
+                                    × 削除
+                                  </button>
+                                )}
+                              </div>
+                              <div className="flex flex-wrap gap-1">
+                                {stepChips.map((chip) => {
+                                  const active = mv.method === chip.code;
+                                  return (
+                                    <button
+                                      key={chip.code}
+                                      type="button"
+                                      onClick={() =>
+                                        handleUpdateExplicitAdvanceRow(
+                                          mv.id,
+                                          (cur) => ({
+                                            ...cur,
+                                            method: chip.code,
+                                            throwChain:
+                                              mv.isOut ||
+                                              chip.code === "error" ||
+                                              chip.code === "obstruction"
+                                                ? cur.throwChain
+                                                : undefined,
+                                          })
+                                        )
+                                      }
+                                      className={`px-2 py-0.5 rounded-lg border text-[10px] font-black cursor-pointer ${
+                                        active
+                                          ? mv.isOut
+                                            ? "bg-destructive text-white border-destructive"
+                                            : "bg-primary text-primary-foreground border-primary"
+                                          : "bg-muted border-border text-foreground"
+                                      }`}
+                                    >
+                                      {chip.label}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                              {(mv.isOut ||
+                                mv.method === "error" ||
+                                mv.method === "obstruction") && (
+                                <ThrowChainSelectorRow
+                                  value={mv.throwChain}
+                                  isOut={mv.isOut}
+                                  method={mv.method}
+                                  symbolRules={symbolRules}
+                                  targetBase={baseKeyToSegmentLevel(mv.to)}
+                                  isForceOut={false}
+                                  suggestions={buildSuggestedThrowChains({
+                                    battedDirection: atBat.battedDirection,
+                                    targetBase: mv.to,
+                                    isOut: mv.isOut,
+                                    method: mv.method,
+                                    isBatterStretch: false,
+                                  })}
+                                  onSelect={(nextChain) =>
+                                    handleUpdateExplicitAdvanceRow(
+                                      mv.id,
+                                      (cur) => ({
+                                        ...cur,
+                                        throwChain: nextChain,
+                                      })
+                                    )
+                                  }
+                                />
+                              )}
+                            </div>
+                          );
+                        })}
                       </div>
                     )}
 
+                    {/* セーフ進塁時の理由ワンタップ選択 */}
+                    {pr.inPlayExplicitMoves.length <= 1 &&
+                      !pr.isOut &&
+                      pr.finalBase !== inPlayBase && (
+                        <div className="pt-1 space-y-1.5">
+                          <span className="text-[9px] font-bold text-muted-foreground block">
+                            進塁理由（タップで切替）:
+                          </span>
+                          <div className="flex flex-wrap gap-1">
+                            {IN_PLAY_SAFE_REASON_CHIPS.map((chip) => {
+                              const active = pr.effectiveMethod === chip.code;
+                              return (
+                                <button
+                                  key={chip.code}
+                                  type="button"
+                                  onClick={() =>
+                                    handleSelectRunnerOutcome(
+                                      pr,
+                                      pr.finalBase,
+                                      false,
+                                      chip.code
+                                    )
+                                  }
+                                  className={`px-2 py-1 rounded-lg border text-[10px] font-black cursor-pointer ${
+                                    active
+                                      ? "bg-primary text-primary-foreground border-primary"
+                                      : "bg-muted border-border text-foreground"
+                                  }`}
+                                >
+                                  {chip.label}
+                                </button>
+                              );
+                            })}
+                          </div>
+                          {(pr.effectiveMethod === "error" ||
+                            pr.effectiveMethod === "obstruction") && (
+                            <ThrowChainSelectorRow
+                              value={pr.inPlayExplicitMove?.throwChain}
+                              isOut={false}
+                              method={pr.effectiveMethod}
+                              symbolRules={symbolRules}
+                              targetBase={baseKeyToSegmentLevel(pr.finalBase)}
+                              isForceOut={false}
+                              suggestions={buildSuggestedThrowChains({
+                                battedDirection: atBat.battedDirection,
+                                targetBase: pr.finalBase,
+                                isOut: false,
+                                method: pr.effectiveMethod,
+                                isBatterStretch: false,
+                              })}
+                              onSelect={(nextChain) =>
+                                handleSetRunnerThrowChain(pr, nextChain)
+                              }
+                            />
+                          )}
+                          {(pr.finalBase === "2B" || pr.finalBase === "3B") && (
+                            <div className="pt-0.5 space-y-1.5">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setOpenExtraInPlayForBase((prev) =>
+                                    prev === pr.startBase ? null : pr.startBase
+                                  )
+                                }
+                                className="w-full py-1.5 px-2.5 rounded-lg border border-dashed border-primary/50 bg-primary/5 text-[10px] font-black text-primary cursor-pointer"
+                              >
+                                {openExtraInPlayForBase === pr.startBase
+                                  ? "▲ 追加進塁メニューを閉じる"
+                                  : "＋ さらにこの打席内で追加進塁（悪送球・送球間・走塁死）"}
+                              </button>
+                              {openExtraInPlayForBase === pr.startBase && (
+                                <div className="p-2 rounded-xl border border-primary/25 bg-muted/70 flex flex-wrap gap-1.5">
+                                  {pr.finalBase === "2B" && (
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          handleAddRunnerExtraInPlayStep(
+                                            pr,
+                                            "3B",
+                                            false,
+                                            "error"
+                                          )
+                                        }
+                                        className="px-2 py-1 rounded-lg border border-border bg-card text-[10px] font-black text-foreground cursor-pointer"
+                                      >
+                                        →3塁へ（悪送球）
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          handleAddRunnerExtraInPlayStep(
+                                            pr,
+                                            "HP",
+                                            false,
+                                            "error"
+                                          )
+                                        }
+                                        className="px-2 py-1 rounded-lg border border-rose-500/40 bg-rose-600 text-[10px] font-black text-white cursor-pointer"
+                                      >
+                                        →本塁生還（悪送球）
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          handleAddRunnerExtraInPlayStep(
+                                            pr,
+                                            "3B",
+                                            false,
+                                            "throw_advance"
+                                          )
+                                        }
+                                        className="px-2 py-1 rounded-lg border border-border bg-card text-[10px] font-black text-foreground cursor-pointer"
+                                      >
+                                        →3塁へ（送球間）
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          handleAddRunnerExtraInPlayStep(
+                                            pr,
+                                            "HP",
+                                            false,
+                                            "throw_advance"
+                                          )
+                                        }
+                                        className="px-2 py-1 rounded-lg border border-rose-500/30 bg-card text-[10px] font-black text-rose-700 cursor-pointer"
+                                      >
+                                        →本塁生還（送球間）
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          handleAddRunnerExtraInPlayStep(
+                                            pr,
+                                            "3B",
+                                            true,
+                                            "out_on_base"
+                                          )
+                                        }
+                                        className="px-2 py-1 rounded-lg border border-destructive/30 bg-destructive/10 text-[10px] font-black text-destructive cursor-pointer"
+                                      >
+                                        3塁でアウト
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          handleAddRunnerExtraInPlayStep(
+                                            pr,
+                                            "HP",
+                                            true,
+                                            "out_on_base"
+                                          )
+                                        }
+                                        className="px-2 py-1 rounded-lg border border-destructive/30 bg-destructive/10 text-[10px] font-black text-destructive cursor-pointer"
+                                      >
+                                        本塁でアウト
+                                      </button>
+                                    </>
+                                  )}
+                                  {pr.finalBase === "3B" && (
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          handleAddRunnerExtraInPlayStep(
+                                            pr,
+                                            "HP",
+                                            false,
+                                            "error"
+                                          )
+                                        }
+                                        className="px-2 py-1 rounded-lg border border-rose-500/40 bg-rose-600 text-[10px] font-black text-white cursor-pointer"
+                                      >
+                                        →本塁生還（悪送球）
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          handleAddRunnerExtraInPlayStep(
+                                            pr,
+                                            "HP",
+                                            false,
+                                            "throw_advance"
+                                          )
+                                        }
+                                        className="px-2 py-1 rounded-lg border border-rose-500/30 bg-card text-[10px] font-black text-rose-700 cursor-pointer"
+                                      >
+                                        →本塁生還（送球間）
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          handleAddRunnerExtraInPlayStep(
+                                            pr,
+                                            "HP",
+                                            true,
+                                            "out_on_base"
+                                          )
+                                        }
+                                        className="px-2 py-1 rounded-lg border border-destructive/30 bg-destructive/10 text-[10px] font-black text-destructive cursor-pointer"
+                                      >
+                                        本塁でアウト
+                                      </button>
+                                    </>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      )}
+
                     {/* アウト時のアウト塁＆アウト理由＆送球経路ワンタップ選択 */}
-                    {pr.isOut && (
+                    {pr.inPlayExplicitMoves.length <= 1 && pr.isOut && (
                       <div className="pt-1 space-y-1.5">
                         <div className="flex items-center flex-wrap gap-1">
                           <span className="text-[9px] font-bold text-muted-foreground mr-1">
