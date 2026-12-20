@@ -119,7 +119,7 @@ function recomputeOrderedEndingOuts(
   for (const ab of pruned) {
     if (ab.inning !== activeInn) {
       activeInn = ab.inning;
-      cumOuts = 0;
+      cumOuts = Math.max(0, Math.min(2, ab.tiebreakInitialOuts || 0));
     }
     cumOuts = Math.min(3, cumOuts + Math.max(0, ab.outsInPlay));
     result.push({
@@ -868,6 +868,14 @@ export function AtBatPlayerSubstitutionPanel({
   const [midPitcherStrikes, setMidPitcherStrikes] = useState<number>(
     atBat.midAtBatPriorPitcher?.strikesBeforeChange ?? 0
   );
+  const [midPitcherFouls, setMidPitcherFouls] = useState<number>(() => {
+    const pp = atBat.midAtBatPriorPitcher;
+    if (!pp || typeof pp.pitchesThrownInAtBat !== "number") return 0;
+    return Math.max(
+      0,
+      pp.pitchesThrownInAtBat - (pp.ballsBeforeChange + pp.strikesBeforeChange)
+    );
+  });
   const [appliedToast, setAppliedToast] = useState<string | null>(null);
 
   useEffect(() => {
@@ -887,8 +895,18 @@ export function AtBatPlayerSubstitutionPanel({
     setPitcherName("");
     setPitcherUniform("");
     setIsMidCountPitcherSub(Boolean(atBat.midAtBatPriorPitcher));
-    setMidPitcherBalls(atBat.midAtBatPriorPitcher?.ballsBeforeChange ?? 2);
-    setMidPitcherStrikes(atBat.midAtBatPriorPitcher?.strikesBeforeChange ?? 0);
+    const pp = atBat.midAtBatPriorPitcher;
+    setMidPitcherBalls(pp?.ballsBeforeChange ?? 2);
+    setMidPitcherStrikes(pp?.strikesBeforeChange ?? 0);
+    setMidPitcherFouls(
+      pp && typeof pp.pitchesThrownInAtBat === "number"
+        ? Math.max(
+            0,
+            pp.pitchesThrownInAtBat -
+              (pp.ballsBeforeChange + pp.strikesBeforeChange)
+          )
+        : 0
+    );
   }, [atBat.id, atBat.midAtBatPriorBatter, atBat.midAtBatPriorPitcher]);
 
   const currentSlot = useMemo(
@@ -1535,7 +1553,7 @@ export function AtBatPlayerSubstitutionPanel({
                 </div>
                 {isMidCountPitcherSub && (
                   <div className="space-y-1.5 pt-0.5">
-                    <div className="grid grid-cols-2 gap-1.5">
+                    <div className="grid grid-cols-3 gap-1.5">
                       <LiffSelect
                         value={String(midPitcherBalls)}
                         onChange={(val) => setMidPitcherBalls(Number(val))}
@@ -1562,7 +1580,26 @@ export function AtBatPlayerSubstitutionPanel({
                           label: `交代時 ${s} ストライク`,
                         }))}
                       />
+                      <LiffSelect
+                        value={String(midPitcherFouls)}
+                        onChange={(val) => setMidPitcherFouls(Number(val))}
+                        title="前任投手が投げたファウル球数を選択"
+                        size="xs"
+                        searchable={false}
+                        className="w-full bg-card"
+                        ariaLabel="前任投手のファウル球数"
+                        options={Array.from({ length: 13 }, (_, f) => ({
+                          value: String(f),
+                          label: `ファウル ${f}球`,
+                        }))}
+                      />
                     </div>
+                    <p className="text-[10px] font-bold text-foreground">
+                      前任投球数:{" "}
+                      {midPitcherBalls + midPitcherStrikes + midPitcherFouls}球
+                      （{midPitcherBalls}B-{midPitcherStrikes}S＋F
+                      {midPitcherFouls}）
+                    </p>
                     <p className="text-[10px] font-bold text-muted-foreground leading-snug">
                       {(midPitcherBalls === 2 && midPitcherStrikes <= 1) ||
                       midPitcherBalls === 3
@@ -1604,7 +1641,9 @@ export function AtBatPlayerSubstitutionPanel({
                             ballsBeforeChange: midPitcherBalls,
                             strikesBeforeChange: midPitcherStrikes,
                             pitchesThrownInAtBat:
-                              midPitcherBalls + midPitcherStrikes,
+                              midPitcherBalls +
+                              midPitcherStrikes +
+                              midPitcherFouls,
                           }
                         : null;
                     const res = applyAtBatPitcherChange({

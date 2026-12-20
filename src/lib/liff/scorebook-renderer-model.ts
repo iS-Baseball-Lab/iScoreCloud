@@ -700,6 +700,8 @@ export function compileScorebookSheetModel(
     atBatsByInning.set(inn, list);
   }
 
+  // 2. 走者スナップショットを先に計算し、タイブレーク配置走者の1列目枠も衝突ゼロで予約する
+  const runnerSnapshots = simulateSheetRunners(atBats, structure);
   const assignedColByAtBatId = new Map<string, number>();
   const columnCountByInning = new Map<number, number>();
   let totalAllocatedCols = 0;
@@ -709,6 +711,22 @@ export function compileScorebookSheetModel(
     let maxCol = 1;
     const usedInInning = new Set<string>();
     let runningMinCol = 1;
+
+    if (innAbs.length > 0) {
+      const firstSnap = runnerSnapshots.get(innAbs[0]!.id);
+      if (firstSnap) {
+        for (const bKey of ["3B", "2B", "1B"] as const) {
+          const beforeRunner = firstSnap.basesBefore[bKey];
+          if (
+            beforeRunner &&
+            beforeRunner.battingOrder >= 1 &&
+            beforeRunner.battingOrder <= maxOrder
+          ) {
+            usedInInning.add(`1-${beforeRunner.battingOrder}`);
+          }
+        }
+      }
+    }
 
     for (const ab of innAbs) {
       let col = Math.max(runningMinCol, ab.columnIndex || 1);
@@ -745,8 +763,7 @@ export function compileScorebookSheetModel(
     }
   }
 
-  // 3. 走者スナップショットを一括計算し、各打席・先行走者マスの進塁セグメント・得点・アウト・残塁を紐づけ
-  const runnerSnapshots = simulateSheetRunners(atBats, structure);
+  // 3. 各打席・先行走者マスの進塁セグメント・得点・アウト・残塁を紐づけ
   const cellsByKey: Record<string, CompiledScorebookCell> = {};
 
   const normalizeBatterIdentity = (
@@ -790,6 +807,8 @@ export function compileScorebookSheetModel(
     cleanName: string;
     inningEntered: number;
     enteredFromBatterOrder?: number | null;
+    enteredColumnIndex?: number;
+    enteredAtBatId?: string;
     subType: "STARTER" | "PH" | "PR" | "TR" | "DEF";
     position: string;
   }
@@ -874,6 +893,8 @@ export function compileScorebookSheetModel(
             cleanName: cleanSubName || activeCleanName,
             inningEntered: sub.inningEntered || 1,
             enteredFromBatterOrder: sub.enteredFromBatterOrder ?? null,
+            enteredColumnIndex: sub.enteredColumnIndex,
+            enteredAtBatId: sub.enteredAtBatId,
             subType: sub.subType,
             position: normPos,
           });
@@ -909,6 +930,8 @@ export function compileScorebookSheetModel(
           cleanName: activeCleanName,
           inningEntered: sub.inningEntered || 1,
           enteredFromBatterOrder: sub.enteredFromBatterOrder ?? null,
+          enteredColumnIndex: sub.enteredColumnIndex,
+          enteredAtBatId: sub.enteredAtBatId,
           subType: sub.subType,
           position: normalizeFieldingPosCode(cleanSubPos),
         });
@@ -937,6 +960,8 @@ export function compileScorebookSheetModel(
         cleanName: activeCleanName,
         inningEntered: sub.inningEntered || 1,
         enteredFromBatterOrder: sub.enteredFromBatterOrder ?? null,
+        enteredColumnIndex: sub.enteredColumnIndex,
+        enteredAtBatId: sub.enteredAtBatId,
         subType: sub.subType,
         position: normalizeFieldingPosCode(cleanSubPos),
       });
@@ -1116,15 +1141,35 @@ export function compileScorebookSheetModel(
       const cell = makeEmptyCell(inn, col, ab.battingOrder, ab);
       cellsByKey[cellKey] = cell;
 
-      // 投手交代検出（背番号も structure.pitchers から照合）
+      // 投手交代検出（背番号も structure.pitchers から照合・初回先頭打者の打席途中交代にも対応）
       const curPitcherKey = (
         ab.pitcherPlayerId ||
         ab.pitcherName ||
         ""
       ).trim();
-      if (curPitcherKey) {
-        if (prevPitcherKey !== null && prevPitcherKey !== curPitcherKey) {
+      const hasMidAtBatPitcherChange = Boolean(
+        ab.midAtBatPriorPitcher &&
+          (ab.midAtBatPriorPitcher.playerId ||
+            ab.midAtBatPriorPitcher.name.trim())
+      );
+      if (curPitcherKey || hasMidAtBatPitcherChange) {
+        if (
+          (prevPitcherKey !== null && prevPitcherKey !== curPitcherKey) ||
+          hasMidAtBatPitcherChange
+        ) {
           cell.hasPitcherChangeBefore = true;
+          if (hasMidAtBatPitcherChange && ab.midAtBatPriorPitcher) {
+            const priorPitches =
+              typeof ab.midAtBatPriorPitcher.pitchesThrownInAtBat ===
+                "number" && ab.midAtBatPriorPitcher.pitchesThrownInAtBat >= 0
+                ? ab.midAtBatPriorPitcher.pitchesThrownInAtBat
+                : Math.max(
+                    0,
+                    (ab.midAtBatPriorPitcher.ballsBeforeChange || 0) +
+                      (ab.midAtBatPriorPitcher.strikesBeforeChange || 0)
+                  );
+            cell.pitcherChangeAtPitchIndex = priorPitches;
+          }
           const matchedPitcher = structure.pitchers.find(
             (st) =>
               (ab.pitcherPlayerId &&
@@ -1146,7 +1191,9 @@ export function compileScorebookSheetModel(
             cell.newPitcherUniformNumber = matchedPitcher.uniformNumber;
           }
         }
-        prevPitcherKey = curPitcherKey;
+        if (curPitcherKey) {
+          prevPitcherKey = curPitcherKey;
+        }
       }
 
       // 打者個人成績の加算（走塁死による打席途中断 other / runner_out は打席・打数に含めない）
@@ -2398,15 +2445,33 @@ export function compileScorebookSheetModel(
     });
 
     const isMidInningDefActiveAtOppAtBat = (
-      thresholdOrder: number,
+      pt: SlotParticipantMeta,
       oppAb: ScorebookV2AtBat
     ): boolean => {
       const oppIdx = oppIndexById.get(oppAb.id) ?? -1;
-      const cutoffIdx = oppAtBats.findIndex(
-        (a) =>
-          a.inning === oppAb.inning &&
-          a.battingOrder === thresholdOrder
-      );
+      if (pt.enteredAtBatId && oppIndexById.has(pt.enteredAtBatId)) {
+        const atBatCutoffIdx = oppIndexById.get(pt.enteredAtBatId)!;
+        if (oppIdx !== -1) {
+          return oppIdx >= atBatCutoffIdx;
+        }
+      }
+      const thresholdOrder = pt.enteredFromBatterOrder!;
+      let cutoffIdx = -1;
+      if (typeof pt.enteredColumnIndex === "number" && pt.enteredColumnIndex >= 1) {
+        cutoffIdx = oppAtBats.findIndex(
+          (a) =>
+            a.inning === oppAb.inning &&
+            (a.columnIndex || 1) === pt.enteredColumnIndex &&
+            a.battingOrder === thresholdOrder
+        );
+      }
+      if (cutoffIdx === -1) {
+        cutoffIdx = oppAtBats.findIndex(
+          (a) =>
+            a.inning === oppAb.inning &&
+            a.battingOrder === thresholdOrder
+        );
+      }
       if (oppIdx !== -1 && cutoffIdx !== -1) {
         return oppIdx >= cutoffIdx;
       }
@@ -2475,10 +2540,7 @@ export function compileScorebookSheetModel(
             typeof pt.enteredFromBatterOrder === "number" &&
             pt.enteredFromBatterOrder >= 1
           ) {
-            effectiveInDefense = isMidInningDefActiveAtOppAtBat(
-              pt.enteredFromBatterOrder,
-              oppAb
-            );
+            effectiveInDefense = isMidInningDefActiveAtOppAtBat(pt, oppAb);
           }
           if (effectiveInDefense) {
             activeSubIdx = pt.subRowIndex;
@@ -2925,18 +2987,28 @@ function compilePitcherRows(
         (ab.balls || 0) + (ab.strikes || 0)
       );
       const totalAbPitches =
-        realPitchCount > 0 ? realPitchCount : countFromBallsStrikes;
+        ab.resultCode === "intentional_walk" && realPitchCount === 0
+          ? 0
+          : realPitchCount > 0
+          ? realPitchCount
+          : countFromBallsStrikes;
+      const resolvedPriorThrown =
+        priorPIdx !== null && priorPIdx !== pIdx && priorPitcherInfo
+          ? typeof priorPitcherInfo.pitchesThrownInAtBat === "number" &&
+            priorPitcherInfo.pitchesThrownInAtBat > 0
+            ? priorPitcherInfo.pitchesThrownInAtBat
+            : Math.max(
+                0,
+                (priorPitcherInfo.ballsBeforeChange || 0) +
+                  (priorPitcherInfo.strikesBeforeChange || 0)
+              )
+          : 0;
       if (
         priorPIdx !== null &&
         priorPIdx !== pIdx &&
-        priorPitcherInfo &&
-        typeof priorPitcherInfo.pitchesThrownInAtBat === "number" &&
-        priorPitcherInfo.pitchesThrownInAtBat > 0
+        resolvedPriorThrown > 0
       ) {
-        const priorThrown = Math.min(
-          totalAbPitches,
-          Math.max(0, priorPitcherInfo.pitchesThrownInAtBat)
-        );
+        const priorThrown = Math.min(totalAbPitches, resolvedPriorThrown);
         accList[priorPIdx]!.pitchesCount += priorThrown;
         target.pitchesCount += Math.max(0, totalAbPitches - priorThrown);
       } else {
@@ -2974,14 +3046,26 @@ function compilePitcherRows(
         target.walksHbp += 1;
       }
 
-      // 暴投（同一打席・同一投球での複数走者進塁は1回として計上＋振り逃げ暴投の補完）
-      const wpKeys = new Set<string>();
+      // 暴投（同一打席・同一投球での複数走者進塁は1回として計上＋振り逃げ暴投の補完＋打席途中交代時の帰属分離）
+      const priorWpKeys = new Set<string>();
+      const targetWpKeys = new Set<string>();
       let hasTerminalAdvWp = false;
       for (const adv of ab.advances) {
         if (adv.method === "wp") {
-          wpKeys.add(
-            typeof adv.pitchNumber === "number" ? `p:${adv.pitchNumber}` : "ab"
-          );
+          const wpKey =
+            typeof adv.pitchNumber === "number" ? `p:${adv.pitchNumber}` : "ab";
+          const belongsToPrior =
+            priorPIdx !== null &&
+            priorPIdx !== pIdx &&
+            resolvedPriorThrown > 0 &&
+            typeof adv.pitchNumber === "number" &&
+            adv.pitchNumber > 0 &&
+            adv.pitchNumber <= resolvedPriorThrown;
+          if (belongsToPrior) {
+            priorWpKeys.add(wpKey);
+          } else {
+            targetWpKeys.add(wpKey);
+          }
           if (adv.from === "BAT" || typeof adv.pitchNumber !== "number") {
             hasTerminalAdvWp = true;
           }
@@ -2993,26 +3077,64 @@ function compilePitcherRows(
           .kind === "wp" &&
         !hasTerminalAdvWp
       ) {
-        wpKeys.add("dts:wp");
+        targetWpKeys.add("dts:wp");
       }
-      target.wildPitches += wpKeys.size;
+      if (priorPIdx !== null && priorPIdx !== pIdx && priorWpKeys.size > 0) {
+        accList[priorPIdx]!.wildPitches += priorWpKeys.size;
+      }
+      target.wildPitches += targetWpKeys.size;
 
-      // ボーク（投球配列の balk を優先し、未記録時のみ進塁記録から重複除外計上）
+      // ボーク（投球配列の balk を優先し、未記録時のみ進塁記録から重複除外計上＋打席途中交代時の帰属分離）
       const pitchBalkCount = ab.pitches.filter((p) => p === "balk").length;
       if (pitchBalkCount > 0) {
-        target.balks += pitchBalkCount;
-      } else {
-        const balkKeys = new Set<string>();
-        for (const adv of ab.advances) {
-          if (adv.method === "balk") {
-            balkKeys.add(
-              typeof adv.pitchNumber === "number"
-                ? `p:${adv.pitchNumber}`
-                : "ab"
-            );
+        let formalSeen = 0;
+        for (const p of ab.pitches) {
+          if (!isNonPitchMoundEvent(p)) {
+            formalSeen += 1;
+          } else if (p === "balk") {
+            const belongsToPrior =
+              priorPIdx !== null &&
+              priorPIdx !== pIdx &&
+              resolvedPriorThrown > 0 &&
+              formalSeen < resolvedPriorThrown;
+            if (belongsToPrior) {
+              accList[priorPIdx]!.balks += 1;
+            } else {
+              target.balks += 1;
+            }
           }
         }
-        target.balks += balkKeys.size;
+      } else {
+        const priorBalkKeys = new Set<string>();
+        const targetBalkKeys = new Set<string>();
+        for (const adv of ab.advances) {
+          if (adv.method === "balk") {
+            const bkKey =
+              typeof adv.pitchNumber === "number"
+                ? `p:${adv.pitchNumber}`
+                : "ab";
+            const belongsToPrior =
+              priorPIdx !== null &&
+              priorPIdx !== pIdx &&
+              resolvedPriorThrown > 0 &&
+              typeof adv.pitchNumber === "number" &&
+              adv.pitchNumber > 0 &&
+              adv.pitchNumber <= resolvedPriorThrown;
+            if (belongsToPrior) {
+              priorBalkKeys.add(bkKey);
+            } else {
+              targetBalkKeys.add(bkKey);
+            }
+          }
+        }
+        if (
+          priorPIdx !== null &&
+          priorPIdx !== pIdx &&
+          priorBalkKeys.size > 0
+        ) {
+          accList[priorPIdx]!.balks += priorBalkKeys.size;
+        }
+        target.balks += targetBalkKeys.size;
       }
 
       const snap = runnerSnapshots.get(ab.id);

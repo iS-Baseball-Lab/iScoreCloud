@@ -780,18 +780,65 @@ export function extractFieldingCreditsForAtBat(
       if (dts.assistPos) assists.push(dts.assistPos);
       if (dts.errorPos) errors.push(dts.errorPos);
     }
-    // 振り逃げとは別に同一打席内で悪送球進塁等があった場合のみ補完
-    if (
-      errors.length === 0 &&
-      advances.some((a) => !a.isOut && a.method === "pickoff_error")
-    ) {
-      errors.push("1");
+    let extraErrCount = 0;
+    const pickErrAdv = advances.find(
+      (a) => !a.isOut && a.method === "pickoff_error"
+    );
+    if (pickErrAdv) {
+      if (pickErrAdv.throwChain) {
+        const parsedPick = parseErrorThrowChainCredits(
+          pickErrAdv.throwChain,
+          "pickoff_error"
+        );
+        assists.push(...parsedPick.assists);
+        if (parsedPick.errors.length > 0) {
+          errors.push(...parsedPick.errors);
+        } else {
+          errors.push("1");
+        }
+      } else {
+        errors.push("1");
+      }
+      extraErrCount += 1;
+    }
+    const extraNonBatErrAdv = advances.find(
+      (a) => !a.isOut && a.from !== "BAT" && a.method === "error"
+    );
+    if (extraNonBatErrAdv && (dts.kind === "wp" || dts.kind === "pb")) {
+      if (extraNonBatErrAdv.throwChain) {
+        const parsedErr = parseErrorThrowChainCredits(
+          extraNonBatErrAdv.throwChain,
+          "error"
+        );
+        assists.push(...parsedErr.assists);
+        if (parsedErr.errors.length > 0) {
+          errors.push(...parsedErr.errors);
+        }
+      }
+      extraErrCount += 1;
+    }
+    if (battedOutsRecorded > 0) {
+      const explicitOutChains = advances
+        .filter(
+          (adv) =>
+            adv.isOut &&
+            !isNonBattedRunnerOutAdvance(adv) &&
+            Boolean(adv.throwChain)
+        )
+        .map((adv) => adv.throwChain!);
+      let rem = battedOutsRecorded;
+      for (const ch of explicitOutChains) {
+        if (rem <= 0) break;
+        if (applyChainPutoutAndAssists(ch)) {
+          rem -= 1;
+        }
+      }
     }
     return {
       putouts,
       assists,
       errors,
-      teamErrorCount: errors.length,
+      teamErrorCount: Math.max(errors.length, extraErrCount),
     };
   }
 
@@ -932,6 +979,48 @@ export function extractFieldingCreditsForAtBat(
       }
     }
 
+    const pickErrAdvSec5 = advances.find(
+      (a) => !a.isOut && a.method === "pickoff_error"
+    );
+    if (pickErrAdvSec5) {
+      if (pickErrAdvSec5.throwChain) {
+        const parsedPick = parseErrorThrowChainCredits(
+          pickErrAdvSec5.throwChain,
+          "pickoff_error"
+        );
+        assists.push(...parsedPick.assists);
+        if (parsedPick.errors.length > 0) {
+          errors.push(...parsedPick.errors);
+        } else {
+          errors.push("1");
+        }
+      } else {
+        errors.push("1");
+      }
+    }
+
+    if (battedOutsRecorded > putouts.length) {
+      const explicitOutChains = advances
+        .filter(
+          (adv) =>
+            adv.isOut &&
+            !isNonBattedRunnerOutAdvance(adv) &&
+            Boolean(adv.throwChain)
+        )
+        .map((adv) => adv.throwChain!)
+        .filter((ch) => {
+          const clean = ch.replace(/E/gi, "");
+          return !compactDirChain || !compactDirChain.includes(clean);
+        });
+      let rem = battedOutsRecorded - putouts.length;
+      for (const ch of explicitOutChains) {
+        if (rem <= 0) break;
+        if (applyChainPutoutAndAssists(ch)) {
+          rem -= 1;
+        }
+      }
+    }
+
     const hasAdvanceOnlyError =
       errors.length === 0 &&
       (rc === "error" ||
@@ -968,9 +1057,10 @@ export function extractFieldingCreditsForAtBat(
     } else {
       errors.push("1");
     }
-    extraPlayErrors = 1;
-  } else if (advances.some((a) => !a.isOut && a.method === "error")) {
-    extraPlayErrors = 1;
+    extraPlayErrors += 1;
+  }
+  if (advances.some((a) => !a.isOut && a.method === "error")) {
+    extraPlayErrors += 1;
     const explicitErrAdv = advances.find(
       (a) => !a.isOut && a.method === "error" && a.throwChain
     );
@@ -1018,21 +1108,39 @@ export function extractFieldingCreditsForAtBat(
         battedOutsRecorded - extraRunnerChains.length
       );
       const finalPos = dirSegments[dirSegments.length - 1]!;
-      putouts.push(finalPos);
+      const isAerialRelayMultiOut =
+        dirOutsCount >= 2 &&
+        (isAerialMultiOutAtBat(ab.resultCode, ab.battedDirection, ab.resultLabel) ||
+          rc === "flyout" ||
+          rc === "sac_fly" ||
+          rc === "infield_fly" ||
+          dirSegments[0] === "7" ||
+          dirSegments[0] === "8" ||
+          dirSegments[0] === "9");
 
-      if (dirOutsCount >= 2) {
-        const dpPivotPos =
-          dirSegments.length >= 3
-            ? dirSegments[dirSegments.length - 2]!
-            : dirSegments[0]!;
-        putouts.push(dpPivotPos);
-      }
-      if (dirOutsCount >= 3) {
-        const tpFirstPos =
-          dirSegments.length >= 3
-            ? dirSegments[dirSegments.length - 3]!
-            : dirSegments[0]!;
-        putouts.push(tpFirstPos);
+      if (isAerialRelayMultiOut) {
+        // 飛球・ライナー＋中継送球の併殺・三重殺：最初の刺殺は中継野手ではなく捕球した外野手/内野手に記録
+        putouts.push(dirSegments[0]!);
+        putouts.push(finalPos);
+        if (dirOutsCount >= 3 && dirSegments.length >= 3) {
+          putouts.push(dirSegments[dirSegments.length - 2]!);
+        }
+      } else {
+        putouts.push(finalPos);
+        if (dirOutsCount >= 2) {
+          const dpPivotPos =
+            dirSegments.length >= 3
+              ? dirSegments[dirSegments.length - 2]!
+              : dirSegments[0]!;
+          putouts.push(dpPivotPos);
+        }
+        if (dirOutsCount >= 3) {
+          const tpFirstPos =
+            dirSegments.length >= 3
+              ? dirSegments[dirSegments.length - 3]!
+              : dirSegments[0]!;
+          putouts.push(tpFirstPos);
+        }
       }
 
       const creditedAssistPositions = new Set<string>();
@@ -2034,8 +2142,20 @@ export function evaluateHalfInningEarnedRunDetails(
     const rawDirUpper = (play.snapAb?.battedDirection || "")
       .trim()
       .toUpperCase();
+    const hasForceRunnerError =
+      cls.isFieldersChoiceReach &&
+      inPlayOuts === 0 &&
+      inPlayAdvs.some(
+        (a) =>
+          !a.isOut &&
+          a.reason === "error" &&
+          (a.fromBase === 1 ||
+            (a.fromBase === 2 && Boolean(bases[1])) ||
+            (a.fromBase === 3 && Boolean(bases[1]) && Boolean(bases[2])))
+      );
     const hasRelayErrorSavingBatter =
       !batterOutExplicitly &&
+      !hasForceRunnerError &&
       (cls.isFieldersChoiceReach ||
         (cls.effectiveResult === "groundout" && inPlayOuts >= 1)) &&
       /(?:[1-9]E|E[1-9])/i.test(rawDirUpper);
@@ -2059,19 +2179,22 @@ export function evaluateHalfInningEarnedRunDetails(
         (cls.isDroppedThirdStrikeSafe && dtsKind !== "wp") ||
         hasRelayErrorSavingBatter) &&
       !batterOutExplicitly;
-    const errorSavedOutsThisPlay = batterReachedByError ? 1 : 0;
+    const errorSavedOutsThisPlay =
+      (batterReachedByError ? 1 : 0) + (hasForceRunnerError ? 1 : 0);
     const batterReachedUnearned =
       cls.isErrorReach ||
       cls.isInterferenceReach ||
       (cls.isDroppedThirdStrikeSafe && dtsKind !== "wp") ||
       hasRelayErrorSavingBatter;
 
-    if (batterReachedByError) {
+    if (batterReachedByError || hasForceRunnerError) {
       const errCauseText =
         cls.isDroppedThirdStrikeSafe && dtsKind === "pb"
           ? "捕逸による振り逃げ出塁"
           : cls.isDroppedThirdStrikeSafe
           ? "振り逃げ時の失策出塁"
+          : hasForceRunnerError
+          ? "封殺送球・捕球エラーによる走者セーフ"
           : hasRelayErrorSavingBatter
           ? "送球失策による一塁セーフ"
           : (play.snapAb?.resultLabel || "").trim() || "相手失策出塁";
@@ -2175,7 +2298,6 @@ export function evaluateHalfInningEarnedRunDetails(
     const isAwardPushPlay =
       cls.isWalk ||
       cls.isHbp ||
-      cls.isInterferenceReach ||
       (cls.isDroppedThirdStrikeSafe && dtsKind === "wp");
     const hitBases: 0 | 1 | 2 | 3 | 4 = cls.isHomeRun
       ? 4
@@ -2189,6 +2311,8 @@ export function evaluateHalfInningEarnedRunDetails(
 
     // E) インプレーでの先行走者アウト・進塁・生還と、封殺時の責任投手引き継ぎ（規則 9.16(g)）
     let retiredPrecedingRunnerToken: TrackedPitchingRunner | null = null;
+    let forceErrorRunnerWasCleanBeforePlay = false;
+    let forceErrorAppliedCount = 0;
     const remainingInPlayRunners = inPlayAdvs.filter((a) => a.fromBase > 0);
     const movedPhysicalTokenIds = new Set<number>();
 
@@ -2225,6 +2349,13 @@ export function evaluateHalfInningEarnedRunDetails(
         token.teamHypoBase = 0;
         token.pitcherHypoBase = 0;
       } else {
+        const isForceErrSavedRunner =
+          hasForceRunnerError &&
+          forceErrorAppliedCount === 0 &&
+          rm.reason === "error" &&
+          (fromB === 1 ||
+            (fromB === 2 && Boolean(bases[1])) ||
+            (fromB === 3 && Boolean(bases[1]) && Boolean(bases[2])));
         if (rm.toBase === 4) {
           modeledRunsInPlay += 1;
           markTokenScored(token, pKey);
@@ -2236,8 +2367,23 @@ export function evaluateHalfInningEarnedRunDetails(
         const pitcherVirtBefore = getSnapshotPitcherVirtBefore(respKey);
         const pitcherVirtDuringScoring = getPitcherVirtDuringScoring(respKey);
 
-        if (isUnearnedScoringReason(rm.reason)) {
+        if (isForceErrSavedRunner) {
+          forceErrorAppliedCount += 1;
+          forceErrorRunnerWasCleanBeforePlay = !token.isUnearnedOrigin;
+          if (!retiredPrecedingRunnerToken) {
+            retiredPrecedingRunnerToken = token;
+          }
+          addUnearnedTrigger(token, "封殺送球・捕球エラーによる走者セーフ");
+          token.owesErrorLifeFromStint = curStint;
+          token.teamHypoBase = 0;
+          token.pitcherHypoBase = 0;
+        } else if (isUnearnedScoringReason(rm.reason)) {
           addUnearnedTrigger(token, describeUnearnedReasonLabel(rm.reason));
+        } else if (cls.isInterferenceReach) {
+          addUnearnedTrigger(
+            token,
+            "打撃妨害（キャッチャーインターフェア）による進塁"
+          );
         } else if (cls.isErrorReach || hasRelayErrorSavingBatter) {
           addUnearnedTrigger(token, "後続打席での相手失策（エラー）");
         } else if (!isAwardPushPlay) {
@@ -2283,7 +2429,10 @@ export function evaluateHalfInningEarnedRunDetails(
             if (
               teamVirtDuringScoring < 3 &&
               token.teamHypoBase >= 1 &&
-              token.teamHypoBase <= 3
+              token.teamHypoBase <= 3 &&
+              (!cls.isSacFly ||
+                token.teamHypoBase === fromB ||
+                token.teamHypoBase === 3)
             ) {
               token.teamHypoBase =
                 token.teamHypoBase === fromB
@@ -2293,7 +2442,10 @@ export function evaluateHalfInningEarnedRunDetails(
             if (
               pitcherVirtDuringScoring < 3 &&
               token.pitcherHypoBase >= 1 &&
-              token.pitcherHypoBase <= 3
+              token.pitcherHypoBase <= 3 &&
+              (!cls.isSacFly ||
+                token.pitcherHypoBase === fromB ||
+                token.pitcherHypoBase === 3)
             ) {
               token.pitcherHypoBase =
                 token.pitcherHypoBase === fromB
@@ -2399,16 +2551,25 @@ export function evaluateHalfInningEarnedRunDetails(
       }
     }
 
-    // 四死球・打撃妨害・暴投振り逃げでの仮想押し出し進塁（実走者・仮想残留走者を統一評価）
+    // 四死球・暴投振り逃げでの仮想押し出し進塁（実走者・仮想残留走者を統一評価）
     if (isAwardPushPlay) {
+      const teamPushedIds = new Set<number>();
+      const pitcherPushedIds = new Set<number>();
       if (teamVirtBefore < 3) {
         const hasTeam1 = allTokens.some((t) => t.teamHypoBase === 1);
         const hasTeam2 = allTokens.some((t) => t.teamHypoBase === 2);
         if (hasTeam1) {
           for (const t of allTokens) {
-            if (hasTeam2 && t.teamHypoBase === 3) t.teamHypoBase = 4;
-            else if (hasTeam2 && t.teamHypoBase === 2) t.teamHypoBase = 3;
-            else if (t.teamHypoBase === 1) t.teamHypoBase = 2;
+            if (hasTeam2 && t.teamHypoBase === 3) {
+              t.teamHypoBase = 4;
+              teamPushedIds.add(t.id);
+            } else if (hasTeam2 && t.teamHypoBase === 2) {
+              t.teamHypoBase = 3;
+              teamPushedIds.add(t.id);
+            } else if (t.teamHypoBase === 1) {
+              t.teamHypoBase = 2;
+              teamPushedIds.add(t.id);
+            }
           }
         }
       }
@@ -2430,10 +2591,46 @@ export function evaluateHalfInningEarnedRunDetails(
           ) {
             continue;
           }
-          if (hasPitcher2 && t.pitcherHypoBase === 3) t.pitcherHypoBase = 4;
-          else if (hasPitcher2 && t.pitcherHypoBase === 2)
+          if (hasPitcher2 && t.pitcherHypoBase === 3) {
+            t.pitcherHypoBase = 4;
+            pitcherPushedIds.add(t.id);
+          } else if (hasPitcher2 && t.pitcherHypoBase === 2) {
             t.pitcherHypoBase = 3;
-          else if (t.pitcherHypoBase === 1) t.pitcherHypoBase = 2;
+            pitcherPushedIds.add(t.id);
+          } else if (t.pitcherHypoBase === 1) {
+            t.pitcherHypoBase = 2;
+            pitcherPushedIds.add(t.id);
+          }
+        }
+      }
+
+      // 振り逃げ暴投（WP）では押し出し関係がない単独3塁走者等も暴投により進塁・生還する（自責点）
+      if (cls.isDroppedThirdStrikeSafe && dtsKind === "wp") {
+        for (const t of allTokens) {
+          const shouldAdvanceOnWp =
+            movedPhysicalTokenIds.has(t.id) ||
+            (t.teamHypoBase === 3 && modeledRunsInPlay > 0) ||
+            (t.pitcherHypoBase === 3 && modeledRunsInPlay > 0);
+          if (!shouldAdvanceOnWp) continue;
+          if (
+            !teamPushedIds.has(t.id) &&
+            teamVirtBefore < 3 &&
+            t.teamHypoBase >= 1 &&
+            t.teamHypoBase <= 3
+          ) {
+            t.teamHypoBase = Math.min(4, t.teamHypoBase + 1) as HypoBaseState;
+          }
+          if (
+            !pitcherPushedIds.has(t.id) &&
+            getSnapshotPitcherVirtBefore(t.responsiblePitcherKey || pKey) < 3 &&
+            t.pitcherHypoBase >= 1 &&
+            t.pitcherHypoBase <= 3
+          ) {
+            t.pitcherHypoBase = Math.min(
+              4,
+              t.pitcherHypoBase + 1
+            ) as HypoBaseState;
+          }
         }
       }
     }
@@ -2453,7 +2650,10 @@ export function evaluateHalfInningEarnedRunDetails(
       ? priorKey
       : pKey;
     const batterIsUnearnedOrigin = inheritsPrecedingRunner
-      ? retiredPrecedingRunnerToken!.isUnearnedOrigin || batterReachedUnearned
+      ? (hasForceRunnerError && forceErrorAppliedCount > 0
+          ? !forceErrorRunnerWasCleanBeforePlay
+          : retiredPrecedingRunnerToken!.isUnearnedOrigin) ||
+        batterReachedUnearned
       : batterReachedUnearned;
     const batterOriginCauseKind: RunnerOriginCauseKind = cls.isErrorReach
       ? "error_reach"
@@ -2465,7 +2665,10 @@ export function evaluateHalfInningEarnedRunDetails(
       ? "dts_error"
       : cls.isInterferenceReach
       ? "interference"
-      : inheritsPrecedingRunner && retiredPrecedingRunnerToken?.isUnearnedOrigin
+      : inheritsPrecedingRunner &&
+        (hasForceRunnerError && forceErrorAppliedCount > 0
+          ? !forceErrorRunnerWasCleanBeforePlay
+          : retiredPrecedingRunnerToken?.isUnearnedOrigin)
       ? "inherited_unearned"
       : "clean";
     const batterOriginPlayLabel = (play.snapAb?.resultLabel || "").trim();

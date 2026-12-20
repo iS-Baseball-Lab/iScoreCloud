@@ -1663,7 +1663,8 @@ export function formatAdvanceMethodByRules(
 
   if (
     extra?.isOut &&
-    (method === "throw_advance" ||
+    (method === "fc" ||
+      method === "throw_advance" ||
       method === "hit" ||
       method === "sac" ||
       method === "other")
@@ -1696,6 +1697,17 @@ export function formatAdvanceMethodByRules(
       }
       return isKanji ? "牽死" : "PO";
     case "pickoff_error":
+      if (chain) {
+        if (/E/i.test(chain)) {
+          return isKanji
+            ? chain
+                .replace(/E([1-9])/gi, "$1失")
+                .replace(/([1-9])E/gi, "$1失")
+                .replace(/E/gi, "失")
+            : chain.toUpperCase();
+        }
+        return isKanji ? `${chain}牽失` : `${chain}POE`;
+      }
       return isKanji ? "牽失" : "POE";
     case "wp":
       return isKanji ? "暴" : "WP";
@@ -1730,10 +1742,16 @@ export function formatAdvanceMethodByRules(
       if (isSeniorChart) {
         return chain ? `OB${chain}` : "OB";
       }
+      if (chain) {
+        return isKanji ? `${chain}妨` : `OBS${chain}`;
+      }
       return isKanji ? "妨" : "OBS";
     case "interference_out":
       if (isSeniorChart) {
-        return "IP";
+        return chain ? `IP${chain}` : "IP";
+      }
+      if (chain) {
+        return isKanji ? `${chain}守妨` : `INT${chain}`;
       }
       return isKanji ? "守妨" : "INT";
     case "appeal_out":

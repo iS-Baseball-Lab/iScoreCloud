@@ -1150,6 +1150,12 @@ export function composeFieldingResult(params: ComposeFieldingParams): {
         };
       }
       const dir = `${code}-${target}`;
+      if (code === "3" && target === "4") {
+        return {
+          battedDirection: dir,
+          resultLabel: `${shortJa}${gSuffix} (${dir})`,
+        };
+      }
       if (target === "4" || target === "6") {
         return {
           battedDirection: dir,

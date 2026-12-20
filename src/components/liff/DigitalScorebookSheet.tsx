@@ -152,20 +152,49 @@ function renderPitchColumn(
   stealPitchNumbers?: number[],
   resultCode?: CanonicalAtBatResult
 ): React.ReactNode {
-  const omittedFinalIdx = resolveOmittedFinalBsoPitchIndex(
+  const rawOmittedFinalIdx = resolveOmittedFinalBsoPitchIndex(
     pitches,
     resultCode,
     rules
   );
+  const omittedFinalIdx = (() => {
+    if (rawOmittedFinalIdx < 0) return -1;
+    if (!Array.isArray(stealPitchNumbers) || stealPitchNumbers.length === 0) {
+      return rawOmittedFinalIdx;
+    }
+    let seqAtOmitted = 0;
+    for (let i = 0; i <= rawOmittedFinalIdx && i < pitches.length; i += 1) {
+      if (!isNonPitchMoundEvent(pitches[i]!)) {
+        seqAtOmitted += 1;
+      }
+    }
+    return stealPitchNumbers.includes(seqAtOmitted) ? -1 : rawOmittedFinalIdx;
+  })();
 
   if (rules.pitchMark === "numbered_bs") {
     const strikeTokens: string[] = [];
     const ballTokens: string[] = [];
+    const moundEventTags: string[] = [];
     let seq = 0;
 
     for (let i = 0; i < pitches.length; i += 1) {
       const p = pitches[i];
-      if (isNonPitchMoundEvent(p)) continue;
+      if (isNonPitchMoundEvent(p)) {
+        if (p === "balk") {
+          moundEventTags.push("BK");
+        } else if (rules.pickoffMark !== "hidden") {
+          moundEventTags.push(
+            p === "pickoff_1b"
+              ? "1牽"
+              : p === "pickoff_2b"
+              ? "2牽"
+              : p === "pickoff_3b"
+              ? "3牽"
+              : "牽"
+          );
+        }
+        continue;
+      }
       if (p === "in_play" || p === "hit" || p === "hbp") continue;
       seq += 1;
       if (i === omittedFinalIdx) continue;
@@ -187,6 +216,14 @@ function renderPitchColumn(
       }
     }
 
+    const isTwoColStrikes = strikeTokens.length > 5;
+    const strikeRowsPerCol = isTwoColStrikes
+      ? Math.ceil(strikeTokens.length / 2)
+      : strikeTokens.length;
+    const strikeStepY = isTwoColStrikes
+      ? Math.min(5.2, 23 / Math.max(1, strikeRowsPerCol - 1))
+      : 5.6;
+
     return (
       <g>
         <line
@@ -207,6 +244,19 @@ function renderPitchColumn(
         >
           S
         </text>
+        {moundEventTags.length > 0 && (
+          <text
+            x={originX + BSO_W - 2.0}
+            y={originY + 36.2}
+            fontSize={5.0}
+            fontWeight={900}
+            textAnchor="end"
+            fill={COLOR_BLUE}
+            fontFamily={FONT_SANS}
+          >
+            {moundEventTags.slice(0, 3).join("")}
+          </text>
+        )}
         <text
           x={originX + 3.0}
           y={originY + 47.5}
@@ -217,20 +267,30 @@ function renderPitchColumn(
         >
           B
         </text>
-        {strikeTokens.slice(0, 5).map((tok, i) => (
-          <text
-            key={`st-${i}`}
-            x={originX + BSO_W / 2 + 2.0}
-            y={originY + 15.5 + i * 5.6}
-            fontSize={6.8}
-            fontWeight={900}
-            textAnchor="middle"
-            fill={COLOR_INK}
-            fontFamily={FONT_SANS}
-          >
-            {tok}
-          </text>
-        ))}
+        {strikeTokens.map((tok, i) => {
+          const colIdx = isTwoColStrikes && i >= strikeRowsPerCol ? 1 : 0;
+          const rowIdx = colIdx === 1 ? i - strikeRowsPerCol : i;
+          return (
+            <text
+              key={`st-${i}`}
+              x={
+                isTwoColStrikes
+                  ? colIdx === 0
+                    ? originX + 9.2
+                    : originX + 20.0
+                  : originX + BSO_W / 2 + 2.0
+              }
+              y={originY + (isTwoColStrikes ? 12.0 : 15.5) + rowIdx * strikeStepY}
+              fontSize={isTwoColStrikes ? 5.5 : 6.8}
+              fontWeight={900}
+              textAnchor="middle"
+              fill={COLOR_INK}
+              fontFamily={FONT_SANS}
+            >
+              {tok}
+            </text>
+          );
+        })}
         {ballTokens.slice(0, 4).map((tok, i) => (
           <text
             key={`bl-${i}`}
@@ -260,19 +320,30 @@ function renderPitchColumn(
   );
   if (visible.length === 0) return null;
 
-  const maxDraw = visible.slice(0, 10);
-  const isDense = maxDraw.length >= 7;
-  const stepY = isDense
+  const maxDraw = visible;
+  const isTwoCol = maxDraw.length > 10;
+  const rowsPerCol = isTwoCol ? Math.ceil(maxDraw.length / 2) : maxDraw.length;
+  const isDense = !isTwoCol && maxDraw.length >= 7;
+  const stepY = isTwoCol
+    ? Math.min(6.4, 58 / Math.max(1, rowsPerCol))
+    : isDense
     ? 60 / Math.max(1, maxDraw.length)
     : Math.min(8.8, 60 / Math.max(1, maxDraw.length));
-  const startOffsetY = isDense ? 8.2 : 10.2;
-  const gScale = isDense ? 0.92 : 1.24;
-  const cx = originX + BSO_W / 2;
+  const startOffsetY = isTwoCol ? 8.0 : isDense ? 8.2 : 10.2;
+  const gScale = isTwoCol ? 0.76 : isDense ? 0.92 : 1.24;
+  const baseCx = originX + BSO_W / 2;
 
   return (
     <g>
       {maxDraw.map((p, idx) => {
-        const cy = originY + startOffsetY + idx * stepY;
+        const colIdx = isTwoCol && idx >= rowsPerCol ? 1 : 0;
+        const rowInCol = colIdx === 1 ? idx - rowsPerCol : idx;
+        const cx = isTwoCol
+          ? colIdx === 0
+            ? originX + BSO_W * 0.3
+            : originX + BSO_W * 0.72
+          : baseCx;
+        const cy = originY + startOffsetY + rowInCol * stepY;
 
         if (p === "strike") {
           return (
@@ -629,7 +700,14 @@ function renderPitchColumn(
         }
         return resolvedPrimeIndices.map((sIdx) => {
           if (sIdx < 0 || sIdx >= maxDraw.length) return null;
-          const cy = originY + startOffsetY + sIdx * stepY;
+          const colIdx = isTwoCol && sIdx >= rowsPerCol ? 1 : 0;
+          const rowInCol = colIdx === 1 ? sIdx - rowsPerCol : sIdx;
+          const cx = isTwoCol
+            ? colIdx === 0
+              ? originX + BSO_W * 0.3
+              : originX + BSO_W * 0.72
+            : baseCx;
+          const cy = originY + startOffsetY + rowInCol * stepY;
           return (
             <line
               key={`steal-prime-${sIdx}`}
@@ -2110,6 +2188,7 @@ export function renderSingleScorebookCellSvg(
       {/* parallel_bars 選択時の本塁打用：内側赤ダイヤ二重枠（※ランニングホームランは通常の1重赤ダイヤで描画） */}
       {rules.hitLine === "parallel_bars" &&
         abHitBases === 4 &&
+        !playNotation?.isRunningHomeRun &&
         renderParallelHitInnerDiamond(cellGeom, ox, oy, COLOR_RED)}
 
       {/* quadrant_slash_hr_diamond 時の単打・二塁打・三塁打用：右下赤斜線（／・／／・／／／） */}
@@ -2913,8 +2992,22 @@ function buildClassicBatterSlotModel(
   let activeCleanName = slot.name.replace(/\s+/g, "");
   let activeEnteredInning = 1;
   let nextChangeCol = 1;
+  const seenRows: Array<{
+    rowIdx: 0 | 1 | 2;
+    playerId: string | null;
+    cleanName: string;
+  }> = [
+    {
+      rowIdx: 0,
+      playerId: slot.playerId || null,
+      cleanName: slot.name.replace(/\s+/g, ""),
+    },
+  ];
 
   for (const sub of slot.substitutions) {
+    if (sub.subType === "TR") {
+      continue;
+    }
     const cleanSubName = sub.name.replace(/\s+/g, "");
     const cleanSubPos = sub.position.trim();
     const cleanSubNum = sub.uniformNumber.trim();
@@ -2927,8 +3020,6 @@ function buildClassicBatterSlotModel(
       : rules.positionLabel === "kanji"
       ? sub.subType === "PR"
         ? "走"
-        : sub.subType === "TR"
-        ? "臨"
         : "打"
       : sub.subType;
 
@@ -2979,6 +3070,46 @@ function buildClassicBatterSlotModel(
       continue;
     }
 
+    // リエントリー（A → B → A）時は既存行を再利用して右側の成績行と同期させる
+    const reentered = seenRows.find(
+      (pt) =>
+        (Boolean(sub.playerId) &&
+          Boolean(pt.playerId) &&
+          sub.playerId === pt.playerId) ||
+        ((!sub.playerId || !pt.playerId) &&
+          cleanSubName !== "" &&
+          pt.cleanName !== "" &&
+          cleanSubName === pt.cleanName)
+    );
+
+    if (reentered) {
+      activeRowIdx = reentered.rowIdx;
+      activePlayerId = sub.playerId || reentered.playerId;
+      activeCleanName = cleanSubName || reentered.cleanName;
+      activeEnteredInning = sub.inningEntered || 1;
+      if (cleanSubNum && !rows[activeRowIdx].uniformNumber) {
+        rows[activeRowIdx].uniformNumber = cleanSubNum;
+      }
+      if (sub.bats && !rows[activeRowIdx].bats) {
+        rows[activeRowIdx].bats = normalizeBatsFlag(sub.bats);
+      }
+      if (posToken) {
+        let lastTok = "";
+        for (let c = 3; c >= 0; c--) {
+          if (posGrid[activeRowIdx][c] !== "") {
+            lastTok = posGrid[activeRowIdx][c];
+            break;
+          }
+        }
+        if (posToken !== lastTok) {
+          const targetCol = Math.min(3, Math.max(1, nextChangeCol));
+          posGrid[activeRowIdx][targetCol] = posToken;
+          nextChangeCol = Math.min(3, targetCol + 1);
+        }
+      }
+      continue;
+    }
+
     const entryHalf =
       sub.subType === "DEF"
         ? isTop
@@ -3012,6 +3143,11 @@ function buildClassicBatterSlotModel(
     activePlayerId = sub.playerId || null;
     activeCleanName = cleanSubName;
     activeEnteredInning = sub.inningEntered || 1;
+    seenRows.push({
+      rowIdx: activeRowIdx,
+      playerId: activePlayerId,
+      cleanName: activeCleanName,
+    });
 
     if (posToken) {
       const targetCol = Math.min(3, Math.max(activeRowIdx, nextChangeCol));
@@ -3275,9 +3411,21 @@ export function renderBatterLineupRowSvg(params: {
     let activeIdx: 0 | 1 | 2 = 0;
     let activePlayerId = slot.playerId || null;
     let activeCleanName = slot.name.replace(/\s+/g, "");
+    const seenRows: Array<{
+      rowIdx: 0 | 1 | 2;
+      playerId: string | null;
+      cleanName: string;
+    }> = [
+      {
+        rowIdx: 0,
+        playerId: slot.playerId || null,
+        cleanName: slot.name.replace(/\s+/g, ""),
+      },
+    ];
 
     for (let i = 0; i < slot.substitutions.length; i++) {
       const sub: ScorebookSubstitution = slot.substitutions[i]!;
+      if (sub.subType === "TR") continue;
       const cleanSubName = sub.name.replace(/\s+/g, "");
       const cleanSubPos = sub.position.trim();
       const cleanSubNum = sub.uniformNumber.trim();
@@ -3297,6 +3445,46 @@ export function renderBatterLineupRowSvg(params: {
         (cleanSubName === "" && sub.subType === "DEF");
 
       if (isSamePlayer) {
+        if (activeIdx === 0) {
+          if (
+            formattedPos &&
+            starterPositions[starterPositions.length - 1] !== formattedPos
+          ) {
+            starterPositions.push(formattedPos);
+          }
+        } else {
+          const targetSub = distinctSubs[activeIdx - 1];
+          if (targetSub) {
+            if (
+              formattedPos &&
+              targetSub.positions[targetSub.positions.length - 1] !==
+                formattedPos
+            ) {
+              targetSub.positions.push(formattedPos);
+            }
+            if (cleanSubNum && !targetSub.uniformNumber) {
+              targetSub.uniformNumber = cleanSubNum;
+            }
+          }
+        }
+        continue;
+      }
+
+      const reentered = seenRows.find(
+        (pt) =>
+          (Boolean(sub.playerId) &&
+            Boolean(pt.playerId) &&
+            sub.playerId === pt.playerId) ||
+          ((!sub.playerId || !pt.playerId) &&
+            cleanSubName !== "" &&
+            pt.cleanName !== "" &&
+            cleanSubName === pt.cleanName)
+      );
+
+      if (reentered) {
+        activeIdx = reentered.rowIdx;
+        activePlayerId = sub.playerId || reentered.playerId;
+        activeCleanName = cleanSubName || reentered.cleanName;
         if (activeIdx === 0) {
           if (
             formattedPos &&
@@ -3348,6 +3536,11 @@ export function renderBatterLineupRowSvg(params: {
 
       activePlayerId = sub.playerId || null;
       activeCleanName = cleanSubName;
+      seenRows.push({
+        rowIdx: activeIdx,
+        playerId: activePlayerId,
+        cleanName: activeCleanName,
+      });
     }
 
     const hasSubs = distinctSubs.length > 0;
@@ -5015,9 +5208,12 @@ export function DigitalScorebookSheet({
                   prevCell?.isTiebreakRunnerOnly ||
                   prevCell?.rightInsideSub
               );
+            const nextLeftSideBlocked = Boolean(
+              cell.atBat || cell.isTiebreakRunnerOnly || cell.rightInsideSub
+            );
             const rightInsideShiftLeftPx =
               cell.rightInsideSub &&
-              ((nextCell?.leftOutsideSub && !leftSideBlocked) ||
+              ((nextCell?.leftOutsideSub && !nextLeftSideBlocked) ||
                 dpBracketCellKeySet.has(cellKey))
                 ? 14
                 : 0;

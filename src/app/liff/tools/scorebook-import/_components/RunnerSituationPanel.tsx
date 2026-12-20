@@ -2912,11 +2912,23 @@ export function AtBatModalRunnerEditor({
                             ((inPlayBase === "1B" && pr.finalBase === "2B") ||
                               (inPlayBase === "2B" &&
                                 pr.finalBase === "3B" &&
-                                Boolean(basesBefore["1B"])) ||
+                                precedingRunners.some(
+                                  (other) =>
+                                    !other.isOutPrePlay &&
+                                    other.baseAtInPlay === "1B"
+                                )) ||
                               (inPlayBase === "3B" &&
                                 pr.finalBase === "HP" &&
-                                Boolean(basesBefore["1B"]) &&
-                                Boolean(basesBefore["2B"])))
+                                precedingRunners.some(
+                                  (other) =>
+                                    !other.isOutPrePlay &&
+                                    other.baseAtInPlay === "1B"
+                                ) &&
+                                precedingRunners.some(
+                                  (other) =>
+                                    !other.isOutPrePlay &&
+                                    other.baseAtInPlay === "2B"
+                                )))
                           }
                           suggestions={buildSuggestedThrowChains({
                             battedDirection: atBat.battedDirection,

@@ -345,6 +345,9 @@ export function isForceOutGroundout(
   if (resultCode !== "groundout") return false;
   const dir = (battedDirection || "").trim();
   const label = (resultLabel || "").trim();
+  if (/^(?:BH|B)?3-4$/i.test(dir) && !/二封|三封|本封|封殺/.test(label)) {
+    return false;
+  }
   if (/^(?:BH|B)?[1-9]-[2456](?:[BCH]|TO)?$/i.test(dir)) return true;
   if (/^(?:BH|B)?[1-9][BCH]$/i.test(dir)) return true;
   if (/二封|三封|本封|封殺|本塁憤死|本塁アウト/.test(label)) return true;

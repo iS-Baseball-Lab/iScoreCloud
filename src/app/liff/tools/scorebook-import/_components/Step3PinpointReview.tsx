@@ -4680,7 +4680,10 @@ export function Step3PinpointReview({
                                           ? [
                                               {
                                                 id: "4" as const,
-                                                label: `二封・二塁手 (${fMeta.primaryPos}-4)`,
+                                                label:
+                                                  fMeta.primaryPos === "3"
+                                                    ? `一塁カバー二 (${fMeta.primaryPos}-4)`
+                                                    : `二封・二塁手 (${fMeta.primaryPos}-4)`,
                                               },
                                             ]
                                           : []),
