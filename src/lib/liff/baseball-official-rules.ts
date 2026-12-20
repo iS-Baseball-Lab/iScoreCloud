@@ -634,6 +634,7 @@ function isNonBattedRunnerOutAdvance(adv: ScorebookV2Advance): boolean {
     adv.method === "steal" ||
     adv.method === "pickoff_out" ||
     adv.method === "appeal_out" ||
+    adv.method === "passing_out" ||
     adv.method === "interference_out" ||
     adv.method === "out_on_base"
   );
@@ -698,6 +699,26 @@ export function extractFieldingCreditsForAtBat(
   for (const adv of advances) {
     if (!isNonBattedRunnerOutAdvance(adv)) continue;
     nonBattedRunnerOutsCount += 1;
+    // 公認野球規則 5.09(b)(9) / 9.09(c)(1): 走者追い越しアウトは最も近い野手に無補殺刺殺1を記録（補殺0）
+    if (adv.method === "passing_out") {
+      const chainDigits = (adv.throwChain || "")
+        .replace(/[０-９]/g, (ch) =>
+          String.fromCharCode(ch.charCodeAt(0) - 0xfee0)
+        )
+        .split(/[^1-9]+/)
+        .filter((d) => /^[1-9]$/.test(d));
+      const nearestPos =
+        chainDigits[chainDigits.length - 1] ||
+        (adv.to === "2B"
+          ? "6"
+          : adv.to === "3B"
+          ? "5"
+          : adv.to === "HP"
+          ? "2"
+          : "3");
+      putouts.push(nearestPos);
+      continue;
+    }
     if (applyChainPutoutAndAssists(adv.throwChain)) {
       continue;
     }
@@ -3720,6 +3741,8 @@ export interface EvaluateMatchPitcherDecisionsInput {
   opponentInningScores: ReadonlyArray<number>;
   pitchers: ReadonlyArray<MatchPitcherDecisionStintInput>;
   defenseInnings?: ReadonlyArray<MatchDefenseInningChronologyInput>;
+  /** 試合最終打者を抑えた投手キー（投手再登板時、登板順配列末尾と最終投手が異なる場合に使用） */
+  finalPitcherKey?: string | null;
 }
 
 export interface PitcherMatchDecisionOutcome {
@@ -4213,11 +4236,15 @@ export function evaluateMatchPitcherDecisions(
       autoWinKey = candidateWinKey;
     }
 
-    // 公認野球規則 9.19: セーブ判定（勝チームの最終投手・非勝利投手・最低1/3回・リード時登板かつリード保持・3条件のいずれか）
+    // 公認野球規則 9.19: セーブ判定（勝チームの最終投手・非先発・非勝利投手・最低1/3回・リード時登板かつリード保持・3条件のいずれか）
     if (orderedPitchers.length >= 2) {
-      const closer = orderedPitchers[orderedPitchers.length - 1]!;
+      const closer =
+        (input.finalPitcherKey
+          ? orderedPitchers.find((p) => p.pitcherKey === input.finalPitcherKey)
+          : undefined) || orderedPitchers[orderedPitchers.length - 1]!;
       const closerTr = relieverTrackingByKey.get(closer.pitcherKey);
       if (
+        closer.pitcherKey !== starter.pitcherKey &&
         closer.pitcherKey !== autoWinKey &&
         closer.outsRecorded >= 1 &&
         closerTr &&
@@ -4253,11 +4280,20 @@ export function evaluateMatchPitcherDecisions(
     }
   }
 
-  // ホールド判定（中継ぎ投手：1 <= idx < length - 1、勝・敗・S以外、セーブ機会で登板し1アウト以上記録してリードを保ったまま降板）
+  // ホールド判定（非先発・非最終投手・勝・敗・S以外、セーブ機会で登板し1アウト以上記録してリードを保ったまま降板）
+  const resolvedCloserKey =
+    orderedPitchers.length >= 2
+      ? (
+          (input.finalPitcherKey
+            ? orderedPitchers.find((p) => p.pitcherKey === input.finalPitcherKey)
+            : undefined) || orderedPitchers[orderedPitchers.length - 1]!
+        ).pitcherKey
+      : null;
   if (isFinishedComparisonValid && orderedPitchers.length >= 2) {
-    for (let idx = 1; idx < orderedPitchers.length - 1; idx++) {
+    for (let idx = 1; idx < orderedPitchers.length; idx++) {
       const mid = orderedPitchers[idx]!;
       if (
+        mid.pitcherKey === resolvedCloserKey ||
         mid.pitcherKey === autoWinKey ||
         mid.pitcherKey === autoLossKey ||
         mid.pitcherKey === autoSaveKey

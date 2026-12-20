@@ -86,6 +86,7 @@ const POSITION_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
   { value: "8", label: "8 中堅" },
   { value: "9", label: "9 右翼" },
   { value: "DH", label: "DH 指名打者" },
+  { value: "1/D", label: "1/D 投手兼DH" },
 ];
 
 const SUB_TYPE_LABELS: Record<ScorebookSubstitution["subType"], string> = {
@@ -920,7 +921,7 @@ export function AtBatPlayerSubstitutionPanel({
     const ids = new Set<string>();
     if (!structure) return ids;
     for (const b of structure.batters) {
-      if (b.playerId) ids.add(b.playerId);
+      if (b.playerId && !b.nonBatting) ids.add(b.playerId);
       for (const s of b.substitutions) {
         if (s.playerId && s.subType !== "TR") ids.add(s.playerId);
       }
@@ -1756,7 +1757,7 @@ export function Step3QuickSubstitutionModal({
 
   const usedBatterIds = new Set<string>();
   for (const b of structure.batters) {
-    if (b.playerId) usedBatterIds.add(b.playerId);
+    if (b.playerId && !b.nonBatting) usedBatterIds.add(b.playerId);
     for (const s of b.substitutions) {
       if (s.playerId && s.subType !== "TR") usedBatterIds.add(s.playerId);
     }

@@ -74,6 +74,7 @@ export type AdvanceMethodCode =
   | "obstruction"
   | "interference_out"
   | "appeal_out"
+  | "passing_out"
   | "tiebreak"
   | "out_on_base"
   | "other";
@@ -472,6 +473,7 @@ export const ADVANCE_METHOD_LABELS: Record<AdvanceMethodCode, string> = {
   obstruction: "走塁妨害 (OBS)",
   interference_out: "守備妨害死 (INT)",
   appeal_out: "アピール・離塁死",
+  passing_out: "追い越しアウト",
   tiebreak: "タイブレーク走者",
   out_on_base: "走塁死・封殺・挟殺",
   other: "その他進塁",

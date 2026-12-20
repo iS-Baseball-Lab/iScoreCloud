@@ -148,6 +148,7 @@ const POSITION_OPTIONS = [
   { value: "8", label: "8 中" },
   { value: "9", label: "9 右" },
   { value: "D", label: "DH" },
+  { value: "1/D", label: "P/DH" },
 ];
 
 export function Step2StructureCheck({

@@ -390,6 +390,12 @@ export function normalizePositionCode(
   if (!s) return "";
   const u = s.toUpperCase();
 
+  if (
+    /^(?:1\/D|1\/DH|P\/DH|P\/D|投\/DH|投\/D|投D)$/i.test(u) ||
+    s.includes("投手兼DH")
+  ) {
+    return "1/D";
+  }
   if (/^(?:D|DH|DP|EH|EP|EDH)[1-9]?$/i.test(u) || s.includes("指")) return "D";
   if (u === "1" || u === "P" || s.startsWith("投") || s.includes("ピッチャー")) {
     return "1";
@@ -491,12 +497,14 @@ export function isNonBattingBatterSlot(
   const batters1to9 = allBatters.filter(
     (b) => b.battingOrder >= 1 && b.battingOrder <= 9
   );
-  const hasDhIn1to9 = batters1to9.some(
-    (b) => normalizePositionCode(b.position) === "D"
-  );
-  const hasPitcherIn1to9 = batters1to9.some(
-    (b) => normalizePositionCode(b.position) === "1"
-  );
+  const hasDhIn1to9 = batters1to9.some((b) => {
+    const pos = normalizePositionCode(b.position);
+    return pos === "D" || pos === "1/D";
+  });
+  const hasPitcherIn1to9 = batters1to9.some((b) => {
+    const pos = normalizePositionCode(b.position);
+    return pos === "1" || pos === "1/D";
+  });
   const slotPos = normalizePositionCode(slot.position);
   const slotSubHasPitcher = (slot.substitutions || []).some(
     (s) => normalizePositionCode(s.position) === "1"
@@ -1876,6 +1884,52 @@ export function validateScorebookSheet(
       });
     }
 
+    // 5-B. サヨナラ安打の塁打数上限チェック（公認野球規則 9.06(f)・(g)）
+    if (
+      !isTop &&
+      isLastRecordedInning &&
+      inningOuts < 3 &&
+      inningRuns > 0 &&
+      inningEvents.length > 0
+    ) {
+      const walkOffAb = inningEvents[inningEvents.length - 1]!;
+      const isNonHrExtraBaseWalkOff =
+        walkOffAb.resultCode === "double" || walkOffAb.resultCode === "triple";
+      const isGroundRuleDoubleWalkOff =
+        /(エンタイトル|GRD|ボールデッド)/i.test(
+          `${walkOffAb.resultLabel || ""} ${walkOffAb.battedDirection || ""}`
+        );
+      if (
+        isNonHrExtraBaseWalkOff &&
+        !isGroundRuleDoubleWalkOff &&
+        walkOffAb.runsInPlay === 1
+      ) {
+        const scoringAdv = walkOffAb.advances.find(
+          (a) => !a.isOut && a.to === "HP" && a.from !== "BAT"
+        );
+        const winningFrom = scoringAdv?.from;
+        const exceedsCap =
+          (winningFrom === "3B" &&
+            (walkOffAb.resultCode === "double" ||
+              walkOffAb.resultCode === "triple")) ||
+          (winningFrom === "2B" && walkOffAb.resultCode === "triple");
+        if (exceedsCap) {
+          const capLabel = winningFrom === "3B" ? "単打" : "二塁打";
+          issues.push({
+            id: `walkoff-hit-cap-${walkOffAb.id}`,
+            severity: "warning",
+            atBatId: walkOffAb.id,
+            inning,
+            isTop,
+            battingOrder: walkOffAb.battingOrder,
+            category: "runner",
+            message: `サヨナラ打（決勝走者が${winningFrom === "3B" ? "3塁" : "2塁"}から生還）のため、公認野球規則 9.06(f)・(g) によりエンタイトル二塁打・本塁打を除き打者の記録は決勝走者が進んだ塁数（${capLabel}）が上限となります。`,
+            suggestion: `結果コードを「${capLabel}」へ変更するか、エンタイトル二塁打の場合は表記を「エンタイトル2B」にしてください。`,
+          });
+        }
+      }
+    }
+
     // 6. Stage 1で確定したイニングスコアボード得点との完全一致チェック！
     const confirmedInningMeta = structure?.innings.find((m) => m.inning === inning);
     if (confirmedInningMeta && confirmedInningMeta.runs !== inningRuns) {
@@ -1898,6 +1952,61 @@ export function validateScorebookSheet(
     expectedNextBatterOrder = isRunnerOnlyInningEnd(lastAb)
       ? lastAb.battingOrder
       : (lastAb.battingOrder % lineupCycle) + 1;
+  }
+
+  // 7. 公認野球規則 5.11(a)(9)〜(12): DH解除（DHが守備位置へ入った際の投手打順組み込み確認）
+  if (structure && Array.isArray(structure.batters)) {
+    const nonBattingPitcherSlot = structure.batters.find(
+      (b) =>
+        b.battingOrder >= 10 &&
+        isNonBattingBatterSlot(b, structure.batters, atBats) &&
+        (normalizePositionCode(b.position) === "1" ||
+          b.substitutions.some((s) => normalizePositionCode(s.position) === "1"))
+    );
+    if (nonBattingPitcherSlot) {
+      const dhStarterMovedToField = structure.batters.find(
+        (b) =>
+          b.battingOrder >= 1 &&
+          b.battingOrder <= 9 &&
+          normalizePositionCode(b.position) === "D" &&
+          b.substitutions.some((s) => {
+            const p = normalizePositionCode(s.position);
+            return /^[1-9]$/.test(p);
+          })
+      );
+      if (dhStarterMovedToField) {
+        const pitcherEnteredOrder1to9 = structure.batters.some(
+          (b) =>
+            b.battingOrder >= 1 &&
+            b.battingOrder <= 9 &&
+            b.substitutions.some((s) => {
+              const p = normalizePositionCode(s.position);
+              const matchesPlayer =
+                (Boolean(nonBattingPitcherSlot.playerId) &&
+                  s.playerId === nonBattingPitcherSlot.playerId) ||
+                (nonBattingPitcherSlot.name.trim() !== "" &&
+                  s.name.replace(/\s+/g, "") ===
+                    nonBattingPitcherSlot.name.replace(/\s+/g, ""));
+              return p === "1" || matchesPlayer;
+            })
+        );
+        if (!pitcherEnteredOrder1to9) {
+          const moveSub = dhStarterMovedToField.substitutions.find((s) =>
+            /^[1-9]$/.test(normalizePositionCode(s.position))
+          );
+          issues.push({
+            id: `dh-abolition-check-${isTop ? "t" : "b"}-${dhStarterMovedToField.battingOrder}`,
+            severity: "warning",
+            inning: moveSub?.inningEntered || 1,
+            isTop,
+            battingOrder: dhStarterMovedToField.battingOrder,
+            category: "order",
+            message: `${dhStarterMovedToField.battingOrder}番DH（${dhStarterMovedToField.name || "指名打者"}）が守備位置に就いた場合、公認野球規則 5.11(a)(9)〜(12) によりDHは消滅し、投手（${nonBattingPitcherSlot.name || "10枠目投手"}）は退いた野手の打順に入る必要があります。`,
+            suggestion: "退いた野手の打順の途中交代に投手を追加してください。",
+          });
+        }
+      }
+    }
   }
 
   if (options?.anchorAtBats && options.anchorAtBats.length > 0) {
@@ -1923,13 +2032,14 @@ export function isRunnerOnlyInningEnd(ab: ScorebookV2AtBat): boolean {
           a.method === "pickoff_out" ||
           a.method === "interference_out" ||
           a.method === "appeal_out" ||
+          a.method === "passing_out" ||
           a.method === "out_on_base")
     )
   ) {
     return true;
   }
   const label = (ab.resultLabel || "").trim();
-  return /途中断|走塁死|盗塁死|牽制死|アピール/.test(label);
+  return /途中断|走塁死|盗塁死|牽制死|アピール|追い越|追越/.test(label);
 }
 
 /**

@@ -150,7 +150,11 @@ function renderPitchColumn(
   originY: number,
   stealPitchIndices?: number[],
   stealPitchNumbers?: number[],
-  resultCode?: CanonicalAtBatResult
+  resultCode?: CanonicalAtBatResult,
+  midAtBatSplit?: {
+    batterAfterPitch?: number;
+    pitcherAfterPitch?: number;
+  }
 ): React.ReactNode {
   const rawOmittedFinalIdx = resolveOmittedFinalBsoPitchIndex(
     pitches,
@@ -721,6 +725,95 @@ function renderPitchColumn(
             />
           );
         });
+      })()}
+      {(() => {
+        if (isTwoCol || !midAtBatSplit) return null;
+        const bAfter = midAtBatSplit.batterAfterPitch ?? 0;
+        const pAfter = midAtBatSplit.pitcherAfterPitch ?? 0;
+        if (bAfter <= 0 && pAfter <= 0) return null;
+
+        const findVisibleIdxAfterFormalPitch = (formalN: number): number => {
+          if (formalN <= 0) return -1;
+          let formalSeen = 0;
+          let lastVisible = -1;
+          for (let i = 0; i < maxDraw.length; i += 1) {
+            if (!isNonPitchMoundEvent(maxDraw[i]!)) {
+              formalSeen += 1;
+              lastVisible = i;
+              if (formalSeen >= formalN) return i;
+            }
+          }
+          return lastVisible;
+        };
+
+        const isMono = rules.hitLine === "mono_bold";
+        const nodes: React.ReactNode[] = [];
+        if (bAfter > 0) {
+          const vIdx = findVisibleIdxAfterFormalPitch(bAfter);
+          if (vIdx >= 0) {
+            const lineY = originY + startOffsetY + (vIdx + 0.5) * stepY;
+            const phColor = isMono ? COLOR_INK : COLOR_RED;
+            nodes.push(
+              <g key="mid-ph-split">
+                <line
+                  x1={originX + 1.5}
+                  y1={lineY}
+                  x2={originX + BSO_W - 1.5}
+                  y2={lineY}
+                  stroke={phColor}
+                  strokeWidth={0.95}
+                  strokeDasharray="2,1.5"
+                />
+                <text
+                  x={originX + BSO_W - 1.5}
+                  y={lineY - 0.8}
+                  fontSize={4.2}
+                  fontWeight={900}
+                  textAnchor="end"
+                  fill={phColor}
+                  fontFamily={FONT_SANS}
+                >
+                  PH
+                </text>
+              </g>
+            );
+          }
+        }
+        if (pAfter > 0) {
+          const vIdx = findVisibleIdxAfterFormalPitch(pAfter);
+          if (vIdx >= 0) {
+            const rawLineY = originY + startOffsetY + (vIdx + 0.5) * stepY;
+            const lineY =
+              bAfter > 0 && findVisibleIdxAfterFormalPitch(bAfter) === vIdx
+                ? rawLineY + 2.0
+                : rawLineY;
+            const pColor = isMono ? COLOR_INK : COLOR_BLUE;
+            nodes.push(
+              <g key="mid-p-split">
+                <line
+                  x1={originX + 1.5}
+                  y1={lineY}
+                  x2={originX + BSO_W - 1.5}
+                  y2={lineY}
+                  stroke={pColor}
+                  strokeWidth={0.95}
+                />
+                <text
+                  x={originX + 1.8}
+                  y={lineY - 0.8}
+                  fontSize={4.0}
+                  fontWeight={900}
+                  textAnchor="start"
+                  fill={pColor}
+                  fontFamily={FONT_SANS}
+                >
+                  P替
+                </text>
+              </g>
+            );
+          }
+        }
+        return nodes;
       })()}
     </g>
   );
@@ -2163,8 +2256,44 @@ export function renderSingleScorebookCellSvg(
           oy,
           cell?.stealPitchIndices,
           cell?.stealPitchNumbers,
-          ab.resultCode
+          ab.resultCode,
+          cell?.midAtBatBatterSplitAfterPitch !== undefined ||
+            cell?.midAtBatPitcherSplitAfterPitch !== undefined
+            ? {
+                batterAfterPitch: cell?.midAtBatBatterSplitAfterPitch,
+                pitcherAfterPitch: cell?.midAtBatPitcherSplitAfterPitch,
+              }
+            : undefined
         )}
+      {(() => {
+        if (!cell) return null;
+        const isMono = rules.hitLine === "mono_bold";
+        const isNumbered = rules.pitchMark === "numbered_bs";
+        const badgeText = cell.midAtBatStrikeoutToPriorBatter
+          ? "前打K"
+          : cell.midAtBatWalkToPriorPitcher
+          ? "前投B"
+          : isNumbered && cell.midAtBatBatterSplitAfterPitch !== undefined
+          ? "PH途"
+          : isNumbered && cell.midAtBatPitcherSplitAfterPitch !== undefined
+          ? "P替"
+          : "";
+        if (!badgeText) return null;
+        const isBatterBadge = badgeText === "前打K" || badgeText === "PH途";
+        return (
+          <text
+            x={ox + BSO_W / 2}
+            y={oy + CELL_H - 2.2}
+            fontSize={4.8}
+            fontWeight={900}
+            textAnchor="middle"
+            fill={isMono ? COLOR_INK : isBatterBadge ? COLOR_RED : COLOR_BLUE}
+            fontFamily={FONT_SANS}
+          >
+            {badgeText}
+          </text>
+        );
+      })()}
 
       {/* ダイヤモンド進塁線 (1〜4区間) */}
       {cell &&
@@ -5471,7 +5600,7 @@ export function DigitalScorebookSheet({
                 >
                   {rIdx === 0
                     ? `計 安打: ${model.totals.hits}本（単${model.totals.singles}・二${model.totals.doubles}・三${model.totals.triples}・本${model.totals.homeRuns}） / チーム打率: ${model.totals.avg}`
-                    : `計 四死球: ${model.totals.walksHbp}（四球${model.totals.walks}・死球${model.totals.hitByPitch}） / 敵失: ${model.totals.opponentErrors} / 残塁: ${model.totals.leftOnBase}${model.paBalanceVerified ? "（三者均衡確認済）" : ""}`}
+                    : `計 四死球: ${model.totals.walksHbp}（四球${model.totals.walks}${model.totals.intentionalWalks > 0 ? `（敬遠${model.totals.intentionalWalks}）` : ""}・死球${model.totals.hitByPitch}） / 敵失: ${model.totals.opponentErrors}${model.totals.opponentPassedBalls > 0 ? ` / 捕逸: ${model.totals.opponentPassedBalls}` : ""} / 残塁: ${model.totals.leftOnBase}${model.paBalanceVerified ? "（三者均衡確認済）" : ""}`}
                 </text>
                 {rIdx === 1 && (
                   <text
@@ -5902,9 +6031,10 @@ export function DigitalScorebookSheet({
               model.pitcherRows.map((pRow, pIdx) => {
                 const py = pitcherTopY + PITCHER_HEAD_H + pIdx * PITCHER_ROW_H;
                 const stintText =
-                  pRow.fromInning === pRow.toInning
+                  pRow.stintDisplay ||
+                  (pRow.fromInning === pRow.toInning
                     ? `${pRow.fromInning}回`
-                    : `${pRow.fromInning}〜${pRow.toInning}回`;
+                    : `${pRow.fromInning}〜${pRow.toInning}回`);
                 return (
                   <g key={`prow-${pIdx}`}>
                     {pIdx > 0 && (
@@ -5993,7 +6123,7 @@ export function DigitalScorebookSheet({
                     <text
                       x={lineupX + 302}
                       y={py + 15}
-                      fontSize={9.2}
+                      fontSize={stintText.length > 6 ? 8.1 : 9.2}
                       fontWeight={800}
                       textAnchor="middle"
                       fill={COLOR_INK}
@@ -6066,6 +6196,12 @@ export function DigitalScorebookSheet({
                 model.pitcherRows.length >= 2 &&
                 !model.pitcherRows.some((r) => r.shutout)
                   ? "継投完封"
+                  : "",
+                model.pitcherTotals.intentionalWalks > 0
+                  ? `敬遠${model.pitcherTotals.intentionalWalks}`
+                  : "",
+                model.pitcherTotals.passedBalls > 0
+                  ? `捕逸PB:${model.pitcherTotals.passedBalls}`
                   : "",
                 typeof model.pitcherTotals.individualEarnedRunsSum ===
                   "number" &&

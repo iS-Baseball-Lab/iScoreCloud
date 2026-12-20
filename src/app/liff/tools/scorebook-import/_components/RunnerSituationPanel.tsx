@@ -794,6 +794,7 @@ const IN_PLAY_OUT_REASON_CHIPS: ReadonlyArray<{
   { code: "pickoff_out", label: "牽制死(PO)" },
   { code: "interference_out", label: "守備妨害" },
   { code: "appeal_out", label: "アピール死" },
+  { code: "passing_out", label: "追い越し死" },
 ];
 
 const QUICK_EVENT_PRESETS: ReadonlyArray<{
@@ -4233,6 +4234,7 @@ export function AtBatModalRunnerEditor({
                           m === "pickoff_out" ||
                           m === "interference_out" ||
                           m === "appeal_out" ||
+                          m === "passing_out" ||
                           m === "out_on_base";
                         const forceSafeMethod =
                           m === "steal" ||

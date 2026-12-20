@@ -1512,6 +1512,13 @@ const POS_TO_NUMBER: Record<string, string> = {
   D: "DH",
   指: "DH",
   DP: "DH",
+  "1/D": "1/D",
+  "1/DH": "1/D",
+  "P/DH": "1/D",
+  "P/D": "1/D",
+  "投/DH": "1/D",
+  "投/D": "1/D",
+  "投D": "1/D",
   PH: "PH",
   打: "PH",
   代打: "PH",
@@ -1533,6 +1540,7 @@ const NUM_TO_KANJI: Record<string, string> = {
   "8": "中",
   "9": "右",
   DH: "指",
+  "1/D": "投D",
   PH: "打",
   PR: "走",
   TR: "臨",
@@ -1549,6 +1557,7 @@ const NUM_TO_ENGLISH: Record<string, string> = {
   "8": "CF",
   "9": "RF",
   DH: "DH",
+  "1/D": "P/DH",
   PH: "PH",
   PR: "PR",
   TR: "TR",
@@ -1759,6 +1768,11 @@ export function formatAdvanceMethodByRules(
         return isKanji ? `${chain}離死` : `${chain}AP`;
       }
       return isKanji ? "離死" : "AP";
+    case "passing_out":
+      if (chain) {
+        return isKanji ? `${chain}追越` : `${chain}PASS`;
+      }
+      return isKanji ? "追越" : "PASS";
     case "tiebreak":
       return "TB";
     case "throw_advance":

@@ -10034,6 +10034,9 @@ function normalizeAdvanceMethod(raw?: string): AdvanceMethodCode {
   if (u === "INTERFERENCE_OUT" || u === "INT" || s.includes("守備妨害") || s.includes("インターフェア")) {
     return "interference_out";
   }
+  if (u === "PASSING_OUT" || u === "PASS" || s.includes("追い越") || s.includes("追越")) {
+    return "passing_out";
+  }
   if (u === "APPEAL_OUT" || s.includes("アピール") || s.includes("離塁") || s.includes("踏み忘れ")) {
     return "appeal_out";
   }

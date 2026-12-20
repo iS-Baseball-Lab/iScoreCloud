@@ -151,6 +151,14 @@ export interface CompiledScorebookCell {
   newPitcherUniformNumber?: string;
   /** 打席途中での投手交代位置（0始まりの投球インデックス、指定時は階段状赤波線を描画） */
   pitcherChangeAtPitchIndex?: number;
+  /** 打席途中の代打（規則 9.15(b)）交代直前の正式投球数 */
+  midAtBatBatterSplitAfterPitch?: number;
+  /** 打席途中の代打三振が前打者帰属となるか（規則 9.15(b)） */
+  midAtBatStrikeoutToPriorBatter?: boolean;
+  /** 打席途中の投手交代（規則 9.16(h)）交代直前の正式投球数 */
+  midAtBatPitcherSplitAfterPitch?: number;
+  /** 打席途中の投手交代四球が前任投手帰属となるか（規則 9.16(h)） */
+  midAtBatWalkToPriorPitcher?: boolean;
   /** この打席中に盗塁が発生した投球インデックス配列（BSOの○′表記用） */
   stealPitchIndices?: number[];
   /** この打席中に盗塁・盗塁死が明示指定された1始まりの正式投球番号配列 */
@@ -200,6 +208,7 @@ export interface CompiledBatterStatValues {
   rbi: number;
   runs: number;
   walks: number;
+  intentionalWalks: number;
   hitByPitch: number;
   walksHbp: number;
   strikeouts: number;
@@ -212,6 +221,7 @@ export interface CompiledBatterStatValues {
   errors: number;
   assists: number;
   putouts: number;
+  passedBalls: number;
   avg: string;
 }
 
@@ -238,6 +248,8 @@ export interface CompiledPitcherRowStats {
   uniformNumber: string;
   fromInning: number;
   toInning: number;
+  /** 投手再登板時の不連続イニング表示（例: "1〜2, 5〜6回"） */
+  stintDisplay?: string;
   outsRecorded: number;
   ipDisplay: string;
   pitchesCount: number;
@@ -248,6 +260,7 @@ export interface CompiledPitcherRowStats {
   sacFliesAllowed: number;
   strikeouts: number;
   walks: number;
+  intentionalWalks: number;
   hitByPitch: number;
   walksHbp: number;
   wildPitches: number;
@@ -273,9 +286,11 @@ export interface CompiledPitcherTotals {
   sacFliesAllowed: number;
   strikeouts: number;
   walks: number;
+  intentionalWalks: number;
   hitByPitch: number;
   walksHbp: number;
   wildPitches: number;
+  passedBalls: number;
   balks: number;
   runsAllowed: number;
   earnedRuns: number;
@@ -304,6 +319,7 @@ export interface CompiledScorebookSheetModel {
   inningSummaries: CompiledInningSummary[];
   totals: CompiledBatterStatValues & {
     opponentErrors: number;
+    opponentPassedBalls: number;
   };
   pitcherRows: CompiledPitcherRowStats[];
   pitcherTotals: CompiledPitcherTotals;
@@ -334,6 +350,18 @@ function normalizeFieldingPosCode(raw: string | null | undefined): string {
   const s = (raw || "").trim().toUpperCase();
   if (!s) return "";
   if (/^[1-9]$/.test(s)) return s;
+  if (
+    s === "1/D" ||
+    s === "1/DH" ||
+    s === "P/DH" ||
+    s === "P/D" ||
+    s === "投/DH" ||
+    s === "投/D" ||
+    s === "投D" ||
+    s.includes("投手兼DH")
+  ) {
+    return "1";
+  }
   if (s === "投" || s === "P") return "1";
   if (s === "捕" || s === "C") return "2";
   if (s === "一" || s === "1B") return "3";
@@ -344,6 +372,30 @@ function normalizeFieldingPosCode(raw: string | null | undefined): string {
   if (s === "中" || s === "CF") return "8";
   if (s === "右" || s === "RF") return "9";
   return "";
+}
+
+function countPassedBallsInAtBat(ab: ScorebookV2AtBat): number {
+  const pbKeys = new Set<string>();
+  let hasTerminalPb = false;
+  for (const adv of ab.advances) {
+    if (adv.method === "pb") {
+      const pbKey =
+        typeof adv.pitchNumber === "number" ? `p:${adv.pitchNumber}` : "ab";
+      pbKeys.add(pbKey);
+      if (adv.from === "BAT" || typeof adv.pitchNumber !== "number") {
+        hasTerminalPb = true;
+      }
+    }
+  }
+  if (
+    ab.resultCode === "dropped_third_strike" &&
+    classifyDroppedThirdStrikeReach(ab.battedDirection, ab.resultLabel).kind ===
+      "pb" &&
+    !hasTerminalPb
+  ) {
+    pbKeys.add("dts:pb");
+  }
+  return pbKeys.size;
 }
 
 function baseToLevel(base: OccupiedBaseKey | "HP" | "BAT"): 0 | 1 | 2 | 3 | 4 {
@@ -788,6 +840,7 @@ export function compileScorebookSheetModel(
     rbi: 0,
     runs: 0,
     walks: 0,
+    intentionalWalks: 0,
     hitByPitch: 0,
     walksHbp: 0,
     strikeouts: 0,
@@ -800,6 +853,7 @@ export function compileScorebookSheetModel(
     errors: 0,
     assists: 0,
     putouts: 0,
+    passedBalls: 0,
     avg: ".000",
   });
 
@@ -1062,6 +1116,7 @@ export function compileScorebookSheetModel(
   };
 
   let totalTiebreakPlacedRunners = 0;
+  let totalOpponentPassedBalls = 0;
   let unslottedSb = 0;
   let unslottedCs = 0;
 
@@ -1171,6 +1226,12 @@ export function compileScorebookSheetModel(
                       (ab.midAtBatPriorPitcher.strikesBeforeChange || 0)
                   );
             cell.pitcherChangeAtPitchIndex = priorPitches;
+            cell.midAtBatPitcherSplitAfterPitch = priorPitches;
+            cell.midAtBatWalkToPriorPitcher =
+              isMidAtBatWalkChargedToPriorPitcher(
+                ab.midAtBatPriorPitcher,
+                ab.resultCode === "walk" || ab.resultCode === "intentional_walk"
+              );
           }
           const matchedPitcher = structure.pitchers.find(
             (st) =>
@@ -1210,10 +1271,23 @@ export function compileScorebookSheetModel(
         }
         const clsAb = classifyAtBatResultToken(ab.resultCode, ab);
         // 公認野球規則 9.15(b): 2ストライク後に代打が出場して三振した場合、打席・打数・三振は前打者に記録
+        const hasMidAtBatBatterChange = Boolean(
+          ab.midAtBatPriorBatter &&
+            (ab.midAtBatPriorBatter.name.trim() ||
+              ab.midAtBatPriorBatter.playerId)
+        );
         const chargeSoToPriorBatter = isMidAtBatStrikeoutChargedToPriorBatter(
           ab.midAtBatPriorBatter,
           isStrikeoutResult(ab.resultCode)
         );
+        if (hasMidAtBatBatterChange && ab.midAtBatPriorBatter) {
+          cell.midAtBatBatterSplitAfterPitch = Math.max(
+            0,
+            (ab.midAtBatPriorBatter.ballsBeforeSub || 0) +
+              (ab.midAtBatPriorBatter.strikesBeforeSub || 0)
+          );
+          cell.midAtBatStrikeoutToPriorBatter = chargeSoToPriorBatter;
+        }
         const batterSubIdx =
           chargeSoToPriorBatter && ab.midAtBatPriorBatter
             ? resolveSubRowIdxForPlayer(
@@ -1253,6 +1327,9 @@ export function compileScorebookSheetModel(
           ) {
             t.walks += 1;
             t.walksHbp += 1;
+            if (ab.resultCode === "intentional_walk") {
+              t.intentionalWalks += 1;
+            }
           } else if (ab.resultCode === "hit_by_pitch") {
             t.hitByPitch += 1;
             t.walksHbp += 1;
@@ -1275,6 +1352,7 @@ export function compileScorebookSheetModel(
       // 相手チーム失策数（打撃妨害失策を含み、1悪送球での複数走者進塁は1失策に集約、WP/PB振り逃げは0失策）
       const playErrCredits = extractFieldingCreditsForAtBat(ab);
       innErrors += playErrCredits.teamErrorCount;
+      totalOpponentPassedBalls += countPassedBallsInAtBat(ab);
 
       const snap = runnerSnapshots.get(ab.id);
       if (!snap) {
@@ -2593,12 +2671,13 @@ export function compileScorebookSheetModel(
     const creditFielderStat = (
       posCode: string,
       oppAb: ScorebookV2AtBat,
-      kind: "errors" | "assists" | "putouts"
+      kind: "errors" | "assists" | "putouts" | "passedBalls",
+      delta = 1
     ) => {
       const target = resolveFielderAtInning(posCode, oppAb);
       if (!target) return;
       applyStatMutation(target.order, target.subIdx, (t) => {
-        t[kind] += 1;
+        t[kind] += delta;
       });
     };
 
@@ -2613,13 +2692,17 @@ export function compileScorebookSheetModel(
       for (const pos of credits.putouts) {
         creditFielderStat(pos, oppAb, "putouts");
       }
+      const oppPbCount = countPassedBallsInAtBat(oppAb);
+      if (oppPbCount > 0) {
+        creditFielderStat("2", oppAb, "passedBalls", oppPbCount);
+      }
     }
   }
 
   // 4. 相手（守備側）投手ごとの登板成績集計 ＆ 公認野球規則 9.16〜9.19（自責点・勝敗・完封・セーブ・ホールド）の完全同期
   const {
     pitcherRows,
-    pitcherTotals,
+    pitcherTotals: rawPitcherTotals,
     earnedOriginAtBatIds,
     unearnedOriginAtBatIds,
     runExplanationsByAtBatId,
@@ -2632,6 +2715,10 @@ export function compileScorebookSheetModel(
     matchMeta,
     isTop
   );
+  const pitcherTotals: CompiledPitcherTotals = {
+    ...rawPitcherTotals,
+    passedBalls: totalOpponentPassedBalls,
+  };
 
   for (const c of Object.values(cellsByKey)) {
     if (!c.runScored) continue;
@@ -2690,6 +2777,10 @@ export function compileScorebookSheetModel(
     computedRuns
   );
   const totalWalks = batterRows.reduce((s, r) => s + r.walks, 0);
+  const totalIntentionalWalks = batterRows.reduce(
+    (s, r) => s + r.intentionalWalks,
+    0
+  );
   const totalHbp = batterRows.reduce((s, r) => s + r.hitByPitch, 0);
   const totalWalksHbp = batterRows.reduce((s, r) => s + r.walksHbp, 0);
   const totalSo = batterRows.reduce((s, r) => s + r.strikeouts, 0);
@@ -2707,6 +2798,7 @@ export function compileScorebookSheetModel(
   const totalOwnErrors = batterRows.reduce((s, r) => s + r.errors, 0);
   const totalAssists = batterRows.reduce((s, r) => s + r.assists, 0);
   const totalPutouts = batterRows.reduce((s, r) => s + r.putouts, 0);
+  const totalOwnPassedBalls = batterRows.reduce((s, r) => s + r.passedBalls, 0);
   const totalOpponentErrors = Math.max(
     structure.totalErrors || 0,
     inningSummaries.reduce((s, i) => s + i.errors, 0)
@@ -2737,6 +2829,7 @@ export function compileScorebookSheetModel(
       rbi: totalRbi,
       runs: totalRuns,
       walks: totalWalks,
+      intentionalWalks: totalIntentionalWalks,
       hitByPitch: totalHbp,
       walksHbp: totalWalksHbp,
       strikeouts: totalSo,
@@ -2749,8 +2842,10 @@ export function compileScorebookSheetModel(
       errors: totalOwnErrors,
       assists: totalAssists,
       putouts: totalPutouts,
+      passedBalls: totalOwnPassedBalls,
       avg: formatBattingAvg(totalHits, totalAb),
       opponentErrors: totalOpponentErrors,
+      opponentPassedBalls: totalOpponentPassedBalls,
     },
     pitcherRows,
     pitcherTotals,
@@ -2862,6 +2957,7 @@ function compilePitcherRows(
     uniformNumber: string;
     fromInning: number;
     toInning: number;
+    pitchedInnings: Set<number>;
     manualDecision: OfficialPitcherDecision | null;
     outsRecorded: number;
     pitchesCount: number;
@@ -2872,6 +2968,7 @@ function compilePitcherRows(
     sacFliesAllowed: number;
     strikeouts: number;
     walks: number;
+    intentionalWalks: number;
     hitByPitch: number;
     walksHbp: number;
     wildPitches: number;
@@ -2879,6 +2976,36 @@ function compilePitcherRows(
     runsAllowed: number;
     earnedRuns: number;
   }
+
+  const formatPitcherInningRanges = (
+    inningsSet: Set<number>,
+    fallbackFrom: number,
+    fallbackTo: number
+  ): string => {
+    const sorted = Array.from(inningsSet)
+      .filter((n) => Number.isFinite(n) && n >= 1)
+      .sort((a, b) => a - b);
+    if (sorted.length === 0) {
+      return fallbackFrom === fallbackTo
+        ? `${fallbackFrom}回`
+        : `${fallbackFrom}〜${fallbackTo}回`;
+    }
+    const ranges: string[] = [];
+    let start = sorted[0]!;
+    let prev = start;
+    for (let i = 1; i < sorted.length; i++) {
+      const cur = sorted[i]!;
+      if (cur === prev + 1) {
+        prev = cur;
+      } else {
+        ranges.push(start === prev ? `${start}` : `${start}〜${prev}`);
+        start = cur;
+        prev = cur;
+      }
+    }
+    ranges.push(start === prev ? `${start}` : `${start}〜${prev}`);
+    return `${ranges.join(", ")}回`;
+  };
 
   const createEmptyAcc = (
     order: number,
@@ -2895,6 +3022,7 @@ function compilePitcherRows(
     uniformNumber,
     fromInning,
     toInning,
+    pitchedInnings: new Set<number>(),
     manualDecision,
     outsRecorded: 0,
     pitchesCount: 0,
@@ -2905,6 +3033,7 @@ function compilePitcherRows(
     sacFliesAllowed: 0,
     strikeouts: 0,
     walks: 0,
+    intentionalWalks: 0,
     hitByPitch: 0,
     walksHbp: 0,
     wildPitches: 0,
@@ -2913,17 +3042,43 @@ function compilePitcherRows(
     earnedRuns: 0,
   });
 
-  const accList: MutablePitcherAcc[] = stints.map((st, idx) =>
-    createEmptyAcc(
-      st.order || idx + 1,
-      st.playerId || null,
-      st.name || `投手 ${idx + 1}`,
-      st.uniformNumber || "",
-      st.fromInning || 1,
-      st.toInning || maxInning,
-      st.manualDecision ?? null
-    )
-  );
+  // 投手再登板（A → B → A）は同一投手ID／正規化氏名で1行に統合する
+  const accList: MutablePitcherAcc[] = [];
+  for (let idx = 0; idx < stints.length; idx++) {
+    const st = stints[idx]!;
+    const stPlayerId = st.playerId || null;
+    const stName = st.name || `投手 ${idx + 1}`;
+    const stCleanName = stName.replace(/\s+/g, "");
+    const stFrom = st.fromInning || 1;
+    const stTo = st.toInning || maxInning;
+    const existing = accList.find(
+      (p) =>
+        (Boolean(stPlayerId) && Boolean(p.playerId) && p.playerId === stPlayerId) ||
+        (stCleanName !== "" && p.name.replace(/\s+/g, "") === stCleanName)
+    );
+    if (existing) {
+      existing.fromInning = Math.min(existing.fromInning, stFrom);
+      existing.toInning = Math.max(existing.toInning, stTo);
+      if (!existing.uniformNumber && st.uniformNumber) {
+        existing.uniformNumber = st.uniformNumber;
+      }
+      if (existing.manualDecision === null && st.manualDecision) {
+        existing.manualDecision = st.manualDecision;
+      }
+      continue;
+    }
+    accList.push(
+      createEmptyAcc(
+        st.order || accList.length + 1,
+        stPlayerId,
+        stName,
+        st.uniformNumber || "",
+        stFrom,
+        stTo,
+        st.manualDecision ?? null
+      )
+    );
+  }
 
   const findOrCreatePitcherByIdentity = (
     playerId: string | null | undefined,
@@ -2991,6 +3146,8 @@ function compilePitcherRows(
   >();
   const defenseInningsChronology: MatchDefenseInningChronologyInput[] = [];
   let totalTeamEarnedRuns = 0;
+  let lastChronologicalInning = -1;
+  let lastChronologicalPitcherKey: string | null = null;
 
   for (const [inn, innAbs] of absByInning.entries()) {
     const halfInningPlays: HalfInningAtBatPitchingInput[] = [];
@@ -3001,6 +3158,11 @@ function compilePitcherRows(
       const pIdx = findOrCreatePitcherIndex(ab);
       lastPitcherIdxInInn = pIdx;
       const target = accList[pIdx]!;
+      target.pitchedInnings.add(inn);
+      if (inn >= lastChronologicalInning) {
+        lastChronologicalInning = inn;
+        lastChronologicalPitcherKey = String(pIdx);
+      }
 
       const priorPitcherInfo = ab.midAtBatPriorPitcher || null;
       const priorPIdx =
@@ -3012,6 +3174,9 @@ function compilePitcherRows(
               ab.inning
             )
           : null;
+      if (priorPIdx !== null && accList[priorPIdx]) {
+        accList[priorPIdx]!.pitchedInnings.add(inn);
+      }
 
       const realPitchCount = ab.pitches.filter(
         (p) => !isNonPitchMoundEvent(p)
@@ -3075,6 +3240,9 @@ function compilePitcherRows(
           chargeWalkToPrior && priorPIdx !== null ? accList[priorPIdx]! : target;
         walkOwner.walks += 1;
         walkOwner.walksHbp += 1;
+        if (ab.resultCode === "intentional_walk") {
+          walkOwner.intentionalWalks += 1;
+        }
       } else if (ab.resultCode === "hit_by_pitch") {
         target.hitByPitch += 1;
         target.walksHbp += 1;
@@ -3313,6 +3481,7 @@ function compilePitcherRows(
           manualDecision: p.manualDecision,
         })),
         defenseInnings: defenseInningsChronology,
+        finalPitcherKey: lastChronologicalPitcherKey,
       });
 
   const pitcherRows: CompiledPitcherRowStats[] = activeAccEntries.map(
@@ -3324,6 +3493,11 @@ function compilePitcherRows(
         uniformNumber: p.uniformNumber,
         fromInning: p.fromInning,
         toInning: p.toInning,
+        stintDisplay: formatPitcherInningRanges(
+          p.pitchedInnings,
+          p.fromInning,
+          p.toInning
+        ),
         outsRecorded: p.outsRecorded,
         ipDisplay: formatOutsToIp(p.outsRecorded),
         pitchesCount: p.pitchesCount,
@@ -3334,6 +3508,7 @@ function compilePitcherRows(
         sacFliesAllowed: p.sacFliesAllowed,
         strikeouts: p.strikeouts,
         walks: p.walks,
+        intentionalWalks: p.intentionalWalks,
         hitByPitch: p.hitByPitch,
         walksHbp: p.walksHbp,
         wildPitches: p.wildPitches,
@@ -3377,9 +3552,11 @@ function compilePitcherRows(
     sacFliesAllowed: pitcherRows.reduce((s, p) => s + p.sacFliesAllowed, 0),
     strikeouts: pitcherRows.reduce((s, p) => s + p.strikeouts, 0),
     walks: pitcherRows.reduce((s, p) => s + p.walks, 0),
+    intentionalWalks: pitcherRows.reduce((s, p) => s + p.intentionalWalks, 0),
     hitByPitch: pitcherRows.reduce((s, p) => s + p.hitByPitch, 0),
     walksHbp: pitcherRows.reduce((s, p) => s + p.walksHbp, 0),
     wildPitches: pitcherRows.reduce((s, p) => s + p.wildPitches, 0),
+    passedBalls: 0,
     balks: pitcherRows.reduce((s, p) => s + p.balks, 0),
     runsAllowed: pitcherRows.reduce((s, p) => s + p.runsAllowed, 0),
     earnedRuns: effectiveTeamEarned,
