@@ -159,20 +159,24 @@ describe("scorebook AI & upload mutation timeout protection", () => {
     expect(pastLimit.expired).toBe(true);
   });
 
-  it("configures gemini-helium as primary and gemini-4-hydrogen as secondary while guaranteeing multi-model failover budget", () => {
+  it("role-optimizes chunk and structure Gemini pools while guaranteeing multi-model failover budget", () => {
     const chunkConfigs = getGeminiModelConfigs("chunk");
-    expect(chunkConfigs[0].model).toBe("gemini-helium");
+    expect(chunkConfigs[0].model).toBe("gemini-4-hydrogen");
     expect(chunkConfigs[0].thinkingMode).toBe("level_medium");
-    expect(chunkConfigs[1].model).toBe("gemini-4-hydrogen");
-    expect(chunkConfigs[1].thinkingMode).toBe("level_medium");
-    // 72秒のチャンク予算内で上位2モデルが両方上限に達しても3モデル目（gemini-3.8-flash等）に20秒以上残ること
+    expect(chunkConfigs[1].model).toBe("gemini-helium");
+    expect(chunkConfigs[1].thinkingMode).toBe("level_low");
+    expect(chunkConfigs[2].model).toBe("gemini-3.8-flash");
+    expect(chunkConfigs[2].thinkingMode).toBe("level_low");
+    expect(chunkConfigs[3].model).toBe("gemini-3.5-flash-lite");
+    expect(chunkConfigs[3].thinkingMode).toBe("level_low");
+    // 72秒のチャンク予算内で上位2モデルが両方上限に達しても高速LOWフォールバック帯に20秒以上残ること
     expect(
       chunkConfigs[0].firstTextTimeoutMs + chunkConfigs[1].firstTextTimeoutMs
     ).toBeLessThanOrEqual(50_000);
 
     const structConfigs = getGeminiModelConfigs("structure");
     expect(structConfigs[0].model).toBe("gemini-helium");
-    expect(structConfigs[0].thinkingMode).toBe("level_high");
+    expect(structConfigs[0].thinkingMode).toBe("level_medium");
     expect(structConfigs[1].model).toBe("gemini-4-hydrogen");
     expect(structConfigs[1].thinkingMode).toBe("level_high");
     expect(

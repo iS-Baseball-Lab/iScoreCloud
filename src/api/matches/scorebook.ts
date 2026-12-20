@@ -303,8 +303,9 @@ ${legendPromptAdd}${playerRosterPrompt}${lineupPrompt}${opponentLineupPrompt}${t
         ? {
             responseMimeType: "application/json",
             mediaResolution: "MEDIA_RESOLUTION_HIGH",
+            maxOutputTokens: 16384,
             thinkingConfig: {
-              thinkingLevel: "HIGH",
+              thinkingLevel: modelName === "gemini-helium" ? "MEDIUM" : "HIGH",
             },
           }
         : {

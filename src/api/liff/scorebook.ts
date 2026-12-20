@@ -885,64 +885,119 @@ export function computeThinkingWatchdogPlan(
 }
 
 /**
- * Gemini Helium ＋ Gemini 4 Hydrogen ＋ Gemini 3 マルチプール・フェイルオーバールーティング:
- * - 無償枠（Free Tier）対応の最新主力モデル `gemini-helium` を最優先（1番手）、直系の `gemini-4-hydrogen` を2番手に配置し、
- *   単一モデルのRPM/RPD上限（429）や思考タイムアウト到達時は即座に `gemini-4-hydrogen` ➔ `gemini-3.8-flash` 以降の独立クォータ枠へ0ms自動切替する
+ * Gemini 4 Hydrogen ＋ Gemini Helium ＋ Gemini 3 マルチプール・フェイルオーバールーティング:
+ * - 1イニング拡大解析（`chunk`・72秒予算）は、`gemini-helium` の `MEDIUM` が Hydrogen 比で長考寄りに再調整されているため、
+ *   高速・安定した `gemini-4-hydrogen (MEDIUM)` を1番手、`gemini-helium (LOW)` を2番手、`gemini-3.8-flash (LOW)`・`gemini-3.5-flash-lite (LOW)` を3〜4番手に配置し、
+ *   上位2モデル合計44秒以内に抑えて必ず高速フォールバック帯まで到達させる
+ * - 全体骨格・打順範囲・整合補正・ピンポイント1〜6マス精密検証（`structure`・62〜76秒予算）は、
+ *   `gemini-helium (MEDIUM)`（≒旧Hydrogen HIGH相当）を1番手、`gemini-4-hydrogen (HIGH)` を2番手に配置し、
+ *   上位2モデル合計52秒以内に抑えて高精度とタイムアウト耐性を両立させる
  * - 廃止・無料枠ゼロ・404のモデル（旧2.5系 / 3.5-flash / gemini-flash-latest / gemini-3.8-flash-lite）を完全排除
- * - 全体骨格・ピンポイント再検算（`structure`）は `HIGH`、既に打順・列が確定済みの1イニング拡大解析（`chunk`）は長考ループを防ぎ高速・高精度を両立する `MEDIUM` とし、
- *   1リクエスト予算（72〜76秒）内で最低3モデルの自動フェイルオーバーが必ず完走する上限秒数に設計する
  */
 export function getGeminiModelConfigs(
   mode: GeminiCallMode
 ): readonly GeminiModelAttemptConfig[] {
-  const isDeepChunk = mode === "chunk";
+  if (mode === "chunk") {
+    return [
+      {
+        model: "gemini-4-hydrogen",
+        firstResponseTimeoutMs: 18_000,
+        firstTextTimeoutMs: 24_000,
+        thinkingMode: "level_medium",
+        backoffBeforeMs: 0,
+      },
+      {
+        model: "gemini-helium",
+        firstResponseTimeoutMs: 16_000,
+        firstTextTimeoutMs: 20_000,
+        thinkingMode: "level_low",
+        backoffBeforeMs: 100,
+      },
+      {
+        model: "gemini-3.8-flash",
+        firstResponseTimeoutMs: 15_000,
+        firstTextTimeoutMs: 18_000,
+        thinkingMode: "level_low",
+        backoffBeforeMs: 120,
+      },
+      {
+        model: "gemini-3.5-flash-lite",
+        firstResponseTimeoutMs: 12_000,
+        firstTextTimeoutMs: 15_000,
+        thinkingMode: "level_low",
+        backoffBeforeMs: 120,
+      },
+      {
+        model: "gemini-3.6-flash",
+        firstResponseTimeoutMs: 14_000,
+        firstTextTimeoutMs: 18_000,
+        thinkingMode: "level_medium",
+        backoffBeforeMs: 150,
+      },
+      {
+        model: "gemini-3.1-flash-lite",
+        firstResponseTimeoutMs: 12_000,
+        firstTextTimeoutMs: 16_000,
+        thinkingMode: "level_low",
+        backoffBeforeMs: 150,
+      },
+      {
+        model: "gemini-flash-lite-latest",
+        firstResponseTimeoutMs: 12_000,
+        firstTextTimeoutMs: 16_000,
+        thinkingMode: "level_low",
+        backoffBeforeMs: 200,
+      },
+    ];
+  }
+
   return [
     {
       model: "gemini-helium",
-      firstResponseTimeoutMs: isDeepChunk ? 16_000 : 21_000,
-      firstTextTimeoutMs: isDeepChunk ? 24_000 : 30_000,
-      thinkingMode: isDeepChunk ? "level_medium" : "level_high",
+      firstResponseTimeoutMs: 18_000,
+      firstTextTimeoutMs: 26_000,
+      thinkingMode: "level_medium",
       backoffBeforeMs: 0,
     },
     {
       model: "gemini-4-hydrogen",
-      firstResponseTimeoutMs: isDeepChunk ? 16_000 : 21_000,
-      firstTextTimeoutMs: isDeepChunk ? 25_000 : 31_000,
-      thinkingMode: isDeepChunk ? "level_medium" : "level_high",
+      firstResponseTimeoutMs: 18_000,
+      firstTextTimeoutMs: 26_000,
+      thinkingMode: "level_high",
       backoffBeforeMs: 100,
     },
     {
       model: "gemini-3.8-flash",
-      firstResponseTimeoutMs: isDeepChunk ? 16_000 : 20_000,
-      firstTextTimeoutMs: isDeepChunk ? 24_000 : 28_000,
-      thinkingMode: isDeepChunk ? "level_medium" : "level_high",
+      firstResponseTimeoutMs: 16_000,
+      firstTextTimeoutMs: 22_000,
+      thinkingMode: "level_medium",
       backoffBeforeMs: 120,
     },
     {
-      model: "gemini-3.6-flash",
-      firstResponseTimeoutMs: isDeepChunk ? 15_000 : 18_000,
-      firstTextTimeoutMs: isDeepChunk ? 22_000 : 26_000,
+      model: "gemini-3.5-flash-lite",
+      firstResponseTimeoutMs: 14_000,
+      firstTextTimeoutMs: 18_000,
       thinkingMode: "level_medium",
       backoffBeforeMs: 150,
     },
     {
-      model: "gemini-3.5-flash-lite",
-      firstResponseTimeoutMs: isDeepChunk ? 13_000 : 16_000,
-      firstTextTimeoutMs: isDeepChunk ? 18_000 : 22_000,
-      thinkingMode: isDeepChunk ? "level_low" : "level_medium",
+      model: "gemini-3.6-flash",
+      firstResponseTimeoutMs: 16_000,
+      firstTextTimeoutMs: 22_000,
+      thinkingMode: "level_medium",
       backoffBeforeMs: 150,
     },
     {
       model: "gemini-3.1-flash-lite",
-      firstResponseTimeoutMs: isDeepChunk ? 12_000 : 14_000,
-      firstTextTimeoutMs: isDeepChunk ? 16_000 : 20_000,
+      firstResponseTimeoutMs: 14_000,
+      firstTextTimeoutMs: 18_000,
       thinkingMode: "level_low",
       backoffBeforeMs: 150,
     },
     {
       model: "gemini-flash-lite-latest",
-      firstResponseTimeoutMs: isDeepChunk ? 12_000 : 14_000,
-      firstTextTimeoutMs: isDeepChunk ? 16_000 : 18_000,
+      firstResponseTimeoutMs: 14_000,
+      firstTextTimeoutMs: 18_000,
       thinkingMode: "level_low",
       backoffBeforeMs: 200,
     },
@@ -5484,7 +5539,7 @@ ${specLines.join("\n")}
       return null;
     };
 
-    // 1〜6マスの超拡大精密検証のため "structure" モード（gemini-helium / gemini-4-hydrogen thinkingLevel: HIGH）で高精度推論する
+    // 1〜6マスの超拡大精密検証のため "structure" モード（gemini-helium MEDIUM / gemini-4-hydrogen HIGH）で高精度推論する
     const rawResp =
       await callGeminiStructuredJson<RawReconcileFlaggedResponse>(
         apiKey,
@@ -7855,7 +7910,11 @@ async function callGeminiStructuredJson<T>(
     let abortReason = "";
     let hitTotalBudgetCap = false;
 
-    const scheduleWatchdog = (ms: number, reason: string) => {
+    const scheduleWatchdog = (
+      ms: number,
+      reason: string,
+      displayCapSec?: number
+    ) => {
       if (activeTimer !== undefined) {
         clearTimeout(activeTimer);
       }
@@ -7867,9 +7926,11 @@ async function callGeminiStructuredJson<T>(
       const isTotalCap = totalLeft < ms;
       activeTimer = setTimeout(() => {
         hitTotalBudgetCap = isTotalCap;
+        const shownSec =
+          displayCapSec ?? Math.max(1, Math.round(boundedMs / 1000));
         abortReason = isTotalCap
           ? "全体制限時間到達"
-          : `${reason} (${Math.round(boundedMs / 1000)}秒)`;
+          : `${reason} (${shownSec}秒)`;
         controller.abort();
       }, boundedMs);
     };
@@ -7881,7 +7942,7 @@ async function callGeminiStructuredJson<T>(
       const generationConfig: Record<string, unknown> = {
         responseMimeType: "application/json",
         mediaResolution: "MEDIA_RESOLUTION_HIGH",
-        maxOutputTokens: 8192,
+        maxOutputTokens: gemini4 ? 16384 : 8192,
       };
       if (!gemini4) {
         generationConfig.temperature = 0.05;
@@ -7952,7 +8013,7 @@ async function callGeminiStructuredJson<T>(
           scheduleWatchdog(cfg.firstResponseTimeoutMs, "応答待機タイムアウト");
           const fallbackGenConfig: Record<string, unknown> = {
             responseMimeType: "application/json",
-            maxOutputTokens: 8192,
+            maxOutputTokens: gemini4 ? 16384 : 8192,
           };
           if (!gemini4) {
             fallbackGenConfig.temperature = 0.05;
@@ -8011,7 +8072,7 @@ async function callGeminiStructuredJson<T>(
             scheduleWatchdog(cfg.firstResponseTimeoutMs, "応答待機タイムアウト");
             const minimalGenConfig: Record<string, unknown> = {
               responseMimeType: "application/json",
-              maxOutputTokens: 8192,
+              maxOutputTokens: gemini4 ? 16384 : 8192,
             };
             if (!gemini4) {
               minimalGenConfig.temperature = 0.05;
@@ -8130,7 +8191,13 @@ async function callGeminiStructuredJson<T>(
         controller.abort();
         throw new Error(abortReason);
       }
-      scheduleWatchdog(initialPlan.nextWaitMs, initialPlan.reason);
+      scheduleWatchdog(
+        initialPlan.nextWaitMs,
+        initialPlan.reason,
+        initialPlan.reason === "思考フェーズ上限到達"
+          ? Math.round(cfg.firstTextTimeoutMs / 1000)
+          : undefined
+      );
 
       const refreshThinkingWatchdog = () => {
         if (sawTextChunk || controller.signal.aborted) return;
@@ -8148,7 +8215,13 @@ async function callGeminiStructuredJson<T>(
           controller.abort();
           return;
         }
-        scheduleWatchdog(plan.nextWaitMs, plan.reason);
+        scheduleWatchdog(
+          plan.nextWaitMs,
+          plan.reason,
+          plan.reason === "思考フェーズ上限到達"
+            ? Math.round(cfg.firstTextTimeoutMs / 1000)
+            : undefined
+        );
       };
 
       const { text, finishReason, streamError } = await readGeminiSseResponse(
@@ -8177,7 +8250,10 @@ async function callGeminiStructuredJson<T>(
             // 本文トークンが流れている間はチャンク間14秒アイドル監視＋本文生成上限で監視
             scheduleWatchdog(
               Math.min(14_000, Math.max(250, leftForBody)),
-              leftForBody <= 14_000 ? "本文生成上限到達" : "ストリーム無応答"
+              leftForBody <= 14_000 ? "本文生成上限到達" : "ストリーム無応答",
+              leftForBody <= 14_000
+                ? Math.round(maxTextStreamingMs / 1000)
+                : undefined
             );
           },
         }
@@ -8293,12 +8369,12 @@ async function callGeminiStructuredJson<T>(
       blockedInThisRequest.add(cfg.model);
       if (controller.signal.aborted) {
         timeoutCount += 1;
-        // 個別モデル側の応答遅延・思考上限超過で中断した場合は16秒クールダウンに入れ、
+        // 個別モデル側の応答遅延・思考上限超過で中断した場合は25秒クールダウンに入れ、
         // 直後の再試行や並行イニング解析を0msで健全な次順位モデル（gemini-4-hydrogen / gemini-3.8-flash等）へ逃がす
         if (!hitTotalBudgetCap) {
           recordCooledOut(cfg.model);
           MODEL_COOLDOWN_UNTIL.set(cfg.model, {
-            until: Date.now() + 16_000,
+            until: Date.now() + 25_000,
             status: 503,
           });
         }
