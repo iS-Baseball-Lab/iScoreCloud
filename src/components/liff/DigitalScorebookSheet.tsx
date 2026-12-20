@@ -1110,9 +1110,65 @@ function renderDiamondSegment(
 
   const hasWasedaPrMark =
     rules.pinchHitterMark === "waseda_diamond_pr" && Boolean(seg.pinchRunnerName);
+  const shouldDrawPassThroughArrow =
+    rules.passThroughMark === "arrow" &&
+    Boolean(seg.isPassThrough) &&
+    seg.status === "safe" &&
+    !advLabel;
 
-  if (!shouldDrawSegmentLine && !advLabel && !hasWasedaPrMark) {
+  if (
+    !shouldDrawSegmentLine &&
+    !advLabel &&
+    !hasWasedaPrMark &&
+    !shouldDrawPassThroughArrow
+  ) {
     return null;
+  }
+
+  let passThroughArrowNode: React.ReactNode = null;
+  if (shouldDrawPassThroughArrow) {
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const len = Math.hypot(dx, dy) || 1;
+    const ux = dx / len;
+    const uy = dy / len;
+    const nx = -uy;
+    const ny = ux;
+    const acx = ox + geom.labelPos.x;
+    const acy = oy + geom.labelPos.y - 2.6;
+    const halfLen = 5.4;
+    const ax1 = acx - ux * halfLen;
+    const ay1 = acy - uy * halfLen;
+    const ax2 = acx + ux * halfLen;
+    const ay2 = acy + uy * halfLen;
+    const wingBack = 3.4;
+    const wingHalfW = 2.6;
+    const w1x = ax2 - ux * wingBack + nx * wingHalfW;
+    const w1y = ay2 - uy * wingBack + ny * wingHalfW;
+    const w2x = ax2 - ux * wingBack - nx * wingHalfW;
+    const w2y = ay2 - uy * wingBack - ny * wingHalfW;
+
+    passThroughArrowNode = (
+      <g>
+        <line
+          x1={ax1}
+          y1={ay1}
+          x2={ax2}
+          y2={ay2}
+          stroke={COLOR_INK}
+          strokeWidth={1.65}
+          strokeLinecap="round"
+        />
+        <polyline
+          points={`${w1x.toFixed(2)},${w1y.toFixed(2)} ${ax2.toFixed(2)},${ay2.toFixed(2)} ${w2x.toFixed(2)},${w2y.toFixed(2)}`}
+          fill="none"
+          stroke={COLOR_INK}
+          strokeWidth={1.65}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </g>
+    );
   }
 
   return (
@@ -1137,6 +1193,7 @@ function renderDiamondSegment(
         </>
       )}
       {renderWasedaDiamondPinchRunnerMark(seg, rules, x1, y1, x2, y2)}
+      {passThroughArrowNode}
       {advLabel && (
         <text
           x={ox + geom.labelPos.x}

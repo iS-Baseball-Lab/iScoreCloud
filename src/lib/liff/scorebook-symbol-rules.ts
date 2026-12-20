@@ -37,6 +37,7 @@ export type HitLineStyle =
   | "parallel_bars"
   | "mono_bold";
 export type RunnerLineStyle = "dotted_only" | "solid_trace";
+export type PassThroughMarkStyle = "blank" | "arrow";
 export type RunnerOutLineStyle = "dotted_only" | "quadrant_arrow" | "t_stop";
 export type ForceOutMarkStyle = "standard_to" | "base_letter_abch";
 export type RunMarkStyle =
@@ -108,6 +109,7 @@ export interface ScorebookSymbolRules {
   walkHbp: WalkHbpMarkStyle;
   hitLine: HitLineStyle;
   runnerLine: RunnerLineStyle;
+  passThroughMark: PassThroughMarkStyle;
   runnerOutLine: RunnerOutLineStyle;
   forceOutMark: ForceOutMarkStyle;
   runMark: RunMarkStyle;
@@ -182,6 +184,7 @@ export const STANDARD_SCOREBOOK_SYMBOL_RULES: ScorebookSymbolRules = {
   walkHbp: "b_db",
   hitLine: "red_slash",
   runnerLine: "solid_trace",
+  passThroughMark: "blank",
   runnerOutLine: "t_stop",
   forceOutMark: "standard_to",
   runMark: "red_dot",
@@ -214,6 +217,7 @@ export const SENIOR_CHART_SCOREBOOK_SYMBOL_RULES: ScorebookSymbolRules = {
   walkHbp: "b_db",
   hitLine: "red_edge_infield_arc",
   runnerLine: "dotted_only",
+  passThroughMark: "blank",
   runnerOutLine: "dotted_only",
   forceOutMark: "base_letter_abch",
   runMark: "earned_filled_unearned_open",
@@ -282,6 +286,7 @@ export const SCOREBOOK_SYMBOL_PRESETS: readonly ScorebookSymbolPreset[] = [
       walkHbp: "b_db",
       hitLine: "quadrant_slash_hr_diamond",
       runnerLine: "dotted_only",
+      passThroughMark: "blank",
       runnerOutLine: "dotted_only",
       forceOutMark: "standard_to",
       runMark: "red_dot",
@@ -313,6 +318,7 @@ export const SCOREBOOK_SYMBOL_PRESETS: readonly ScorebookSymbolPreset[] = [
       walkHbp: "bb_hbp",
       hitLine: "parallel_bars",
       runnerLine: "solid_trace",
+      passThroughMark: "blank",
       runnerOutLine: "t_stop",
       forceOutMark: "standard_to",
       runMark: "double_circle",
@@ -344,6 +350,7 @@ export const SCOREBOOK_SYMBOL_PRESETS: readonly ScorebookSymbolPreset[] = [
       walkHbp: "kanji",
       hitLine: "mono_bold",
       runnerLine: "solid_trace",
+      passThroughMark: "blank",
       runnerOutLine: "t_stop",
       forceOutMark: "standard_to",
       runMark: "kanji_toku",
@@ -497,6 +504,21 @@ export const SYMBOL_RULE_FIELD_CONFIGS = {
         sample: "四死球や進塁した辺を黒実線で結ぶ",
       },
     ] satisfies ReadonlyArray<SymbolRuleFieldOption<RunnerLineStyle>>,
+  },
+  passThroughMark: {
+    title: "一気進塁の通過塁（2塁→本塁時の3塁等）表記",
+    options: [
+      {
+        value: "blank",
+        label: "通過した塁は空白にする",
+        sample: "最終到達区間のみ記号を表示（通過エリアは空白）",
+      },
+      {
+        value: "arrow",
+        label: "通過した塁に進行矢印（↖・↙）を表示",
+        sample: "1塁→3塁は右上↖、2塁→本塁は左上↙を表示",
+      },
+    ] satisfies ReadonlyArray<SymbolRuleFieldOption<PassThroughMarkStyle>>,
   },
   runnerOutLine: {
     title: "走塁死・封殺時のひし形ライン",
@@ -953,6 +975,11 @@ export function sanitizeScorebookSymbolRules(
       ["dotted_only", "solid_trace"],
       fallback.runnerLine
     ),
+    passThroughMark: isOneOf(
+      obj.passThroughMark,
+      ["blank", "arrow"],
+      fallback.passThroughMark
+    ),
     runnerOutLine: isOneOf(
       obj.runnerOutLine,
       ["dotted_only", "quadrant_arrow", "t_stop"],
@@ -1315,6 +1342,9 @@ export function summarizeSymbolRulesBadges(
   }
   if (rules.runnerLine === "dotted_only") {
     badges.push("進塁点線維持");
+  }
+  if (rules.passThroughMark === "arrow") {
+    badges.push("通過塁矢印↖↙");
   }
   if (rules.runnerOutLine === "quadrant_arrow") {
     badges.push("走塁死矢印表記");

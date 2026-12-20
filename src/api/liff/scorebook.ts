@@ -545,6 +545,11 @@ export function formatTeamSymbolRulesForAiPrompt(
       ? "⚠️【点線維持式】四死球や単打等で出塁・進塁してもダイヤモンドの印刷点線を実線でなぞらない流儀です！本塁→1塁が印刷点線のままでも、右下に安打斜線や『B』『DB』『E』『FC』があり中央にアウト数字が無ければ必ず出塁（b1:true, o:0）と判定してください！"
       : "出塁・進塁した塁間はダイヤモンド辺を手書き実線でなぞる流儀（本塁→1塁実線＝b1:true）";
   lines.push(`・安打＆進塁線ルール: ${hitStyleDesc} ／ ${runnerStyleDesc}`);
+  if (rules.passThroughMark === "arrow") {
+    lines.push(
+      `・一気進塁の通過矢印: 右上（1塁→2塁）の『↖』や左上（2塁→3塁）の『↙』は一気進塁（例: 1塁→3塁・2塁→本塁）で通過しただけの印であり、失策や牽制球として誤読しないこと。`
+    );
+  }
 
   // 5. 封殺・フライ/ライナー・バント・併殺・イニング切り線
   const forceDesc =
@@ -1917,6 +1922,7 @@ interface GeminiExtractedSymbolRulesResponse {
   buntPitchMark?: string;
   hitLine?: string;
   runnerLine?: string;
+  passThroughMark?: string;
   runnerOutLine?: string;
   forceOutMark?: string;
   runMark?: string;
@@ -2018,6 +2024,7 @@ liffScorebookRouter.post("/extract-symbol-rules", async (c) => {
   "buntPitchMark": "v_dot_circle_dot" | "filled_triangle" | "inv_triangle_diamond" | "same_as_normal", // BSOバント球記号: バントファウルがVの中に・(V̇)＆バント空振りが○の中に・(⊙)なら "v_dot_circle_dot"、黒塗り三角▲なら "filled_triangle"、逆三角▽/ダイヤ◇なら "inv_triangle_diamond"、通常球と同じ記号なら "same_as_normal"
   "hitLine": "red_edge_infield_arc" | "quadrant_slash_hr_diamond" | "red_plain" | "red_slash" | "parallel_bars" | "mono_bold", // 安打赤線パターン: 進塁辺を赤太線で引き内野安打/BHの右下欄を赤円弧で囲む(RHは右下RH表記)なら "red_edge_infield_arc"、右下欄に赤斜線（／・／／・／／／）＋HRはダイヤ1周赤囲みなら "quadrant_slash_hr_diamond"、ダイヤ進塁辺を赤実線のみ（チョン線なし・赤円弧なし）なら "red_plain"、進塁赤線＋1塁線上の直交チョン線なら "red_slash"、進塁赤線＋1塁線平行の二重・三重線なら "parallel_bars"、白黒太線のみなら "mono_bold"
   "runnerLine": "dotted_only" | "solid_trace", // 出塁・進塁時のひし形ライン: 通常の出塁・進塁ではひし形の点線を黒実線でなぞらず点線のまま残し進塁記号のみを添える方式なら "dotted_only"、進んだ塁間を黒実線でなぞる早稲田式なら "solid_trace"
+  "passThroughMark": "blank" | "arrow", // 一気進塁の通過塁表記: 2塁→本塁の3塁側や1塁→3塁の2塁側を空白にするなら "blank"、進行矢印（↖・↙）を書くなら "arrow"（不明なら "blank"）
   "runnerOutLine": "dotted_only" | "quadrant_arrow" | "t_stop", // 走塁死・封殺時のひし形ライン: 線を描かず点線のまま中央アウトと記号のみなら "dotted_only"、ひし形は点線のまま外側に進行方向の矢印＋T.O/CS等を添える方式なら "quadrant_arrow"、塁間途中で切って先端に垂直の止め線（━━┫）を描く早稲田式なら "t_stop"
   "forceOutMark": "base_letter_abch" | "standard_to", // ベースアウト・タッチアウト表記: 1塁=1A・2塁=6B・3塁=5C・本塁=2Hのように塁アルファベット(A/B/C/H)を使いタッチアウトを3TO/1-3TOと書くなら "base_letter_abch"、T.OやFCで統一する標準式なら "standard_to"
   "runMark": "earned_filled_unearned_open" | "red_dot" | "double_circle" | "kanji_toku", // 得点マーク: 自責点を塗り丸●・非自責点を白抜き丸○で区別するなら "earned_filled_unearned_open"、すべて中央塗り丸●なら "red_dot"、二重丸◎なら "double_circle"、丸得なら "kanji_toku"

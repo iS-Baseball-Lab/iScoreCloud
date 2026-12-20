@@ -15,6 +15,8 @@ import {
 import {
   DEFAULT_TEAM_SCOREBOOK_SYMBOL_RULES,
   formatAdvanceMethodByRules,
+  sanitizeScorebookSymbolRules,
+  summarizeSymbolRulesBadges,
   type ScorebookSymbolRules,
 } from "@/lib/liff/scorebook-symbol-rules";
 import type {
@@ -408,5 +410,107 @@ describe("multi-step in-play runner advances (e.g. 1B->2B hit (3) + 2B->HP error
     expect(yamadaAfterOverwrite).toHaveLength(1);
     expect(yamadaAfterOverwrite[0]?.to).toBe("3B");
     expect(yamadaAfterOverwrite[0]?.method).toBe("hit");
+  });
+});
+
+describe("passThroughMark — intermediate pass-through base arrow (↖/↙) rule", () => {
+  it("defaults safely to blank and emits badge only when arrow is enabled", () => {
+    expect(sanitizeScorebookSymbolRules({}).passThroughMark).toBe("blank");
+    expect(
+      sanitizeScorebookSymbolRules({ passThroughMark: "invalid" })
+        .passThroughMark
+    ).toBe("blank");
+    expect(
+      sanitizeScorebookSymbolRules({ passThroughMark: "arrow" }).passThroughMark
+    ).toBe("arrow");
+
+    expect(
+      summarizeSymbolRulesBadges({
+        ...DEFAULT_TEAM_SCOREBOOK_SYMBOL_RULES,
+        passThroughMark: "blank",
+      })
+    ).not.toContain("通過塁矢印↖↙");
+    expect(
+      summarizeSymbolRulesBadges({
+        ...DEFAULT_TEAM_SCOREBOOK_SYMBOL_RULES,
+        passThroughMark: "arrow",
+      })
+    ).toContain("通過塁矢印↖↙");
+  });
+
+  it("flags isPassThrough only on intermediate non-hit segments (seg 2/3) and never on batter hits", () => {
+    const structure = makeStructure();
+    const initial = makeBaseAtBats();
+    const snap = simulateSheetRunners(initial, structure).get("ab-3")!;
+    const yamada = snap.precedingRunners.find(
+      (pr) => pr.runner.name === "山田"
+    )!;
+    const added = applyPrecedingRunnerAdditionalStep({
+      ab: initial[2]!,
+      summary: yamada,
+      allSummaries: snap.precedingRunners,
+      nextBase: "HP",
+      isOut: false,
+      method: "error",
+      throwChain: "3",
+      outsBefore: snap.outsBefore,
+      basesBefore: snap.basesBefore,
+    });
+    const updated = initial.map((ab) =>
+      ab.id === "ab-3"
+        ? {
+            ...ab,
+            advances: [
+              ...added.advances,
+              {
+                id: "adv-3-3b",
+                runnerName: "岩満",
+                from: "BAT" as const,
+                to: "3B" as const,
+                method: "error" as const,
+                isOut: false,
+                throwChain: "3",
+              },
+            ],
+            runsInPlay: added.runsInPlay,
+            rbi: added.rbi,
+          }
+        : ab
+    );
+
+    const model = compileScorebookSheetModel(structure, updated, BASE_META);
+
+    // 2番 山田: seg2=1B->2B(hit), seg3=2B->3B(通過), seg4=3B->HP(3E)
+    const yamadaCell = findCompiledScorebookCell(model, {
+      atBatId: "ab-2",
+      inning: 3,
+      battingOrder: 2,
+      columnIndex: 1,
+    })!;
+    expect(yamadaCell.segments[2]?.isPassThrough).toBeUndefined();
+    expect(yamadaCell.segments[3]?.isPassThrough).toBe(true);
+    expect(yamadaCell.segments[4]?.isPassThrough).toBeUndefined();
+
+    // 3番 岩満: BAT->1B(内野安打), 1B->2B(通過), 2B->3B(3E)
+    const iwamitsuCell = findCompiledScorebookCell(model, {
+      atBatId: "ab-3",
+      inning: 3,
+      battingOrder: 3,
+      columnIndex: 1,
+    })!;
+    expect(iwamitsuCell.segments[1]?.isPassThrough).toBeUndefined();
+    expect(iwamitsuCell.segments[2]?.isPassThrough).toBe(true);
+    expect(iwamitsuCell.segments[3]?.isPassThrough).toBeUndefined();
+
+    // 9番 今井: 自身の三塁打（isBatterHit: true）は通過矢印の対象外
+    const imaiCell = findCompiledScorebookCell(model, {
+      atBatId: "ab-9",
+      inning: 3,
+      battingOrder: 9,
+      columnIndex: 1,
+    })!;
+    expect(imaiCell.segments[1]?.isPassThrough).toBeUndefined();
+    expect(imaiCell.segments[2]?.isPassThrough).toBeUndefined();
+    expect(imaiCell.segments[3]?.isPassThrough).toBeUndefined();
   });
 });

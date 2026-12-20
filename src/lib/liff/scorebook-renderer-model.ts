@@ -92,6 +92,8 @@ export interface CompiledDiamondSegment {
   nullifiedStealByCompanionCs?: boolean;
   /** 特殊表記の上書きラベル（早見表の "(ー)" 等） */
   customLabelOverride?: string;
+  /** 一気進塁（例: 2塁→本塁、1塁→3塁）で通過した中間区間か（通過矢印 ↖ / ↙ 表示判定用） */
+  isPassThrough?: boolean;
   /** 早稲田式（塁線波線）モード用の代走選手名 */
   pinchRunnerName?: string;
   /** 投球間・投球外イベント時の発生タイミング（1以上＝1始まりの正式投球番号、0＝投球外［牽制・返球間等］） */
@@ -504,6 +506,10 @@ function applyRunnerStepSegments(
         : undefined,
       customLabelOverride:
         !isFinalStep || suppressBatterSamePlayDup ? "" : undefined,
+      isPassThrough:
+        !isFinalStep && !options.isBatterHit && (segIdx === 2 || segIdx === 3)
+          ? true
+          : undefined,
       pitchNumber: isFinalStep ? options.pitchNumber : undefined,
     };
   }

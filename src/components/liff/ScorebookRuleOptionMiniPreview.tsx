@@ -851,6 +851,44 @@ export const ScorebookRuleOptionMiniPreview = React.memo(
           );
         }
 
+        case "passThroughMark": {
+          const passSegs = makeEmptySegments();
+          passSegs[1] = makeSegment(1, "safe", "walk");
+          passSegs[2] = makeSegment(2, "safe", "hit", { drivingBatterOrder: 3 });
+          passSegs[3] = {
+            ...makeSegment(3, "safe", "error"),
+            customLabelOverride: "",
+            isPassThrough: true,
+          };
+          passSegs[4] = makeSegment(4, "safe", "error", { throwChain: "3" });
+
+          const passCell = makeSampleCell("opt-pass-through", {
+            segments: passSegs,
+            runScored: true,
+            isUnearnedRun: true,
+            atBatSeed: { resultCode: "walk", resultLabel: "四球" },
+          });
+          return (
+            <svg
+              viewBox={`${DIAMOND_CROP_X} 0 ${DIAMOND_CROP_W} ${SCOREBOOK_CELL_H}`}
+              className="h-[55px] sm:h-[60px] w-auto max-w-full mx-auto block select-none"
+              style={{ fontFamily: FONT_SANS, backgroundColor: PAPER_BG }}
+              aria-hidden="true"
+            >
+              {renderSingleScorebookCellSvg(passCell, previewRules, 0, 0)}
+              <rect
+                x={DIAMOND_CROP_X + 0.45}
+                y={0.45}
+                width={DIAMOND_CROP_W - 0.9}
+                height={SCOREBOOK_CELL_H - 0.9}
+                fill="none"
+                stroke={COLOR_GRID}
+                strokeWidth={0.9}
+              />
+            </svg>
+          );
+        }
+
         case "runnerOutLine": {
           const outSegs = makeEmptySegments();
           outSegs[1] = makeSegment(1, "safe", "walk");
