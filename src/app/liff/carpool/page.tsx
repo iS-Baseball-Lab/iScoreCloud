@@ -8,6 +8,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { toast } from "sonner";
 import { LiffHeader } from "@/components/liff/LiffHeader";
 import { LiffPageHeader } from "@/components/liff/LiffPageHeader";
+import { LiffSelect } from "@/components/liff/LiffSelect";
 import { EmptyState } from "@/components/layout/EmptyState";
 import { LiffDataLoadErrorCard } from "@/components/liff/LiffDataLoadErrorCard";
 import { useLiff, useLiffPermissions } from "@/components/liff/LiffProvider";
@@ -37,6 +38,7 @@ import {
   Clock,
   Flag,
   Fuel,
+  History,
   Loader2,
   MapPin,
   Navigation,
@@ -48,6 +50,7 @@ import {
   Route,
   Send,
   Sparkles,
+  Trash2,
   X,
 } from "lucide-react";
 
@@ -71,6 +74,14 @@ const CarpoolSummaryShareModal = dynamic(
   () =>
     import("@/components/liff/CarpoolSummaryShareModal").then(
       (m) => m.CarpoolSummaryShareModal
+    ),
+  { ssr: false }
+);
+
+const DeleteCarpoolModal = dynamic(
+  () =>
+    import("@/components/liff/DeleteCarpoolModal").then(
+      (m) => m.DeleteCarpoolModal
     ),
   { ssr: false }
 );
@@ -152,7 +163,9 @@ interface CarAssignment {
 interface CarpoolData {
   eventId?: string;
   eventTitle: string;
+  dateKey?: string;
   date: string;
+  isPast?: boolean;
   gatherTime: string;
   gatherLocation: string;
   destination: string;
@@ -190,6 +203,7 @@ function LiffCarpoolContent() {
   }, [currentTeam?.id, eventIdParam]);
 
   const [direction, setDirection] = useState<"outbound" | "return">("outbound");
+  const [historyTab, setHistoryTab] = useState<"upcoming" | "past">("upcoming");
   const [carpoolInfo, setCarpoolInfo] = useState<CarpoolData | null>(
     () => initialCachedCarpool?.carpool ?? null
   );
@@ -202,6 +216,9 @@ function LiffCarpoolContent() {
   const [isRouteEditorOpen, setIsRouteEditorOpen] = useState(false);
   const [routeRevision, setRouteRevision] = useState(0);
   const [isShareModalOpen, setIsShareModalOpen] = useState(false);
+  const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
+  const [isDeletingCarpool, setIsDeletingCarpool] = useState(false);
+  const [deletedDemoEventIds, setDeletedDemoEventIds] = useState<string[]>([]);
   const [updatingEquipIds, setUpdatingEquipIds] = useState<
     Record<string, boolean>
   >({});
@@ -218,10 +235,12 @@ function LiffCarpoolContent() {
     setIsEditorOpen(false);
     setIsRouteEditorOpen(false);
     setIsShareModalOpen(false);
+    setIsDeleteModalOpen(false);
 
     if (prevTeamIdRef.current === currentTeam?.id) return;
     prevTeamIdRef.current = currentTeam?.id;
     setLoadError(false);
+    setDeletedDemoEventIds([]);
 
     if (typeof window === "undefined") return;
     const nextTid =
@@ -460,6 +479,135 @@ function LiffCarpoolContent() {
     isCargo: car.isCargo,
   }));
   const availableEvents = carpoolInfo?.availableEvents || [];
+  const isCurrentDemo =
+    isDemo || isDemoMode || (currentTeam?.id || "demo-team") === "demo-team";
+  const visibleAvailableEvents = React.useMemo(
+    () =>
+      isCurrentDemo && deletedDemoEventIds.length > 0
+        ? availableEvents.filter((ev) => !deletedDemoEventIds.includes(ev.eventId))
+        : availableEvents,
+    [availableEvents, isCurrentDemo, deletedDemoEventIds]
+  );
+  const upcomingEvents = React.useMemo(
+    () => visibleAvailableEvents.filter((ev) => !ev.isPast),
+    [visibleAvailableEvents]
+  );
+  const pastEvents = React.useMemo(
+    () => visibleAvailableEvents.filter((ev) => Boolean(ev.isPast)),
+    [visibleAvailableEvents]
+  );
+  const showSwitcherCard =
+    !isTestConvoyMode &&
+    visibleAvailableEvents.length > 0 &&
+    (pastEvents.length > 0 || upcomingEvents.length > 1 || cars.length === 0);
+
+  useEffect(() => {
+    if (!carpoolInfo) return;
+    if (carpoolInfo.isPast && pastEvents.length > 0) {
+      setHistoryTab("past");
+      return;
+    }
+    if (
+      cars.length === 0 &&
+      upcomingEvents.length === 0 &&
+      pastEvents.length > 0
+    ) {
+      setHistoryTab("past");
+      return;
+    }
+    if (upcomingEvents.length > 0) {
+      setHistoryTab("upcoming");
+    } else if (pastEvents.length > 0) {
+      setHistoryTab("past");
+    }
+  }, [
+    carpoolInfo?.eventId,
+    carpoolInfo?.isPast,
+    cars.length,
+    upcomingEvents.length,
+    pastEvents.length,
+  ]);
+
+  const handleCarpoolDeleted = useCallback(
+    (deletedEventId: string) => {
+      setIsDeleteModalOpen(false);
+      invalidateLiffApiCache("/api/liff/carpool", { clearLastKnownGood: true });
+      invalidateLiffApiCache("/api/liff/carpool-convoy", {
+        clearLastKnownGood: true,
+      });
+      invalidateLiffApiCache("/api/liff/match-ops-context", {
+        clearLastKnownGood: true,
+      });
+      invalidateLiffApiCache("/api/liff/matches", { clearLastKnownGood: true });
+      invalidateLiffApiCache();
+
+      if (isCurrentDemo) {
+        const nextDeleted = Array.from(
+          new Set([...deletedDemoEventIds, deletedEventId])
+        );
+        setDeletedDemoEventIds(nextDeleted);
+        const remaining = availableEvents.filter(
+          (ev) => !nextDeleted.includes(ev.eventId)
+        );
+        if (remaining.length > 0) {
+          const nextEv = remaining[0];
+          router.replace(
+            `/liff/carpool?eventId=${encodeURIComponent(nextEv.eventId)}`
+          );
+          void loadCarpool(nextEv.eventId, true);
+        } else {
+          setCarpoolInfo((prev) =>
+            prev ? { ...prev, availableEvents: [], cars: [] } : null
+          );
+          router.replace("/liff/carpool");
+        }
+        return;
+      }
+
+      router.replace("/liff/carpool");
+      void loadCarpool("", true);
+    },
+    [
+      isCurrentDemo,
+      deletedDemoEventIds,
+      availableEvents,
+      router,
+      loadCarpool,
+    ]
+  );
+
+  const handleDeleteCarpool = useCallback(async () => {
+    const targetEventId = carpoolInfo?.eventId || eventIdParam;
+    if (!targetEventId) return;
+    const teamId = currentTeam?.id || "demo-team";
+
+    setIsDeletingCarpool(true);
+    try {
+      const res = await fetch(
+        `/api/liff/carpool-simple/${encodeURIComponent(
+          targetEventId
+        )}?teamId=${encodeURIComponent(teamId)}`,
+        {
+          method: "DELETE",
+          headers: { "x-iscore-bypass-cache": "1" },
+        }
+      );
+      const json = (await res.json()) as {
+        success?: boolean;
+        error?: string;
+      };
+      if (!res.ok || !json.success) {
+        toast.error(json.error || "配車データの削除に失敗しました");
+        return;
+      }
+      toast.success("配車データを削除しました");
+      handleCarpoolDeleted(targetEventId);
+    } catch {
+      toast.error("通信エラーにより配車データを削除できませんでした");
+    } finally {
+      setIsDeletingCarpool(false);
+    }
+  }, [carpoolInfo?.eventId, eventIdParam, currentTeam?.id, handleCarpoolDeleted]);
 
   const activeRoute = React.useMemo(
     () =>
@@ -511,13 +659,15 @@ function LiffCarpoolContent() {
                 type="button"
                 onClick={() => {
                   setEditorInitialEventId(
-                    carpoolInfo?.eventId || eventIdParam || undefined
+                    carpoolInfo?.isPast
+                      ? undefined
+                      : carpoolInfo?.eventId || eventIdParam || undefined
                   );
                   setIsEditorOpen(true);
                 }}
                 className="h-9 px-3 rounded-2xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-black flex items-center gap-1 shadow-xs active:scale-95 transition-all cursor-pointer"
               >
-                {cars.length > 0 ? (
+                {cars.length > 0 && !carpoolInfo?.isPast ? (
                   <>
                     <Pencil className="w-3.5 h-3.5 shrink-0" />
                     <span>簡易配車</span>
@@ -549,6 +699,130 @@ function LiffCarpoolContent() {
               .join("\n"),
           }}
         />
+
+        {/* 登録済み配車（今後・過去の履歴）ワンタップ切替カード */}
+        {!isLoading && !(!carpoolInfo && loadError) && showSwitcherCard && (
+          <section className="rounded-2xl border border-border bg-card shadow-2xs overflow-hidden">
+            <div className="px-3.5 py-2 bg-[#0f172a] text-slate-50 border-b-[3px] border-teal-500 flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-1.5 min-w-0">
+                {upcomingEvents.length === 0 && pastEvents.length > 0 ? (
+                  <History className="w-3.5 h-3.5 text-slate-300 shrink-0" />
+                ) : (
+                  <CalendarDays className="w-3.5 h-3.5 text-teal-400 shrink-0" />
+                )}
+                <span className="text-xs font-black text-white truncate">
+                  {upcomingEvents.length === 0 && pastEvents.length > 0
+                    ? `過去の配車履歴（${pastEvents.length}件）`
+                    : pastEvents.length > 0
+                    ? "配車の切替・過去の履歴"
+                    : `登録済みの配車予定（${upcomingEvents.length}件）`}
+                </span>
+              </div>
+
+              {(visibleAvailableEvents.length >= 2 || pastEvents.length > 0) && (
+                <div className="w-auto min-w-[140px] max-w-[200px]">
+                  <LiffSelect
+                    value={effectiveEventId}
+                    onChange={(nextEventId) => {
+                      if (!nextEventId) return;
+                      router.replace(
+                        `/liff/carpool?eventId=${encodeURIComponent(nextEventId)}`
+                      );
+                    }}
+                    options={visibleAvailableEvents.map((ev) => ({
+                      value: ev.eventId,
+                      label: `${ev.dateLabel} ${ev.title}`,
+                      sublabel: ev.destination || undefined,
+                      badge: `${ev.carCount}台`,
+                      badgeTone: ev.isPast ? "slate" : "teal",
+                      group: ev.isPast ? "過去の配車履歴" : "今後・本日の配車",
+                      keywords: [ev.fullDateLabel, ev.dateKey, ev.destination]
+                        .filter(Boolean)
+                        .join(" "),
+                    }))}
+                    title="表示する配車を選択"
+                    subtitle="今後・過去の配車から日付や会場名で検索できます"
+                    accent="teal"
+                    size="xs"
+                    variant="dark"
+                    searchable={true}
+                    searchPlaceholder="日付・予定名・会場で検索..."
+                    displayValueOverride="一覧から探す"
+                    ariaLabel="配車一覧から探す"
+                  />
+                </div>
+              )}
+            </div>
+
+            <div className="p-2.5 space-y-2">
+              {upcomingEvents.length > 0 && pastEvents.length > 0 && (
+                <div className="flex gap-1 bg-muted p-1 rounded-xl border border-border">
+                  <button
+                    type="button"
+                    onClick={() => setHistoryTab("upcoming")}
+                    className={`flex-1 py-1.5 px-2 rounded-lg text-xs transition-colors flex items-center justify-center gap-1 cursor-pointer ${
+                      historyTab === "upcoming"
+                        ? "bg-card text-foreground shadow-2xs border border-border font-black"
+                        : "text-muted-foreground hover:text-foreground font-bold border border-transparent"
+                    }`}
+                  >
+                    <CalendarDays className="w-3.5 h-3.5 shrink-0 text-teal-600 dark:text-teal-400" />
+                    <span className="tabular-nums">
+                      今後（{upcomingEvents.length}）
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setHistoryTab("past")}
+                    className={`flex-1 py-1.5 px-2 rounded-lg text-xs transition-colors flex items-center justify-center gap-1 cursor-pointer ${
+                      historyTab === "past"
+                        ? "bg-card text-foreground shadow-2xs border border-border font-black"
+                        : "text-muted-foreground hover:text-foreground font-bold border border-transparent"
+                    }`}
+                  >
+                    <History className="w-3.5 h-3.5 shrink-0 text-slate-600 dark:text-slate-300" />
+                    <span className="tabular-nums">
+                      過去の配車（{pastEvents.length}）
+                    </span>
+                  </button>
+                </div>
+              )}
+
+              <div className="flex gap-1.5 overflow-x-auto pb-0.5">
+                {(upcomingEvents.length > 0 && pastEvents.length > 0
+                  ? historyTab === "past"
+                    ? pastEvents
+                    : upcomingEvents
+                  : pastEvents.length > 0 && upcomingEvents.length === 0
+                  ? pastEvents
+                  : upcomingEvents
+                ).map((ev) => {
+                  const active = ev.eventId === effectiveEventId;
+                  return (
+                    <button
+                      key={ev.eventId}
+                      type="button"
+                      onClick={() =>
+                        router.replace(
+                          `/liff/carpool?eventId=${encodeURIComponent(ev.eventId)}`
+                        )
+                      }
+                      className={`px-3 py-1.5 rounded-xl border text-xs shrink-0 transition-colors cursor-pointer ${
+                        active
+                          ? "bg-[#0f172a] text-white border-[#0f172a] font-black"
+                          : ev.isPast
+                          ? "bg-muted/70 text-foreground border-border font-bold hover:bg-muted"
+                          : "bg-muted text-foreground border-border font-bold hover:bg-muted/80"
+                      }`}
+                    >
+                      {ev.dateLabel} {ev.title} ({ev.carCount}台)
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </section>
+        )}
 
         {/* ローディング */}
         {isLoading ? (
@@ -744,46 +1018,21 @@ function LiffCarpoolContent() {
           </div>
         ) : !carpoolInfo ? null : (
           <>
-            {/* 複数の配車登録済みイベントがある場合のワンタップ切替バー */}
-            {availableEvents.length > 1 && (
-              <div className="rounded-2xl border border-border bg-card p-2.5 shadow-2xs space-y-1.5">
-                <div className="flex items-center gap-1.5 text-[11px] font-black text-muted-foreground px-1">
-                  <CalendarDays className="w-3.5 h-3.5 text-teal-600" />
-                  <span>表示する遠征・配車予定を切り替え</span>
-                </div>
-                <div className="flex gap-1.5 overflow-x-auto pb-0.5">
-                  {availableEvents.map((ev) => {
-                    const active = ev.eventId === effectiveEventId;
-                    return (
-                      <button
-                        key={ev.eventId}
-                        type="button"
-                        onClick={() =>
-                          router.replace(
-                            `/liff/carpool?eventId=${encodeURIComponent(
-                              ev.eventId
-                            )}`
-                          )
-                        }
-                        className={`px-3 py-1.5 rounded-xl border text-xs shrink-0 transition-colors cursor-pointer ${
-                          active
-                            ? "bg-[#0f172a] text-white border-[#0f172a] font-black"
-                            : "bg-muted text-foreground border-border font-bold hover:bg-muted/80"
-                        }`}
-                      >
-                        {ev.dateLabel} {ev.title} ({ev.carCount}台)
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
             {/* 集合・経路概要カード（A-3 上帯ダークキャップ × 純白ボディ） */}
             <section className="rounded-2xl border border-border bg-card shadow-xs overflow-hidden">
-              <div className="px-4 py-2.5 bg-[#0f172a] text-slate-50 border-b-[3px] border-teal-500 space-y-1.5">
+              <div
+                className={`px-4 py-2.5 bg-[#0f172a] text-slate-50 border-b-[3px] space-y-1.5 ${
+                  carpoolInfo.isPast ? "border-slate-500" : "border-teal-500"
+                }`}
+              >
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <div className="flex items-center gap-1.5 flex-wrap">
+                    {carpoolInfo.isPast && (
+                      <span className="px-2 py-0.5 rounded bg-slate-700 text-slate-100 border border-slate-500 text-[11px] font-black inline-flex items-center gap-1">
+                        <History className="w-3 h-3 shrink-0" />
+                        <span>過去の配車</span>
+                      </span>
+                    )}
                     <span className="px-2 py-0.5 rounded bg-teal-500 text-slate-950 text-[11px] font-black">
                       🚗 {direction === "outbound" ? "行き便" : "帰り便"}
                     </span>
@@ -798,19 +1047,31 @@ function LiffCarpoolContent() {
                   </div>
 
                   {effectiveCanEditCarpool && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEditorInitialEventId(
-                          carpoolInfo.eventId || eventIdParam || undefined
-                        );
-                        setIsEditorOpen(true);
-                      }}
-                      className="h-7 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-teal-300 border border-slate-700 text-[11px] font-black flex items-center gap-1 cursor-pointer shrink-0"
-                    >
-                      <Pencil className="w-3 h-3" />
-                      <span>配車を編集</span>
-                    </button>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditorInitialEventId(
+                            carpoolInfo.eventId || eventIdParam || undefined
+                          );
+                          setIsEditorOpen(true);
+                        }}
+                        className="h-7 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-teal-300 border border-slate-700 text-[11px] font-black flex items-center gap-1 cursor-pointer shrink-0"
+                      >
+                        <Pencil className="w-3 h-3" />
+                        <span>配車を編集</span>
+                      </button>
+                      {cars.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setIsDeleteModalOpen(true)}
+                          className="h-7 px-2.5 rounded-lg bg-slate-800 hover:bg-rose-700 text-rose-300 hover:text-white border border-rose-500/40 text-[11px] font-black flex items-center gap-1 cursor-pointer shrink-0 transition-colors"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          <span>削除</span>
+                        </button>
+                      )}
+                    </div>
                   )}
                 </div>
 
@@ -1130,26 +1391,35 @@ function LiffCarpoolContent() {
               </button>
             </div>
 
-            {/* 🗺️ 遠征・隊列ライブマップ（行き/帰り方向 ＆ アクティブ乗車メンバー連動） */}
-            <CarpoolConvoyLiveMap
-              teamId={currentTeam?.id || "demo-team"}
-              eventId={effectiveEventId}
-              direction={direction}
-              destinationText={carpoolInfo.destination}
-              gatherLocationText={
-                direction === "return"
-                  ? activeRoute.destinationLabel
-                  : carpoolInfo.gatherLocation
-              }
-              waypoints={activeRoute.waypoints}
-              routeMemo={activeRoute.routeMemo}
-              routeRevision={routeRevision}
-              canEditRoute={effectiveCanEditCarpool}
-              onOpenRouteEditor={() => setIsRouteEditorOpen(true)}
-              cars={convoyCars}
-              userId={profile?.userId}
-              userName={profile?.displayName}
-            />
+            {/* 🗺️ 遠征・隊列ライブマップ（過去の配車記録ではGPS通信を停止して非表示） */}
+            {carpoolInfo.isPast ? (
+              <div className="rounded-2xl border border-border bg-card px-4 py-3 flex items-center gap-2.5 text-xs font-bold text-muted-foreground shadow-2xs">
+                <History className="w-4 h-4 text-slate-500 shrink-0" />
+                <span>
+                  過去の配車記録のため、隊列ライブマップ（GPS共有・自動更新）は停止しています。
+                </span>
+              </div>
+            ) : (
+              <CarpoolConvoyLiveMap
+                teamId={currentTeam?.id || "demo-team"}
+                eventId={effectiveEventId}
+                direction={direction}
+                destinationText={carpoolInfo.destination}
+                gatherLocationText={
+                  direction === "return"
+                    ? activeRoute.destinationLabel
+                    : carpoolInfo.gatherLocation
+                }
+                waypoints={activeRoute.waypoints}
+                routeMemo={activeRoute.routeMemo}
+                routeRevision={routeRevision}
+                canEditRoute={effectiveCanEditCarpool}
+                onOpenRouteEditor={() => setIsRouteEditorOpen(true)}
+                cars={convoyCars}
+                userId={profile?.userId}
+                userName={profile?.displayName}
+              />
+            )}
 
             {/* 車両ごとの乗車割り当て ＆ 積載道具チェックカード */}
             <section className="space-y-3">
@@ -1513,6 +1783,10 @@ function LiffCarpoolContent() {
             router.replace(nextUrl);
             void loadCarpool(savedEventId || "", true);
           }}
+          onDeleted={(deletedEventId) => {
+            setIsEditorOpen(false);
+            handleCarpoolDeleted(deletedEventId);
+          }}
         />
       )}
 
@@ -1563,6 +1837,23 @@ function LiffCarpoolContent() {
           teamId={currentTeam?.id || null}
           liff={liff}
           onClose={() => setIsShareModalOpen(false)}
+        />
+      )}
+
+      {/* 配車データ削除確認モーダル（createPortal + z-[10050]） */}
+      {effectiveCanEditCarpool && isDeleteModalOpen && carpoolInfo && (
+        <DeleteCarpoolModal
+          isOpen={isDeleteModalOpen}
+          eventTitle={carpoolInfo.eventTitle}
+          dateLabel={carpoolInfo.date}
+          carCount={carpoolInfo.cars.length}
+          passengerCount={totalPassengers}
+          isPast={Boolean(carpoolInfo.isPast)}
+          isDeleting={isDeletingCarpool}
+          onCancel={() => {
+            if (!isDeletingCarpool) setIsDeleteModalOpen(false);
+          }}
+          onConfirm={() => void handleDeleteCarpool()}
         />
       )}
     </div>

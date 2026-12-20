@@ -7,6 +7,7 @@ import Link from "next/link";
 import { toast } from "sonner";
 import { invalidateLiffApiCache } from "@/lib/liff/api-cache";
 import { CarpoolRouteEditorFields } from "@/components/liff/CarpoolRouteEditorFields";
+import { DeleteCarpoolModal } from "@/components/liff/DeleteCarpoolModal";
 import {
   createEmptyCarpoolRouteConfig,
   sanitizeCarpoolRouteConfig,
@@ -92,6 +93,7 @@ interface SimpleCarpoolEditorModalProps {
   initialEventId?: string;
   onClose: () => void;
   onSaved: (savedEventId: string) => void;
+  onDeleted?: (deletedEventId: string) => void;
 }
 
 function getTodayJstDateString(): string {
@@ -141,9 +143,12 @@ export function SimpleCarpoolEditorModal({
   initialEventId,
   onClose,
   onSaved,
+  onDeleted,
 }: SimpleCarpoolEditorModalProps) {
   const [isLoading, setIsLoading] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
+  const [isDeletingCarpool, setIsDeletingCarpool] = useState(false);
   const [ctx, setCtx] = useState<SimpleCarpoolContextResponse | null>(null);
 
   // 対象日程モード: 既存イベントID または "__new__"
@@ -182,6 +187,7 @@ export function SimpleCarpoolEditorModal({
   const applyContextToForm = useCallback(
     (data: SimpleCarpoolContextResponse) => {
       setCtx(data);
+      setIsDeleteModalOpen(false);
       setOpenEquipCarKey(null);
       setCustomEquipDraftByCarKey({});
       setOpenReturnPickerCarKey(null);
@@ -1514,11 +1520,74 @@ export function SimpleCarpoolEditorModal({
     onSaved,
   ]);
 
+  const selectedEventMeta = useMemo(
+    () =>
+      selectedEventId && selectedEventId !== "__new__"
+        ? ctx?.events.find((e) => e.id === selectedEventId) ?? null
+        : null,
+    [ctx?.events, selectedEventId]
+  );
+
+  const selectedEventHasSavedCarpool = Boolean(
+    selectedEventId &&
+      selectedEventId !== "__new__" &&
+      ((selectedEventMeta?.carCount ?? 0) > 0 ||
+        (ctx?.existingCars.length ?? 0) > 0)
+  );
+
+  const handleDeleteCurrentEventCarpool = useCallback(async () => {
+    if (!selectedEventId || selectedEventId === "__new__") return;
+    setIsDeletingCarpool(true);
+    try {
+      const res = await fetch(
+        `/api/liff/carpool-simple/${encodeURIComponent(
+          selectedEventId
+        )}?teamId=${encodeURIComponent(teamId || "demo-team")}`,
+        {
+          method: "DELETE",
+          headers: { "x-iscore-bypass-cache": "1" },
+        }
+      );
+      const json = (await res.json()) as {
+        success?: boolean;
+        error?: string;
+      };
+      if (!res.ok || !json.success) {
+        toast.error(json.error || "配車データの削除に失敗しました");
+        return;
+      }
+
+      invalidateLiffApiCache("/api/liff/carpool", { clearLastKnownGood: true });
+      invalidateLiffApiCache("/api/liff/carpool-convoy", {
+        clearLastKnownGood: true,
+      });
+      invalidateLiffApiCache("/api/liff/match-ops-context", {
+        clearLastKnownGood: true,
+      });
+      invalidateLiffApiCache("/api/liff/matches", { clearLastKnownGood: true });
+      invalidateLiffApiCache();
+
+      setIsDeleteModalOpen(false);
+      toast.success("配車データを削除しました");
+      if (onDeleted) {
+        onDeleted(selectedEventId);
+      } else {
+        onClose();
+      }
+    } catch {
+      toast.error("通信エラーにより配車データを削除できませんでした");
+    } finally {
+      setIsDeletingCarpool(false);
+    }
+  }, [selectedEventId, teamId, onDeleted, onClose]);
+
   if (!isOpen || typeof document === "undefined") {
     return null;
   }
 
-  return createPortal(
+  return (
+    <>
+      {createPortal(
     <div
       className="fixed inset-0 z-[9999] bg-black/60 flex items-end sm:items-center justify-center p-0 sm:p-4"
       onClick={onClose}
@@ -1608,8 +1677,10 @@ export function SimpleCarpoolEditorModal({
                               ev.carCount > 0
                                 ? `登録済:${ev.carCount}台`
                                 : undefined,
-                            badgeTone: "teal" as const,
-                            group: "登録済みのチーム予定",
+                            badgeTone: ev.isPast
+                              ? ("slate" as const)
+                              : ("teal" as const),
+                            group: ev.isPast ? "過去の予定" : "今後・本日の予定",
                           })),
                           {
                             value: "__new__",
@@ -3340,6 +3411,29 @@ export function SimpleCarpoolEditorModal({
                   <Plus className="w-4 h-4" />
                   <span>{draftCars.length + 1}号車を追加する</span>
                 </button>
+
+                {/* 登録済み配車データの削除セクション（予定・出欠は維持） */}
+                {selectedEventHasSavedCarpool && (
+                  <div className="rounded-2xl border border-rose-500/40 bg-rose-500/[0.06] dark:bg-rose-950/30 p-3 flex items-center justify-between gap-2.5">
+                    <div className="min-w-0 space-y-0.5">
+                      <span className="block text-xs font-black text-rose-700 dark:text-rose-300">
+                        この予定の配車データを削除する
+                      </span>
+                      <span className="block text-[10.5px] font-bold text-muted-foreground leading-snug">
+                        配車・積載道具・ルート設定のみ削除されます（予定・出欠は残ります）
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={isSaving || isDeletingCarpool}
+                      onClick={() => setIsDeleteModalOpen(true)}
+                      className="h-9 px-3 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-black inline-flex items-center gap-1 shrink-0 cursor-pointer disabled:opacity-50 transition-colors"
+                    >
+                      <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                      <span>削除する</span>
+                    </button>
+                  </div>
+                )}
               </div>
             </>
           )}
@@ -3372,5 +3466,27 @@ export function SimpleCarpoolEditorModal({
       </div>
     </div>,
     document.body
+      )}
+
+      {isDeleteModalOpen && selectedEventHasSavedCarpool && (
+        <DeleteCarpoolModal
+          isOpen={isDeleteModalOpen}
+          eventTitle={selectedEventMeta?.title || "選択中の予定"}
+          dateLabel={selectedEventMeta?.dateLabel}
+          carCount={
+            ctx?.existingCars.length ||
+            selectedEventMeta?.carCount ||
+            draftCars.length
+          }
+          passengerCount={totalAssignedRiders}
+          isPast={Boolean(selectedEventMeta?.isPast)}
+          isDeleting={isDeletingCarpool}
+          onCancel={() => {
+            if (!isDeletingCarpool) setIsDeleteModalOpen(false);
+          }}
+          onConfirm={() => void handleDeleteCurrentEventCarpool()}
+        />
+      )}
+    </>
   );
 }

@@ -36,6 +36,7 @@ import {
   type CarpoolRouteConfig,
 } from "@/lib/liff/carpool-route";
 import { parseMatchDayOpsJson } from "@/lib/liff/match-day-ops";
+import { isPastCarpoolEvent } from "@/lib/liff/carpool-history";
 import { buildParentToChildrenMap } from "@/lib/liff/group-attendance";
 import { loadTeamPlayerConditionPeriodsMap } from "@/lib/player-roster-cleanup";
 import { resolveCallerTeamAccess } from "@/lib/team-access";
@@ -57,6 +58,7 @@ const {
   eventCarpools,
   eventCarpoolRiders,
   eventCarpoolSettings,
+  carpoolLiveLocations,
   teamEquipments,
   eventEquipments,
 } = schema;
@@ -70,6 +72,7 @@ export interface SimpleCarpoolEventOption {
   location: string;
   notes: string;
   carCount: number;
+  isPast?: boolean;
 }
 
 export interface SimpleCarpoolDriverCandidate {
@@ -328,6 +331,7 @@ function buildDemoContext(): SimpleCarpoolContextResponse {
         location: "多摩川緑地野球場 第1駐車場",
         notes: "道具車はボールケース・テントを積載",
         carCount: 3,
+        isPast: false,
       },
     ],
     drivers: [
@@ -603,7 +607,7 @@ liffCarpoolSimpleRouter.get("/context", async (c) => {
         .from(events)
         .where(eq(events.teamId, teamId))
         .orderBy(desc(events.startAt))
-        .limit(40)
+        .limit(120)
         .all(),
       db
         .select()
@@ -649,19 +653,38 @@ liffCarpoolSimpleRouter.get("/context", async (c) => {
       return c.json({ success: false, error: "チームが見つかりません" }, 404);
     }
 
-    const eventIds = teamEvents.map((ev) => ev.id);
-    const carCountRows =
-      eventIds.length > 0
-        ? await db
-            .select({
-              eventId: eventCarpools.eventId,
-              count: sql<number>`count(*)`,
-            })
-            .from(eventCarpools)
-            .where(inArray(eventCarpools.eventId, eventIds))
-            .groupBy(eventCarpools.eventId)
-            .all()
-        : [];
+    const mergedTeamEvents = [...teamEvents];
+    if (
+      requestedEventId &&
+      requestedEventId !== "convoy-test" &&
+      requestedEventId !== "__new__" &&
+      !mergedTeamEvents.some((ev) => ev.id === requestedEventId)
+    ) {
+      const extraEv = await db
+        .select()
+        .from(events)
+        .where(and(eq(events.id, requestedEventId), eq(events.teamId, teamId)))
+        .get();
+      if (extraEv) {
+        mergedTeamEvents.push(extraEv);
+      }
+    }
+
+    const eventIds = mergedTeamEvents.map((ev) => ev.id);
+    const carCountRows: Array<{ eventId: string; count: number }> = [];
+    for (let i = 0; i < eventIds.length; i += 80) {
+      const chunk = eventIds.slice(i, i + 80);
+      const rows = await db
+        .select({
+          eventId: eventCarpools.eventId,
+          count: sql<number>`count(*)`,
+        })
+        .from(eventCarpools)
+        .where(inArray(eventCarpools.eventId, chunk))
+        .groupBy(eventCarpools.eventId)
+        .all();
+      carCountRows.push(...rows);
+    }
 
     const countByEventId = new Map<string, number>();
     for (const r of carCountRows) {
@@ -669,7 +692,8 @@ liffCarpoolSimpleRouter.get("/context", async (c) => {
     }
 
     // 当日0:00(JST)以降の予定を近い順に先頭へ、過去予定を新しい順に後ろへ並べる
-    const jstNow = new Date(Date.now() + 9 * 3600_000);
+    const nowMs = Date.now();
+    const jstNow = new Date(nowMs + 9 * 3600_000);
     const jstTodayStartMs =
       Date.UTC(
         jstNow.getUTCFullYear(),
@@ -678,17 +702,31 @@ liffCarpoolSimpleRouter.get("/context", async (c) => {
       ) -
       9 * 3600_000;
 
-    const upcomingAsc = teamEvents
+    const upcomingAsc = mergedTeamEvents
       .filter((ev) => new Date(ev.startAt).getTime() >= jstTodayStartMs)
       .sort(
         (a, b) => new Date(a.startAt).getTime() - new Date(b.startAt).getTime()
       );
-    const pastDesc = teamEvents
+    const pastDesc = mergedTeamEvents
       .filter((ev) => new Date(ev.startAt).getTime() < jstTodayStartMs)
       .sort(
         (a, b) => new Date(b.startAt).getTime() - new Date(a.startAt).getTime()
       );
-    const orderedEvents = [...upcomingAsc, ...pastDesc].slice(0, 25);
+
+    const combinedEvents = [...upcomingAsc, ...pastDesc];
+    const orderedEvents = combinedEvents.slice(0, 60);
+    // 配車登録済みの過去イベントや明示的に要求されたイベントが上限外に漏れないよう追加
+    const includedIds = new Set(orderedEvents.map((ev) => ev.id));
+    for (const ev of combinedEvents) {
+      if (includedIds.has(ev.id)) continue;
+      if (
+        (requestedEventId && ev.id === requestedEventId) ||
+        (countByEventId.get(ev.id) || 0) > 0
+      ) {
+        orderedEvents.push(ev);
+        includedIds.add(ev.id);
+      }
+    }
 
     const eventOptions: SimpleCarpoolEventOption[] = orderedEvents.map((ev) => {
       const parts = toJstDateParts(new Date(ev.startAt));
@@ -701,6 +739,7 @@ liffCarpoolSimpleRouter.get("/context", async (c) => {
         location: ev.location || "",
         notes: ev.description || "",
         carCount: countByEventId.get(ev.id) || 0,
+        isPast: isPastCarpoolEvent(ev.startAt, nowMs),
       };
     });
 
@@ -708,7 +747,7 @@ liffCarpoolSimpleRouter.get("/context", async (c) => {
     if (requestedEventId && requestedEventId !== "convoy-test") {
       selectedEvent =
         orderedEvents.find((e) => e.id === requestedEventId) ||
-        teamEvents.find((e) => e.id === requestedEventId) ||
+        mergedTeamEvents.find((e) => e.id === requestedEventId) ||
         null;
     }
     if (!selectedEvent) {
@@ -1690,12 +1729,23 @@ liffCarpoolSimpleRouter.post("/save", async (c) => {
     );
 
     if (removedIds.length > 0) {
-      await db
-        .delete(eventCarpoolRiders)
-        .where(inArray(eventCarpoolRiders.carpoolId, removedIds));
-      await db
-        .delete(eventCarpools)
-        .where(inArray(eventCarpools.id, removedIds));
+      for (let i = 0; i < removedIds.length; i += 80) {
+        const chunk = removedIds.slice(i, i + 80);
+        await db
+          .delete(carpoolLiveLocations)
+          .where(
+            and(
+              eq(carpoolLiveLocations.teamId, teamId),
+              inArray(carpoolLiveLocations.carpoolId, chunk)
+            )
+          );
+        await db
+          .delete(eventCarpoolRiders)
+          .where(inArray(eventCarpoolRiders.carpoolId, chunk));
+        await db
+          .delete(eventCarpools)
+          .where(inArray(eventCarpools.id, chunk));
+      }
     }
 
     // 維持・新規の全号車の既存 riders を一括クリアしてから再インサート
@@ -2264,6 +2314,101 @@ liffCarpoolSimpleRouter.post("/save-equipment-set", async (c) => {
     );
     return c.json(
       { success: false, error: "道具セットの保存に失敗しました" },
+      500
+    );
+  }
+});
+
+/**
+ * DELETE /api/liff/carpool-simple/:eventId?teamId=...
+ * 登録済み配車データの完全削除（予定本体 events と出欠回答 attendances は保持）
+ */
+liffCarpoolSimpleRouter.delete("/:eventId", async (c) => {
+  try {
+    const eventId = (c.req.param("eventId") || "").trim();
+    const teamId = (c.req.query("teamId") || "").trim();
+
+    if (!eventId || !teamId) {
+      return c.json(
+        { success: false, error: "チームIDと予定IDが必要です" },
+        400
+      );
+    }
+
+    if (teamId === "demo-team") {
+      return c.json({
+        success: true,
+        isDemo: true,
+        deletedEventId: eventId,
+        deletedCarCount: 3,
+      });
+    }
+
+    await ensureAllSchemasOnce(c.env.DB);
+    const access = await resolveCallerTeamAccess(c);
+    if (
+      !access.isAuthenticated ||
+      (!access.canEditCarpoolForTeam(teamId) && !access.canManageTeamId(teamId))
+    ) {
+      return c.json(
+        { success: false, error: "配車データを削除する権限がありません" },
+        403
+      );
+    }
+
+    const db = drizzle(c.env.DB);
+    const evRow = await db
+      .select({ id: events.id, title: events.title })
+      .from(events)
+      .where(and(eq(events.id, eventId), eq(events.teamId, teamId)))
+      .get();
+
+    if (!evRow) {
+      return c.json(
+        { success: false, error: "指定された予定が見つかりません" },
+        404
+      );
+    }
+
+    const existingCarpools = await db
+      .select({ id: eventCarpools.id })
+      .from(eventCarpools)
+      .where(eq(eventCarpools.eventId, eventId))
+      .all();
+
+    const cpIds = existingCarpools.map((cp) => cp.id);
+    for (let i = 0; i < cpIds.length; i += 80) {
+      await db
+        .delete(eventCarpoolRiders)
+        .where(inArray(eventCarpoolRiders.carpoolId, cpIds.slice(i, i + 80)));
+    }
+
+    await db.batch([
+      db
+        .delete(carpoolLiveLocations)
+        .where(
+          and(
+            eq(carpoolLiveLocations.eventId, eventId),
+            eq(carpoolLiveLocations.teamId, teamId)
+          )
+        ),
+      db.delete(eventEquipments).where(eq(eventEquipments.eventId, eventId)),
+      db.delete(eventCarpools).where(eq(eventCarpools.eventId, eventId)),
+      db
+        .delete(eventCarpoolSettings)
+        .where(eq(eventCarpoolSettings.eventId, eventId)),
+    ]);
+
+    return c.json({
+      success: true,
+      isDemo: false,
+      deletedEventId: eventId,
+      deletedCarCount: existingCarpools.length,
+    });
+  } catch (err) {
+    console.error("[DELETE /api/liff/carpool-simple/:eventId] Error:", err);
+    return c.json(
+      { success: false, error: "配車データの削除に失敗しました" },
       500
     );
   }

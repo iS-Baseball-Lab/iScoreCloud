@@ -80,6 +80,10 @@ import {
   parseCarpoolRouteConfig,
   resolveEffectiveDepartureLocation,
 } from "@/lib/liff/carpool-route";
+import {
+  buildSortedCarpoolAvailableEvents,
+  formatCarpoolHistoryDateMeta,
+} from "@/lib/liff/carpool-history";
 import { parseCustomCarpoolEquipmentsJson } from "@/lib/liff/carpool-custom-equipments";
 import { aggregateTeamPlayerPositions } from "@/lib/liff/player-positions-and-growth";
 import {
@@ -5737,10 +5741,45 @@ app.get("/carpool", async (c) => {
   const teamId = c.req.query("teamId");
   const eventId = c.req.query("eventId");
 
+  const DEMO_AVAILABLE_EVENTS = [
+    {
+      eventId: "demo-event-carpool",
+      title: "秋季大会 2回戦 vs レッドソックス",
+      dateKey: "2026-08-30",
+      dateLabel: "8/30(日)",
+      fullDateLabel: "2026年8月30日(日)",
+      destination: "多摩川緑地野球場 第1駐車場",
+      carCount: 3,
+      isPast: false,
+    },
+    {
+      eventId: "demo-event-carpool-past-1",
+      title: "練習試合 遠征 vs ブルーサンダーズ",
+      dateKey: "2026-08-23",
+      dateLabel: "8/23(日)",
+      fullDateLabel: "2026年8月23日(日)",
+      destination: "市民スポーツ公園 野球場B面",
+      carCount: 2,
+      isPast: true,
+    },
+    {
+      eventId: "demo-event-carpool-past-2",
+      title: "夏季交流戦 vs グリーンイーグルス",
+      dateKey: "2026-08-09",
+      dateLabel: "8/9(日)",
+      fullDateLabel: "2026年8月9日(日)",
+      destination: "中央河川敷グラウンド 第2駐車場",
+      carCount: 2,
+      isPast: true,
+    },
+  ];
+
   const DEMO_CARPOOL = {
     eventId: "demo-event-carpool",
     eventTitle: "秋季大会 2回戦 vs レッドソックス",
+    dateKey: "2026-08-30",
     date: "2026年8月30日(日)",
+    isPast: false,
     gatherTime: "07:45 集合 / 08:00 出発",
     gatherLocation: "桜本小学校 正門前",
     destination: "多摩川緑地野球場 第1駐車場",
@@ -5752,14 +5791,7 @@ app.get("/carpool", async (c) => {
       departureLocation: "桜本小学校 正門前",
       gatherTimeText: "07:45 集合 / 08:00 出発",
     },
-    availableEvents: [
-      {
-        eventId: "demo-event-carpool",
-        title: "秋季大会 2回戦 vs レッドソックス",
-        dateLabel: "8/30(日)",
-        carCount: 3,
-      },
-    ],
+    availableEvents: DEMO_AVAILABLE_EVENTS,
     cars: [
       {
         carpoolId: "demo-cp-1",
@@ -5867,12 +5899,171 @@ app.get("/carpool", async (c) => {
     ],
   };
 
+  const DEMO_PAST_CARPOOLS: Record<string, Omit<typeof DEMO_CARPOOL, "cars"> & {
+    cars: Array<Omit<(typeof DEMO_CARPOOL)["cars"][number], "equipments"> & {
+      equipments: Array<Omit<(typeof DEMO_CARPOOL)["cars"][number]["equipments"][number], "status"> & {
+        status: "pending" | "loaded" | "returned";
+      }>;
+    }>;
+  }> = {
+    "demo-event-carpool-past-1": {
+      eventId: "demo-event-carpool-past-1",
+      eventTitle: "練習試合 遠征 vs ブルーサンダーズ",
+      dateKey: "2026-08-23",
+      date: "2026年8月23日(日)",
+      isPast: true,
+      gatherTime: "07:30 集合 / 07:45 出発",
+      gatherLocation: "桜本小学校 正門前",
+      destination: "市民スポーツ公園 野球場B面",
+      costShare: "1家族あたり 約 400 円 (ガソリン代割り勘)",
+      notes: "※駐車場はB面南側の指定枠を利用しました。",
+      hasSavedRouteConfig: true,
+      routeConfig: {
+        ...createEmptyCarpoolRouteConfig(),
+        departureLocation: "桜本小学校 正門前",
+        gatherTimeText: "07:30 集合 / 07:45 出発",
+      },
+      availableEvents: DEMO_AVAILABLE_EVENTS,
+      cars: [
+        {
+          carpoolId: "demo-past1-cp-1",
+          carNumber: 1,
+          driverName: "鈴木 パパ",
+          carModel: "セレナ (白)",
+          plate: "・12-34",
+          capacity: 6,
+          passengers: [
+            { name: "鈴木 翔太 (選手)", type: "player" },
+            { name: "佐藤 蓮 (選手)", type: "player" },
+            { name: "高橋 陸 (選手)", type: "player" },
+            { name: "佐藤 ママ (保護者)", type: "adult" },
+          ],
+          hasReturnDiff: false,
+          returnPassengers: [
+            { name: "鈴木 翔太 (選手)", type: "player" },
+            { name: "佐藤 蓮 (選手)", type: "player" },
+            { name: "高橋 陸 (選手)", type: "player" },
+            { name: "佐藤 ママ (保護者)", type: "adult" },
+          ],
+          equipments: [
+            {
+              eventEquipmentId: "demo-past1-eq-1",
+              equipmentId: "demo-eq-3",
+              name: "救急バッグ・アイシング氷嚢",
+              quantity: 1,
+              isHeavy: false,
+              status: "returned" as const,
+              isCustom: false,
+            },
+          ],
+        },
+        {
+          carpoolId: "demo-past1-cp-2",
+          carNumber: 2,
+          driverName: "山下 監督",
+          carModel: "ハイエース (道具車)",
+          plate: "・56-78",
+          capacity: 3,
+          isCargo: true,
+          passengers: [
+            { name: "田中 颯太 (選手)", type: "player" },
+            { name: "伊藤 悠斗 (選手)", type: "player" },
+          ],
+          hasReturnDiff: false,
+          returnPassengers: [
+            { name: "田中 颯太 (選手)", type: "player" },
+            { name: "伊藤 悠斗 (選手)", type: "player" },
+          ],
+          equipments: [
+            {
+              eventEquipmentId: "demo-past1-eq-2",
+              equipmentId: "demo-eq-2",
+              name: "試合球・キャッチャー防具一式",
+              quantity: 1,
+              isHeavy: true,
+              status: "returned" as const,
+              isCustom: false,
+            },
+          ],
+        },
+      ],
+    },
+    "demo-event-carpool-past-2": {
+      eventId: "demo-event-carpool-past-2",
+      eventTitle: "夏季交流戦 vs グリーンイーグルス",
+      dateKey: "2026-08-09",
+      date: "2026年8月9日(日)",
+      isPast: true,
+      gatherTime: "08:00 集合 / 08:15 出発",
+      gatherLocation: "桜本小学校 正門前",
+      destination: "中央河川敷グラウンド 第2駐車場",
+      costShare: "1家族あたり 約 500 円 (高速・ガソリン代割り勘)",
+      notes: "※真夏日対応でテント2張・クーラーボックス持参。",
+      hasSavedRouteConfig: true,
+      routeConfig: {
+        ...createEmptyCarpoolRouteConfig(),
+        departureLocation: "桜本小学校 正門前",
+        gatherTimeText: "08:00 集合 / 08:15 出発",
+      },
+      availableEvents: DEMO_AVAILABLE_EVENTS,
+      cars: [
+        {
+          carpoolId: "demo-past2-cp-1",
+          carNumber: 1,
+          driverName: "田中 パパ (コーチ)",
+          carModel: "アルファード (黒)",
+          plate: "・・88",
+          capacity: 5,
+          passengers: [
+            { name: "田中 颯太 (選手)", type: "player" },
+            { name: "渡辺 陽向 (選手)", type: "player" },
+            { name: "中村 湊 (選手)", type: "player" },
+            { name: "小林 樹 (選手)", type: "player" },
+          ],
+          hasReturnDiff: false,
+          returnPassengers: [
+            { name: "田中 颯太 (選手)", type: "player" },
+            { name: "渡辺 陽向 (選手)", type: "player" },
+            { name: "中村 湊 (選手)", type: "player" },
+            { name: "小林 樹 (選手)", type: "player" },
+          ],
+          equipments: [],
+        },
+        {
+          carpoolId: "demo-past2-cp-2",
+          carNumber: 2,
+          driverName: "山下 監督",
+          carModel: "ハイエース (道具車)",
+          plate: "・56-78",
+          capacity: 3,
+          isCargo: true,
+          passengers: [{ name: "鈴木 翔太 (選手)", type: "player" }],
+          hasReturnDiff: false,
+          returnPassengers: [{ name: "鈴木 翔太 (選手)", type: "player" }],
+          equipments: [
+            {
+              eventEquipmentId: "demo-past2-eq-1",
+              equipmentId: "demo-eq-1",
+              name: "ワンタッチテント (大)",
+              quantity: 2,
+              isHeavy: true,
+              status: "returned" as const,
+              isCustom: false,
+            },
+          ],
+        },
+      ],
+    },
+  };
+
   try {
     if (!teamId || teamId === "demo-team") {
+      const matchedDemo =
+        (eventId && DEMO_PAST_CARPOOLS[eventId]) || DEMO_CARPOOL;
       return c.json({
         success: true,
         isDemo: true,
-        carpool: DEMO_CARPOOL,
+        carpool: matchedDemo,
       });
     }
 
@@ -5914,15 +6105,10 @@ app.get("/carpool", async (c) => {
       carCountByEventId.set(row.eventId, Number(row.count) || 0);
     }
 
-    const availableEvents = teamEvents
-      .filter((ev) => (carCountByEventId.get(ev.id) || 0) > 0)
-      .slice(0, 12)
-      .map((ev) => ({
-        eventId: ev.id,
-        title: ev.title,
-        dateLabel: formatCarpoolJstDateAndTime(ev.startAt).shortDateLabel,
-        carCount: carCountByEventId.get(ev.id) || 0,
-      }));
+    const availableEvents = buildSortedCarpoolAvailableEvents(
+      teamEvents,
+      carCountByEventId
+    );
 
     let targetEvent: (typeof teamEvents)[number] | null = null;
     if (eventId) {
@@ -6005,6 +6191,7 @@ app.get("/carpool", async (c) => {
 
     const parsedRoute = parseCarpoolRouteConfig(settingsRow?.routeConfigJson);
     const jstParts = formatCarpoolJstDateAndTime(targetEvent.startAt);
+    const targetDateMeta = formatCarpoolHistoryDateMeta(targetEvent.startAt);
     let matchOpsGatherPlace = "";
     for (const sm of sameDayMatches) {
       const ops = parseMatchDayOpsJson(sm.matchDayOps);
@@ -6031,7 +6218,9 @@ app.get("/carpool", async (c) => {
         carpool: {
           eventId: targetEvent.id,
           eventTitle: targetEvent.title,
+          dateKey: targetDateMeta.dateKey,
           date: jstParts.dateLabel,
+          isPast: targetDateMeta.isPast,
           gatherTime: resolvedGatherTime,
           gatherLocation: resolvedGatherLocation,
           destination: resolvedDestination,
@@ -6283,7 +6472,9 @@ app.get("/carpool", async (c) => {
       carpool: {
         eventId: targetEvent.id,
         eventTitle: targetEvent.title,
+        dateKey: targetDateMeta.dateKey,
         date: jstParts.dateLabel,
+        isPast: targetDateMeta.isPast,
         gatherTime: resolvedGatherTime,
         gatherLocation: resolvedGatherLocation,
         destination: resolvedDestination,

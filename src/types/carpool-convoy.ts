@@ -31,8 +31,12 @@ export interface ConvoyTargetLocationInfo {
 export interface ConvoyAvailableEventOption {
   eventId: string;
   title: string;
+  dateKey?: string;
   dateLabel: string;
+  fullDateLabel?: string;
+  destination?: string;
   carCount: number;
+  isPast?: boolean;
 }
 
 export interface ConvoySnapshotResponse {
