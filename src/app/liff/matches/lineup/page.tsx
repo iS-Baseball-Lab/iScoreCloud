@@ -1355,7 +1355,7 @@ function LiffLineupContent() {
                 const syncedDoc = mergeSavedMatchLineupIntoDoc(
                   parsedDoc,
                   payload,
-                  { overwriteFilled: true }
+                  { overwriteFilled: true, allowClearMyLineup: true }
                 );
                 localStorage.setItem(demoDraftKey, JSON.stringify(syncedDoc));
               }

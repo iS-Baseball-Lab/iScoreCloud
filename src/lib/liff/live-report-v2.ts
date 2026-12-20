@@ -854,7 +854,7 @@ export function mergeSavedMatchLineupIntoDoc(
     opponentBench?: ReadonlyArray<Record<string, unknown>> | ReadonlyArray<OpponentBenchPlayer>;
     myAttendance?: Record<string, unknown>;
   },
-  options?: { overwriteFilled?: boolean }
+  options?: { overwriteFilled?: boolean; allowClearMyLineup?: boolean }
 ): LiveReportV2Document {
   const overwriteFilled = options?.overwriteFilled ?? true;
   const docHasMyStarters = doc.lineup.some((s) =>
@@ -930,8 +930,13 @@ export function mergeSavedMatchLineupIntoDoc(
     }
   }
 
+  const shouldApplyMyLineup =
+    Array.isArray(saved.myLineup) &&
+    ((incomingHasMyStarters && (overwriteFilled || !docHasMyStarters)) ||
+      (overwriteFilled && Boolean(options?.allowClearMyLineup)));
+
   return applyLineupEditorStateToDoc(doc, {
-    ...(incomingHasMyStarters && (overwriteFilled || !docHasMyStarters)
+    ...(shouldApplyMyLineup
       ? {
           myLineup: splitMy.battingSlots,
           dhStarterPitcher: incomingDh,

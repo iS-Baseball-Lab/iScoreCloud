@@ -1044,7 +1044,12 @@ liffNewsGeneratorRouter.get("/context", async (c) => {
       const hasJsonLineup =
         Boolean(m.myLineup) &&
         m.myLineup !== "[]" &&
-        safeParseJson<unknown[]>(m.myLineup, []).length > 0;
+        safeParseJson<Array<{ playerId?: string; name?: string }>>(
+          m.myLineup,
+          []
+        ).some((s) =>
+          Boolean(s?.playerId || (typeof s?.name === "string" && s.name.trim()))
+        );
 
       const baseVenue = m.venueShortName || m.venueName || null;
       const fullVenue =

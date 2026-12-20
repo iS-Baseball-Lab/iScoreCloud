@@ -491,6 +491,143 @@ describe("live-report-v2 unified lineup & two-way match sync", () => {
     expect(freeDoc?.opponentBench).toHaveLength(1);
     expect(freeDoc?.myAttendance?.["p-97"]).toBe("excluded");
   });
+
+  it("supports clearing a single slot, clearing position only, and full-clear sync with allowClearMyLineup", () => {
+    let doc = createInitialLiveReportDocument({
+      matchId: "match-102",
+      myTeamName: "〇〇クラブ",
+      opponentName: "相手タイガース",
+      battingOrder: "first",
+    });
+
+    doc = applyLineupEditorStateToDoc(doc, {
+      myLineup: [
+        {
+          order: 1,
+          position: "8",
+          playerId: "p-1",
+          name: "山田 太郎",
+          uniformNumber: "1",
+        },
+        {
+          order: 2,
+          position: "DH",
+          playerId: "p-2",
+          name: "鈴木 次郎",
+          uniformNumber: "4",
+        },
+      ],
+      dhStarterPitcher: {
+        order: 0,
+        position: "1",
+        playerId: "p-11",
+        name: "渡辺 投手",
+        uniformNumber: "11",
+      },
+    });
+
+    // Preserve in-game substitution and recorded play before clearing
+    doc = {
+      ...doc,
+      lineup: doc.lineup.map((s) =>
+        s.order === 1
+          ? {
+              ...s,
+              substitutions: [
+                {
+                  id: "sub-clear-1",
+                  inning: 3,
+                  isBottom: false,
+                  subType: "PH",
+                  oldName: "山田 太郎",
+                  newName: "佐藤 代打",
+                  newPosition: "8",
+                  playerId: "p-99",
+                },
+              ],
+            }
+          : s
+      ),
+      halfInnings: [
+        {
+          inning: 1,
+          isBottom: false,
+          manualRunsOverride: null,
+          entries: [
+            makeBatterEntry({
+              id: "ab-clear-1",
+              batterName: "山田 太郎",
+              playText: "単打",
+              resultCode: "single",
+              outsAfter: 0,
+              runnersAfter: [1],
+              runsScored: 0,
+            }),
+          ],
+        },
+      ],
+    };
+
+    // 1. Clearing only the position keeps the player identity and round-trips position === ""
+    const extractedInitial = extractLineupEditorStateFromDoc(doc);
+    const posCleared = applyLineupEditorStateToDoc(doc, {
+      myLineup: extractedInitial.myLineup.map((s, idx) =>
+        idx === 0 ? { ...s, position: "" } : s
+      ),
+    });
+    const extractedPosCleared = extractLineupEditorStateFromDoc(posCleared);
+    expect(extractedPosCleared.myLineup[0]?.playerId).toBe("p-1");
+    expect(extractedPosCleared.myLineup[0]?.name).toBe("山田 太郎");
+    expect(extractedPosCleared.myLineup[0]?.position).toBe("");
+    // DH slot is untouched, so dhStarterPitcher remains
+    expect(extractedPosCleared.dhStarterPitcher?.playerId).toBe("p-11");
+
+    // 2. Clearing the DH slot clears player, position, and dhStarterPitcher
+    const slotCleared = applyLineupEditorStateToDoc(posCleared, {
+      myLineup: extractedPosCleared.myLineup.map((s, idx) =>
+        idx === 1
+          ? { ...s, playerId: "", name: "", uniformNumber: "", position: "" }
+          : s
+      ),
+      dhStarterPitcher: null,
+    });
+    const extractedSlotCleared = extractLineupEditorStateFromDoc(slotCleared);
+    expect(extractedSlotCleared.myLineup[1]?.playerId).toBe("");
+    expect(extractedSlotCleared.myLineup[1]?.name).toBe("");
+    expect(extractedSlotCleared.myLineup[1]?.position).toBe("");
+    expect(extractedSlotCleared.dhStarterPitcher).toBeNull();
+
+    // 3. Full-clear payload sync behavior
+    const clearedPayload = {
+      myLineup: Array.from({ length: 9 }, (_, idx) => ({
+        order: idx + 1,
+        position: "",
+        playerId: "",
+        name: "",
+        uniformNumber: "",
+      })),
+    };
+
+    // Without allowClearMyLineup, existing starters are preserved
+    const keptDoc = mergeSavedMatchLineupIntoDoc(doc, clearedPayload, {
+      overwriteFilled: true,
+    });
+    expect(keptDoc.lineup[0]?.playerId).toBe("p-1");
+    expect(keptDoc.dhStarterPitcher?.playerId).toBe("p-11");
+
+    // With allowClearMyLineup: true, starters and dhStarterPitcher are cleared while history is preserved
+    const fullyClearedDoc = mergeSavedMatchLineupIntoDoc(doc, clearedPayload, {
+      overwriteFilled: true,
+      allowClearMyLineup: true,
+    });
+    expect(
+      fullyClearedDoc.lineup.every((s) => !s.playerId && !s.playerName.trim())
+    ).toBe(true);
+    expect(fullyClearedDoc.dhStarterPitcher).toBeUndefined();
+    expect(extractLineupEditorStateFromDoc(fullyClearedDoc).dhStarterPitcher).toBeNull();
+    expect(fullyClearedDoc.lineup[0]?.substitutions).toHaveLength(1);
+    expect(fullyClearedDoc.halfInnings).toHaveLength(1);
+  });
 });
 
 describe("live-report-v2 input-pad re-entry & cascade reconciliation", () => {

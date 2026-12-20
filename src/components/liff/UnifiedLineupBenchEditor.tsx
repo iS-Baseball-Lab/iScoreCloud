@@ -171,10 +171,21 @@ export function UnifiedLineupBenchEditor({
   const [guestManualUniform, setGuestManualUniform] = useState("");
   const { liff } = useLiff();
   const [isLineShareModalOpen, setIsLineShareModalOpen] = useState(false);
+  const [confirmClearAllTab, setConfirmClearAllTab] = useState<
+    "myTeam" | "opponent" | null
+  >(null);
 
   useEffect(() => {
     setMounted(true);
   }, []);
+
+  useEffect(() => {
+    if (!confirmClearAllTab) return;
+    const timer = window.setTimeout(() => {
+      setConfirmClearAllTab(null);
+    }, 3500);
+    return () => window.clearTimeout(timer);
+  }, [confirmClearAllTab]);
 
   // SKILL.md 規約5: 対象試合切替・モード切替・閲覧モード降格時にモーダルを安全リセット
   useEffect(() => {
@@ -185,6 +196,7 @@ export function UnifiedLineupBenchEditor({
     setSelectedTemplateId("");
     setGuestManualName("");
     setGuestManualUniform("");
+    setConfirmClearAllTab(null);
   }, [activeContextKey, canEdit, teamId]);
 
   useEffect(() => {
@@ -320,6 +332,120 @@ export function UnifiedLineupBenchEditor({
         .map((p, idx) => ({ ...p, order: idx + 1 }));
       onChangeState({ opponentLineup: filtered });
       toast.success("相手チームの打撃枠を削除しました");
+    }
+  };
+
+  const clearMyStarterSlot = (index: number) => {
+    if (!canEdit || !myLineup[index]) return;
+    const prevName = myLineup[index].name.trim();
+    const next: MyLineupSlot[] = myLineup.map((item, i) =>
+      i === index
+        ? {
+            ...item,
+            playerId: "",
+            name: "",
+            uniformNumber: "",
+            position: "",
+          }
+        : item
+    );
+    const hasRemainingDh = next.some((s) => s.position === "DH");
+    onChangeState({
+      myLineup: next,
+      ...(!hasRemainingDh && dhStarterPitcher
+        ? { dhStarterPitcher: null }
+        : {}),
+    });
+    setActiveSelectionIndex(null);
+    setTempSelectedPlayer(null);
+    setGuestManualName("");
+    setGuestManualUniform("");
+    toast.success(
+      prevName
+        ? `${index + 1}番（${prevName}）のスタメンを解除しました`
+        : `${index + 1}番のスタメンを解除しました`
+    );
+  };
+
+  const clearMyStarterPosition = (index: number) => {
+    if (!canEdit || !myLineup[index]) return;
+    const existing = myLineup[index];
+    const targetPlayerId = tempSelectedPlayer
+      ? tempSelectedPlayer.id || ""
+      : existing.playerId;
+    const targetName = tempSelectedPlayer
+      ? tempSelectedPlayer.name
+      : existing.name;
+    const targetUniform = tempSelectedPlayer
+      ? tempSelectedPlayer.uniformNumber || ""
+      : existing.uniformNumber;
+    const next: MyLineupSlot[] = myLineup.map((item, i) =>
+      i === index
+        ? {
+            ...item,
+            playerId: targetPlayerId,
+            name: targetName,
+            uniformNumber: targetUniform,
+            position: "",
+          }
+        : item
+    );
+    const hasRemainingDh = next.some((s) => s.position === "DH");
+    onChangeState({
+      myLineup: next,
+      ...(!hasRemainingDh && dhStarterPitcher
+        ? { dhStarterPitcher: null }
+        : {}),
+    });
+    setActiveSelectionIndex(null);
+    setTempSelectedPlayer(null);
+    setGuestManualName("");
+    setGuestManualUniform("");
+    toast.success(`${index + 1}番の守備位置を解除しました（未設定）`);
+  };
+
+  const clearOpponentStarterSlot = (index: number) => {
+    if (!canEdit || !opponentLineup[index]) return;
+    const next: OpponentLineupSlot[] = opponentLineup.map((item, i) =>
+      i === index
+        ? {
+            ...item,
+            position: "",
+            name: "",
+            uniformNumber: "",
+          }
+        : item
+    );
+    onChangeState({ opponentLineup: next });
+    toast.success(`相手 ${index + 1}番の登録を解除しました`);
+  };
+
+  const handleClearAllStarters = (tab: "myTeam" | "opponent") => {
+    if (!canEdit) return;
+    if (confirmClearAllTab !== tab) {
+      setConfirmClearAllTab(tab);
+      return;
+    }
+    setConfirmClearAllTab(null);
+    if (tab === "myTeam") {
+      const cleared: MyLineupSlot[] = myLineup.map((item) => ({
+        ...item,
+        playerId: "",
+        name: "",
+        uniformNumber: "",
+        position: "",
+      }));
+      onChangeState({ myLineup: cleared, dhStarterPitcher: null });
+      toast.success("自チームのスタメンをすべて解除しました");
+    } else {
+      const cleared: OpponentLineupSlot[] = opponentLineup.map((item) => ({
+        ...item,
+        position: "",
+        name: "",
+        uniformNumber: "",
+      }));
+      onChangeState({ opponentLineup: cleared });
+      toast.success("相手チームのスタメンをすべて解除しました");
     }
   };
 
@@ -608,6 +734,26 @@ export function UnifiedLineupBenchEditor({
     return batterCount + dhExtra;
   }, [myLineup, activeDhStarterPitcher]);
 
+  const hasAnyMyStarterInput = useMemo(
+    () =>
+      myLineup.some((s) =>
+        Boolean(s.playerId || s.name.trim() || s.position)
+      ) || Boolean(activeDhStarterPitcher),
+    [myLineup, activeDhStarterPitcher]
+  );
+
+  const hasAnyOpponentStarterInput = useMemo(
+    () =>
+      opponentLineup.some((s) =>
+        Boolean(
+          s.position ||
+            s.name.trim() ||
+            (s.uniformNumber && s.uniformNumber.trim())
+        )
+      ),
+    [opponentLineup]
+  );
+
   const startingPlayerIds = useMemo(() => {
     const ids = myLineup.map((p) => p.playerId).filter(Boolean);
     if (
@@ -747,7 +893,10 @@ export function UnifiedLineupBenchEditor({
       <div className="flex gap-1 bg-muted p-1 rounded-2xl border border-border">
         <button
           type="button"
-          onClick={() => setActiveTab("myTeam")}
+          onClick={() => {
+            setActiveTab("myTeam");
+            setConfirmClearAllTab(null);
+          }}
           className={cn(
             "flex-1 py-2.5 text-xs rounded-xl transition-all flex items-center justify-center gap-1.5 cursor-pointer",
             activeTab === "myTeam"
@@ -765,7 +914,10 @@ export function UnifiedLineupBenchEditor({
         </button>
         <button
           type="button"
-          onClick={() => setActiveTab("opponent")}
+          onClick={() => {
+            setActiveTab("opponent");
+            setConfirmClearAllTab(null);
+          }}
           className={cn(
             "flex-1 py-2.5 text-xs rounded-xl transition-all flex items-center justify-center gap-1.5 cursor-pointer",
             activeTab === "opponent"
@@ -909,20 +1061,41 @@ export function UnifiedLineupBenchEditor({
 
       {/* ⚾ 【セクション1】スターティングメンバー */}
       <section className="rounded-2xl border border-border bg-card shadow-xs overflow-hidden">
-        <div className="bg-[#0f172a] text-slate-50 border-b-[3px] border-primary px-4 py-3 flex items-center justify-between gap-2">
+        <div className="bg-[#0f172a] text-slate-50 border-b-[3px] border-primary px-4 py-3 flex items-center justify-between gap-2 flex-wrap">
           <h3 className="text-xs font-black text-white flex items-center gap-1.5">
             <UserStar className="w-4 h-4 text-amber-400" />
             <span>スターティングメンバー</span>
           </h3>
-          {activeTab === "myTeam" ? (
-            <span className="text-[11px] font-black bg-slate-800 text-slate-100 border border-slate-700 px-2.5 py-0.5 rounded-full tabular-nums">
-              スタメン: {filledStarterCount} / {myLineup.length}人
-            </span>
-          ) : (
-            <span className="text-[11px] font-black bg-slate-800 text-slate-200 border border-slate-700 px-2.5 py-0.5 rounded-full tabular-nums">
-              {opponentLineup.length}人制
-            </span>
-          )}
+          <div className="flex items-center gap-1.5 shrink-0">
+            {canEdit &&
+              (activeTab === "myTeam"
+                ? hasAnyMyStarterInput
+                : hasAnyOpponentStarterInput) && (
+                <button
+                  type="button"
+                  onClick={() => handleClearAllStarters(activeTab)}
+                  className={cn(
+                    "px-2.5 py-0.5 rounded-full text-[10.5px] font-black transition-colors cursor-pointer active:scale-95",
+                    confirmClearAllTab === activeTab
+                      ? "bg-rose-600 hover:bg-rose-700 text-white border border-rose-400"
+                      : "bg-slate-800 hover:bg-rose-600 text-slate-200 hover:text-white border border-slate-600"
+                  )}
+                >
+                  {confirmClearAllTab === activeTab
+                    ? "もう一度押して全解除"
+                    : "全解除"}
+                </button>
+              )}
+            {activeTab === "myTeam" ? (
+              <span className="text-[11px] font-black bg-slate-800 text-slate-100 border border-slate-700 px-2.5 py-0.5 rounded-full tabular-nums">
+                スタメン: {filledStarterCount} / {myLineup.length}人
+              </span>
+            ) : (
+              <span className="text-[11px] font-black bg-slate-800 text-slate-200 border border-slate-700 px-2.5 py-0.5 rounded-full tabular-nums">
+                {opponentLineup.length}人制
+              </span>
+            )}
+          </div>
         </div>
 
         <div className="p-3 space-y-2.5 bg-card">
@@ -936,6 +1109,15 @@ export function UnifiedLineupBenchEditor({
                 const mySlot = activeTab === "myTeam" ? myLineup[index] : null;
                 const hasMyIdentity = Boolean(
                   mySlot && (mySlot.playerId || mySlot.name.trim())
+                );
+                const hasMySlotValue = Boolean(
+                  mySlot &&
+                    (mySlot.playerId || mySlot.name.trim() || mySlot.position)
+                );
+                const hasOppSlotValue = Boolean(
+                  player.position ||
+                    player.name.trim() ||
+                    (player.uniformNumber && player.uniformNumber.trim())
                 );
                 const isCompleted =
                   activeTab === "myTeam"
@@ -983,6 +1165,7 @@ export function UnifiedLineupBenchEditor({
                     </div>
 
                     {activeTab === "myTeam" && mySlot ? (
+                      <>
                       <button
                         type="button"
                         disabled={!canEdit}
@@ -1089,10 +1272,27 @@ export function UnifiedLineupBenchEditor({
                               )}
                           </div>
                         </div>
-                        {canEdit && (
-                          <ChevronDown className="w-4 h-4 text-muted-foreground shrink-0" />
-                        )}
+                        <div className="flex items-center gap-1 shrink-0">
+                          {isCompleted && (
+                            <CheckCircle2 className="w-4 h-4 text-primary shrink-0" />
+                          )}
+                          {canEdit && (
+                            <ChevronDown className="w-4 h-4 text-muted-foreground shrink-0" />
+                          )}
+                        </div>
                       </button>
+                      {canEdit && hasMySlotValue && (
+                        <button
+                          type="button"
+                          onClick={() => clearMyStarterSlot(index)}
+                          title={`${index + 1}番のスタメンを解除`}
+                          aria-label={`${index + 1}番のスタメンを解除`}
+                          className="px-2 py-1.5 rounded-xl border border-border bg-muted/40 hover:bg-rose-500/10 hover:border-rose-500/40 text-[10px] font-black text-muted-foreground hover:text-rose-600 dark:hover:text-rose-400 transition-colors shrink-0 cursor-pointer active:scale-95"
+                        >
+                          解除
+                        </button>
+                      )}
+                      </>
                     ) : (
                       <>
                         <LiffSelect
@@ -1188,6 +1388,17 @@ export function UnifiedLineupBenchEditor({
                             onChangeState({ opponentLineup: list });
                           }}
                         />
+                        {canEdit && hasOppSlotValue && (
+                          <button
+                            type="button"
+                            onClick={() => clearOpponentStarterSlot(index)}
+                            title="この打順の入力を解除"
+                            aria-label={`相手 ${index + 1}番の登録を解除`}
+                            className="p-2 rounded-xl border border-border bg-muted/40 hover:bg-rose-500/10 hover:border-rose-500/40 text-muted-foreground hover:text-rose-600 dark:hover:text-rose-400 transition-colors shrink-0 cursor-pointer active:scale-95"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </>
                     )}
 
@@ -1202,7 +1413,7 @@ export function UnifiedLineupBenchEditor({
                       </button>
                     )}
 
-                    {isCompleted && (
+                    {activeTab === "opponent" && !canEdit && isCompleted && (
                       <div className="w-6 flex justify-center shrink-0">
                         <CheckCircle2 className="w-4 h-4 text-primary" />
                       </div>
@@ -1934,28 +2145,20 @@ export function UnifiedLineupBenchEditor({
 
                     <div className="flex-1 overflow-y-auto space-y-2 pr-0.5 min-h-[220px]">
                       {/* 選択解除ボタン */}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const list = [...myLineup];
-                          list[activeSelectionIndex] = {
-                            ...list[activeSelectionIndex],
-                            playerId: "",
-                            name: "",
-                            uniformNumber: "",
-                            position: "",
-                          };
-                          onChangeState({ myLineup: list });
-                          setActiveSelectionIndex(null);
-                          setTempSelectedPlayer(null);
-                          toast.success(
-                            `${activeSelectionIndex + 1}番の選択を解除しました`
-                          );
-                        }}
-                        className="w-full flex items-center justify-center gap-2 p-2.5 rounded-xl border border-dashed border-border text-xs font-black text-muted-foreground hover:bg-muted/40 hover:text-foreground transition-all cursor-pointer"
-                      >
-                        選択をクリアする（空欄にする）
-                      </button>
+                      {Boolean(
+                        myLineup[activeSelectionIndex].playerId ||
+                          myLineup[activeSelectionIndex].name.trim() ||
+                          myLineup[activeSelectionIndex].position
+                      ) && (
+                        <button
+                          type="button"
+                          onClick={() => clearMyStarterSlot(activeSelectionIndex)}
+                          className="w-full flex items-center justify-center gap-1.5 p-2.5 rounded-xl border border-rose-500/35 bg-rose-500/8 hover:bg-rose-500/15 text-xs font-black text-rose-600 dark:text-rose-400 transition-colors cursor-pointer active:scale-[0.99]"
+                        >
+                          <X className="w-3.5 h-3.5 shrink-0" />
+                          <span>この打順のスタメンを解除（空欄にする）</span>
+                        </button>
+                      )}
 
                       {(() => {
                         const query = playerSearchQuery.trim().toLowerCase();
@@ -2153,13 +2356,29 @@ export function UnifiedLineupBenchEditor({
                   </>
                 ) : (
                   <div className="flex flex-col flex-1 overflow-hidden">
-                    <button
-                      type="button"
-                      onClick={() => setModalStep("player")}
-                      className="text-xs text-primary font-black flex items-center gap-1 hover:underline mb-3 self-start cursor-pointer shrink-0"
-                    >
-                      ← 選手選択に戻る
-                    </button>
+                    <div className="flex items-center justify-between gap-2 mb-3 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setModalStep("player")}
+                        className="text-xs text-primary font-black flex items-center gap-1 hover:underline cursor-pointer shrink-0"
+                      >
+                        ← 選手を変更する
+                      </button>
+                      {Boolean(
+                        myLineup[activeSelectionIndex].playerId ||
+                          myLineup[activeSelectionIndex].name.trim() ||
+                          myLineup[activeSelectionIndex].position
+                      ) && (
+                        <button
+                          type="button"
+                          onClick={() => clearMyStarterSlot(activeSelectionIndex)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl border border-rose-500/35 bg-rose-500/8 hover:bg-rose-500/15 text-[11px] font-black text-rose-600 dark:text-rose-400 transition-colors cursor-pointer active:scale-95 shrink-0"
+                        >
+                          <X className="w-3.5 h-3.5 shrink-0" />
+                          <span>この打順を解除</span>
+                        </button>
+                      )}
+                    </div>
 
                     {tempSelectedPlayer &&
                       (() => {
@@ -2292,6 +2511,21 @@ export function UnifiedLineupBenchEditor({
                         });
                       })()}
                     </div>
+
+                    {tempSelectedPlayer && (
+                      <div className="pt-2.5 mt-2.5 border-t border-border shrink-0">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            clearMyStarterPosition(activeSelectionIndex)
+                          }
+                          className="w-full flex items-center justify-center gap-1.5 h-10 rounded-xl border border-dashed border-border bg-muted/40 hover:bg-muted text-xs font-black text-muted-foreground hover:text-foreground transition-colors cursor-pointer active:scale-[0.99]"
+                        >
+                          <X className="w-3.5 h-3.5 shrink-0" />
+                          <span>守備位置を解除（未設定にする）</span>
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>

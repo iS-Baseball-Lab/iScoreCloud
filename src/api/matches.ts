@@ -495,7 +495,7 @@ app.put("/:id/lineups", async (c) => {
                 : {}),
               ...(myAttObj !== undefined ? { myAttendance: myAttObj } : {}),
             },
-            { overwriteFilled: true }
+            { overwriteFilled: true, allowClearMyLineup: true }
           );
           const nextTs = Math.max(Date.now(), (existingDraft.updatedAt || 0) + 1);
           await db
