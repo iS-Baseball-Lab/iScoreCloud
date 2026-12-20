@@ -770,7 +770,43 @@ function buildFielderExplanationRow(
     };
   }
 
-  // 2. 送球経路（例: 6-3, 6-4-3, 1-2-3, 6-3E）
+  // 2. 送球経路（悪送球 5E-3 / E5-3、送球先落球 5-E3 / 6-3E、通常中継 6-3 / 6-4-3）
+  const throwingErrMatch = sourceToken.match(
+    /(?:([1-9])E|E([1-9]))-([1-9])/i
+  );
+  if (throwingErrMatch) {
+    const p1 = throwingErrMatch[1] || throwingErrMatch[2]!;
+    const p2 = throwingErrMatch[3]!;
+    const info1 = POSITION_NAME_JA[p1];
+    const info2 = POSITION_NAME_JA[p2];
+    const label1 = info1 ? `${p1}（${info1.short}：${info1.full.replace(/（.*）/, "")}）` : p1;
+    const label2 = info2 ? `${p2}（${info2.short}：${info2.full.replace(/（.*）/, "")}）` : p2;
+    return {
+      badge: `${p1}E-${p2}`,
+      badgeTone: "amber",
+      title: `悪送球エラーと送球先（${p1}E-${p2}）`,
+      description: `${label1} から ${label2} への送球が逸れた悪送球エラーを表します。失策は送球した ${label1} に記録され、捕殺は付きません（受け手の捕球ミスである ${p1}-${p2}E / ${p1}-E${p2} とは区別します）。`,
+    };
+  }
+
+  const receivingErrPrefixMatch = sourceToken.match(
+    /([1-9](?:-[1-9])*)-E([1-9])/i
+  );
+  if (receivingErrPrefixMatch) {
+    const throwNums = receivingErrPrefixMatch[1]!.split("-");
+    const errNum = receivingErrPrefixMatch[2]!;
+    const allStepsJa = [...throwNums, errNum].map((n) => {
+      const info = POSITION_NAME_JA[n];
+      return info ? `${n}（${info.short}：${info.full.replace(/（.*）/, "")}）` : n;
+    });
+    return {
+      badge: `${receivingErrPrefixMatch[1]}-E${errNum}`,
+      badgeTone: "blue",
+      title: "守備番号と送球ルート",
+      description: `${allStepsJa.join(" → ")} の順に送球されたものの、送球先の捕球ミス（落球）でセーフになった経路を表します。`,
+    };
+  }
+
   const chainMatch = sourceToken.match(/[1-9](?:-[1-9])+/);
   if (chainMatch) {
     const nums = chainMatch[0].split("-");

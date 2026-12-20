@@ -1675,6 +1675,9 @@ export function formatAdvanceMethodByRules(
       return isKanji ? "ボ" : "BK";
     case "error":
       if (chain) {
+        if (/E/i.test(chain)) {
+          return isKanji ? chain.replace(/E/gi, "失") : chain.toUpperCase();
+        }
         return isKanji ? `${chain}失` : `${chain}E`;
       }
       return isKanji ? "失" : "E";
@@ -2405,23 +2408,79 @@ export function formatAtBatPlayNotation(
 
   // 7. 失策出塁
   if (rc === "error") {
-    if (/^E[1-9]$/i.test(dir)) {
-      const f = dir.slice(1);
+    const normErrDir = dir
+      .replace(/[ー−―‐]/g, "-")
+      .replace(/\s+/g, "")
+      .toUpperCase();
+    const isKanjiErr = rules.advanceError === "kanji";
+
+    if (/^E[1-9]$/.test(normErrDir)) {
+      const f = normErrDir.slice(1);
       return {
-        mainText: rules.advanceError === "kanji" ? `${f}失` : `E${f}`,
+        mainText: isKanjiErr ? `${f}失` : `E${f}`,
         decorator: "none",
         isRedInk: false,
       };
     }
-    if (/^[1-9](?:-[1-9])*E$/i.test(dir)) {
-      const chainPart = dir.slice(0, -1);
+
+    const throwingTargetMatch = normErrDir.match(
+      /^(?:([1-9])E|E([1-9]))-([1-9])$/
+    );
+    if (throwingTargetMatch) {
+      const p1 = throwingTargetMatch[1] || throwingTargetMatch[2]!;
+      const p2 = throwingTargetMatch[3]!;
       return {
-        mainText:
-          rules.advanceError === "kanji" ? `${chainPart}失` : `${chainPart}E`,
+        mainText: isKanjiErr ? `${p1}失-${p2}` : `${p1}E-${p2}`,
         decorator: "none",
         isRedInk: false,
       };
     }
+
+    const relayThrowErrMatch = normErrDir.match(
+      /^([1-9])-([1-9])E-([1-9])$/
+    );
+    if (relayThrowErrMatch) {
+      const [, p1, p2, p3] = relayThrowErrMatch;
+      return {
+        mainText: isKanjiErr ? `${p1}-${p2}失-${p3}` : `${p1}-${p2}E-${p3}`,
+        decorator: "none",
+        isRedInk: false,
+      };
+    }
+
+    const receivingPrefixMatch = normErrDir.match(
+      /^([1-9](?:-[1-9])*)-E([1-9])$/
+    );
+    if (receivingPrefixMatch) {
+      const [, throwChain, errPos] = receivingPrefixMatch;
+      return {
+        mainText: isKanjiErr
+          ? `${throwChain}-${errPos}失`
+          : `${throwChain}-E${errPos}`,
+        decorator: "none",
+        isRedInk: false,
+      };
+    }
+
+    if (/^[1-9](?:-[1-9])*E$/.test(normErrDir)) {
+      const chainPart = normErrDir.slice(0, -1);
+      return {
+        mainText: isKanjiErr ? `${chainPart}失` : `${chainPart}E`,
+        decorator: "none",
+        isRedInk: false,
+      };
+    }
+
+    const plainChainThrowMatch = normErrDir.match(/^([1-9])-([1-9])$/);
+    if (plainChainThrowMatch && /悪送球/.test(label)) {
+      const [, p1, p2] = plainChainThrowMatch;
+      return {
+        mainText: isKanjiErr ? `${p1}失-${p2}` : `${p1}E-${p2}`,
+        decorator: "none",
+        isRedInk: false,
+      };
+    }
+
     const f = inferFielderToken(dir, label, "");
     if (rules.advanceError === "senior_chart") {
       const isCatchErr = /捕球|落球|ファンブル|トンネル/.test(label);
@@ -2431,7 +2490,7 @@ export function formatAtBatPlayNotation(
         isRedInk: false,
       };
     }
-    const errSuffix = rules.advanceError === "kanji" ? "失" : "E";
+    const errSuffix = isKanjiErr ? "失" : "E";
     return {
       mainText: f ? `${f.replace(/-/g, "")}${errSuffix}` : errSuffix,
       decorator: "none",
