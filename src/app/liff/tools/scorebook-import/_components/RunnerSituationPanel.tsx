@@ -54,8 +54,18 @@ import { ScorebookSingleCellThumbnail } from "@/components/liff/ScorebookCellGui
 import type { CompiledScorebookCell } from "@/lib/liff/scorebook-renderer-model";
 import {
   DEFAULT_TEAM_SCOREBOOK_SYMBOL_RULES,
+  formatAdvanceMethodByRules,
   type ScorebookSymbolRules,
 } from "@/lib/liff/scorebook-symbol-rules";
+
+function baseKeyToSegmentLevel(
+  base: OccupiedBaseKey | "HP" | "BAT"
+): 1 | 2 | 3 | 4 {
+  if (base === "1B" || base === "BAT") return 1;
+  if (base === "2B") return 2;
+  if (base === "3B") return 3;
+  return 4;
+}
 
 function sanitizeThrowChainDraft(raw: string): string {
   return raw
@@ -234,6 +244,9 @@ interface ThrowChainSelectorRowProps {
   isOut: boolean;
   method: AdvanceMethodCode;
   suggestions: readonly string[];
+  symbolRules?: ScorebookSymbolRules;
+  targetBase?: 1 | 2 | 3 | 4;
+  isForceOut?: boolean;
   onSelect: (nextChain: string | undefined) => void;
 }
 
@@ -242,6 +255,9 @@ function ThrowChainSelectorRow({
   isOut,
   method,
   suggestions,
+  symbolRules,
+  targetBase,
+  isForceOut,
   onSelect,
 }: ThrowChainSelectorRowProps) {
   const normalizedCurrent = normalizeThrowChainToken(value);
@@ -259,20 +275,25 @@ function ThrowChainSelectorRow({
     return tok;
   };
 
+  const effectiveRules = symbolRules ?? DEFAULT_TEAM_SCOREBOOK_SYMBOL_RULES;
+  const formattedPreview = normalizedCurrent
+    ? formatAdvanceMethodByRules(method, effectiveRules, undefined, {
+        isOut,
+        targetBase,
+        isForceOut,
+        throwChain: normalizedCurrent,
+      }) || formatChipDisplay(normalizedCurrent)
+    : "";
+
   return (
     <div className="pt-1 border-t border-border/60 space-y-1">
       <div className="flex items-center justify-between gap-1.5">
         <span className="text-[9px] font-black text-muted-foreground">
           {titleLabel}
         </span>
-        {normalizedCurrent && (
+        {formattedPreview && (
           <span className="text-[9px] font-black text-foreground bg-muted px-1.5 py-0.5 rounded border border-border">
-            清書表記:{" "}
-            {isOut
-              ? method === "caught_stealing"
-                ? `${normalizedCurrent}CS`
-                : `${normalizedCurrent}TO`
-              : formatChipDisplay(normalizedCurrent)}
+            清書表記: {formattedPreview}
           </span>
         )}
       </div>
@@ -2317,6 +2338,9 @@ export function AtBatModalRunnerEditor({
                               value={pm.throwChain}
                               isOut={pm.isOut}
                               method={pm.method}
+                              symbolRules={symbolRules}
+                              targetBase={baseKeyToSegmentLevel(pm.to)}
+                              isForceOut={false}
                               suggestions={buildSuggestedThrowChains({
                                 battedDirection: "",
                                 targetBase: pm.to,
@@ -2445,6 +2469,9 @@ export function AtBatModalRunnerEditor({
                             value={pr.inPlayExplicitMove?.throwChain}
                             isOut={false}
                             method={pr.effectiveMethod}
+                            symbolRules={symbolRules}
+                            targetBase={baseKeyToSegmentLevel(pr.finalBase)}
+                            isForceOut={false}
                             suggestions={buildSuggestedThrowChains({
                               battedDirection: atBat.battedDirection,
                               targetBase: pr.finalBase,
@@ -2516,6 +2543,24 @@ export function AtBatModalRunnerEditor({
                           value={pr.inPlayExplicitMove?.throwChain}
                           isOut={true}
                           method={pr.effectiveMethod}
+                          symbolRules={symbolRules}
+                          targetBase={baseKeyToSegmentLevel(pr.finalBase)}
+                          isForceOut={
+                            pr.effectiveMethod === "fc" &&
+                            atBat.resultCode !== "flyout" &&
+                            String(atBat.resultCode) !== "lineout" &&
+                            atBat.resultCode !== "sac_fly" &&
+                            atBat.resultCode !== "infield_fly" &&
+                            atBat.resultCode !== "strikeout" &&
+                            ((inPlayBase === "1B" && pr.finalBase === "2B") ||
+                              (inPlayBase === "2B" &&
+                                pr.finalBase === "3B" &&
+                                Boolean(basesBefore["1B"])) ||
+                              (inPlayBase === "3B" &&
+                                pr.finalBase === "HP" &&
+                                Boolean(basesBefore["1B"]) &&
+                                Boolean(basesBefore["2B"])))
+                          }
                           suggestions={buildSuggestedThrowChains({
                             battedDirection: atBat.battedDirection,
                             targetBase: pr.finalBase,
@@ -2855,6 +2900,11 @@ export function AtBatModalRunnerEditor({
                 value={batterSummary.extraExplicitMove.throwChain}
                 isOut={batterSummary.extraExplicitMove.isOut}
                 method={batterSummary.extraExplicitMove.method}
+                symbolRules={symbolRules}
+                targetBase={baseKeyToSegmentLevel(
+                  batterSummary.extraExplicitMove.to
+                )}
+                isForceOut={false}
                 suggestions={buildSuggestedThrowChains({
                   battedDirection: atBat.battedDirection,
                   targetBase: batterSummary.extraExplicitMove.to,

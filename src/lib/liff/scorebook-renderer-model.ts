@@ -1597,7 +1597,11 @@ export function compileScorebookSheetModel(
                 ab.resultCode !== "infield_fly" &&
                 ab.resultCode !== "strikeout" &&
                 !isAerialDpOrTp;
+              const isExplicitNonForceOut =
+                pr.inPlayExplicitMove?.isOut === true &&
+                pr.inPlayExplicitMove.method !== "fc";
               const isRunnerForced =
+                !isExplicitNonForceOut &&
                 isNonFlyPlay &&
                 ((inPlayFrom === "1B" &&
                   pr.finalBase === "2B" &&

@@ -260,3 +260,107 @@ describe("error notation formatting (5E-3 vs 5-3E vs 5-E3 vs E5)", () => {
     ).toBe(true);
   });
 });
+
+describe("runner out forceOut vs explicit out_on_base compilation (5-4B vs 5-4TO)", () => {
+  const BASE_LETTER_RULES: ScorebookSymbolRules = {
+    ...DEFAULT_TEAM_SCOREBOOK_SYMBOL_RULES,
+    forceOutMark: "base_letter_abch",
+  };
+
+  function compileWithRunnerOut(method: "fc" | "out_on_base") {
+    const structure = makeStructure();
+    const ab1: ScorebookV2AtBat = {
+      id: "ab-r1",
+      isTop: true,
+      inning: 1,
+      columnIndex: 1,
+      battingOrder: 4,
+      batterName: "瀬尾",
+      batterPlayerId: null,
+      pitcherName: "諏訪",
+      pitcherPlayerId: null,
+      resultCode: "error",
+      resultLabel: "三悪送球 (5E-3)",
+      battedDirection: "5E-3",
+      rbi: 0,
+      outsInPlay: 0,
+      endingOuts: 2,
+      runsInPlay: 0,
+      balls: 0,
+      strikes: 0,
+      pitches: [],
+      advances: [],
+      confidence: "high",
+    };
+    const ab2: ScorebookV2AtBat = {
+      id: "ab-r2",
+      isTop: true,
+      inning: 1,
+      columnIndex: 1,
+      battingOrder: 5,
+      batterName: "小林",
+      batterPlayerId: null,
+      pitcherName: "諏訪",
+      pitcherPlayerId: null,
+      resultCode: "fc",
+      resultLabel: "三野選",
+      battedDirection: "5",
+      rbi: 0,
+      outsInPlay: 1,
+      endingOuts: 3,
+      runsInPlay: 0,
+      balls: 0,
+      strikes: 0,
+      pitches: [],
+      advances: [
+        {
+          id: "adv-1",
+          runnerName: "瀬尾",
+          from: "1B",
+          to: "2B",
+          method,
+          isOut: true,
+          throwChain: "5-4",
+        },
+      ],
+      confidence: "high",
+    };
+    const model = compileScorebookSheetModel(structure, [ab1, ab2], BASE_META);
+    const cell = findCompiledScorebookCell(model, {
+      atBatId: "ab-r1",
+      inning: 1,
+      battingOrder: 4,
+      columnIndex: 1,
+    });
+    expect(cell).not.toBeNull();
+    const seg2 = cell!.segments[2];
+    expect(seg2).not.toBeNull();
+    return seg2!;
+  }
+
+  it("renders 5-4B when runner out at 2B is force-out (method: fc)", () => {
+    const seg2 = compileWithRunnerOut("fc");
+    expect(seg2.isForceOut).toBe(true);
+    expect(
+      formatAdvanceMethodByRules(seg2.method, BASE_LETTER_RULES, undefined, {
+        isOut: seg2.status === "out",
+        targetBase: 2,
+        isForceOut: seg2.isForceOut,
+        throwChain: seg2.throwChain,
+      })
+    ).toBe("5-4B");
+  });
+
+  it("renders 5-4TO when runner out at 2B is explicitly set to tag-out (method: out_on_base)", () => {
+    const seg2 = compileWithRunnerOut("out_on_base");
+    expect(seg2.isForceOut).toBe(false);
+    expect(
+      formatAdvanceMethodByRules(seg2.method, BASE_LETTER_RULES, undefined, {
+        isOut: seg2.status === "out",
+        targetBase: 2,
+        isForceOut: seg2.isForceOut,
+        throwChain: seg2.throwChain,
+      })
+    ).toBe("5-4TO");
+  });
+});
