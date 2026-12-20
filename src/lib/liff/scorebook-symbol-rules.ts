@@ -21,14 +21,16 @@ export type ScoreTeamNameDisplayMode = "organization" | "squad";
 
 export type CellGridStyle = "quadrant" | "quadrant_bso_grid" | "simple_diamond";
 export type LineupColumnStyle = "classic_three_row" | "compact_order_first";
-export type OutMarkStyle = "roman" | "circled";
+export type OutMarkStyle = "roman" | "circled" | "plain_number";
 export type StrikeoutMarkStyle =
   | "k_called_reverse"
   | "k_called_so_swing"
+  | "so_swing_k_called_reverse"
   | "k_called_circle"
   | "k_only"
-  | "so";
-export type WalkHbpMarkStyle = "b_db" | "bb_hbp" | "kanji";
+  | "so"
+  | "kanji_sanshin";
+export type WalkHbpMarkStyle = "b_db" | "b_d" | "bb_hbp" | "kanji";
 export type HitLineStyle =
   | "red_edge_infield_arc"
   | "quadrant_slash_hr_diamond"
@@ -43,8 +45,10 @@ export type ForceOutMarkStyle = "standard_to" | "base_letter_abch";
 export type RunMarkStyle =
   | "red_dot"
   | "earned_filled_unearned_open"
+  | "diamond_fill"
   | "double_circle"
   | "kanji_toku";
+export type ResidualMarkStyle = "cursive_l" | "upper_l" | "kanji_zan" | "none";
 export type RbiMarkStyle = "hidden" | "red_dots" | "black_dots";
 export type PitchMarkStyle =
   | "waseda_symbols"
@@ -113,6 +117,7 @@ export interface ScorebookSymbolRules {
   runnerOutLine: RunnerOutLineStyle;
   forceOutMark: ForceOutMarkStyle;
   runMark: RunMarkStyle;
+  residualMark: ResidualMarkStyle;
   drivingOrderMark: DrivingOrderMarkStyle;
   rbiMark: RbiMarkStyle;
   pitchMark: PitchMarkStyle;
@@ -188,6 +193,7 @@ export const STANDARD_SCOREBOOK_SYMBOL_RULES: ScorebookSymbolRules = {
   runnerOutLine: "t_stop",
   forceOutMark: "standard_to",
   runMark: "red_dot",
+  residualMark: "cursive_l",
   drivingOrderMark: "paren",
   rbiMark: "red_dots",
   pitchMark: "waseda_symbols",
@@ -221,6 +227,7 @@ export const SENIOR_CHART_SCOREBOOK_SYMBOL_RULES: ScorebookSymbolRules = {
   runnerOutLine: "dotted_only",
   forceOutMark: "base_letter_abch",
   runMark: "earned_filled_unearned_open",
+  residualMark: "cursive_l",
   drivingOrderMark: "paren",
   rbiMark: "hidden",
   pitchMark: "cross_swing",
@@ -290,6 +297,7 @@ export const SCOREBOOK_SYMBOL_PRESETS: readonly ScorebookSymbolPreset[] = [
       runnerOutLine: "dotted_only",
       forceOutMark: "standard_to",
       runMark: "red_dot",
+      residualMark: "cursive_l",
       drivingOrderMark: "circled",
       rbiMark: "hidden",
       pitchMark: "cross_swing",
@@ -322,6 +330,7 @@ export const SCOREBOOK_SYMBOL_PRESETS: readonly ScorebookSymbolPreset[] = [
       runnerOutLine: "t_stop",
       forceOutMark: "standard_to",
       runMark: "double_circle",
+      residualMark: "upper_l",
       drivingOrderMark: "paren",
       rbiMark: "red_dots",
       pitchMark: "numbered_bs",
@@ -354,6 +363,7 @@ export const SCOREBOOK_SYMBOL_PRESETS: readonly ScorebookSymbolPreset[] = [
       runnerOutLine: "t_stop",
       forceOutMark: "standard_to",
       runMark: "kanji_toku",
+      residualMark: "kanji_zan",
       drivingOrderMark: "paren",
       rbiMark: "black_dots",
       pitchMark: "slash_swing",
@@ -419,6 +429,11 @@ export const SYMBOL_RULE_FIELD_CONFIGS = {
     options: [
       { value: "roman", label: "ローマ数字（Ⅰ・Ⅱ・Ⅲ）", sample: "Ⅰ・Ⅱ・Ⅲ" },
       { value: "circled", label: "丸数字（①・②・③）", sample: "①・②・③" },
+      {
+        value: "plain_number",
+        label: "シンプル数字（1・2・3）",
+        sample: "1・2・3",
+      },
     ] satisfies ReadonlyArray<SymbolRuleFieldOption<OutMarkStyle>>,
   },
   strikeout: {
@@ -430,6 +445,11 @@ export const SYMBOL_RULE_FIELD_CONFIGS = {
         sample: "見逃 K / 空振 SO / 振逃 反転K",
       },
       {
+        value: "so_swing_k_called_reverse",
+        label: "空振 SO・見逃 反転K（ꓘ）",
+        sample: "空振 SO / 見逃 反転K",
+      },
+      {
         value: "k_called_reverse",
         label: "空振K・見逃は反転K",
         sample: "空振 K / 見逃 反転K",
@@ -439,6 +459,11 @@ export const SYMBOL_RULE_FIELD_CONFIGS = {
         label: "空振K・見逃は丸囲みⓀ",
         sample: "空振 K / 見逃 Ⓚ",
       },
+      {
+        value: "kanji_sanshin",
+        label: "漢字表記（空振 三 / 見逃 見三）",
+        sample: "空振 三 / 見逃 見三 / 振逃 振逃",
+      },
       { value: "k_only", label: "すべて K に統一", sample: "見逃・空振とも K" },
       { value: "so", label: "すべて SO に統一", sample: "見逃・空振とも SO" },
     ] satisfies ReadonlyArray<SymbolRuleFieldOption<StrikeoutMarkStyle>>,
@@ -447,6 +472,11 @@ export const SYMBOL_RULE_FIELD_CONFIGS = {
     title: "四球・死球・敬遠",
     options: [
       { value: "b_db", label: "B / DB 表記", sample: "四球 B・死球 DB・敬遠 IB" },
+      {
+        value: "b_d",
+        label: "B / D 表記（死球1文字）",
+        sample: "四球 B・死球 D・敬遠 IB",
+      },
       {
         value: "bb_hbp",
         label: "BB / HBP 表記",
@@ -564,6 +594,11 @@ export const SYMBOL_RULE_FIELD_CONFIGS = {
         sample: "自責点 ● と 非自責点 ○ を使い分け",
       },
       {
+        value: "diamond_fill",
+        label: "自責＝塗りダイヤ ◆ ／ 非自責＝白ダイヤ ◇",
+        sample: "中央に自責 ◆・非自責 ◇ を記載",
+      },
+      {
         value: "red_dot",
         label: "すべて塗り赤丸 ● に統一",
         sample: "自責・非自責を区別せず中央 ●",
@@ -575,6 +610,31 @@ export const SYMBOL_RULE_FIELD_CONFIGS = {
         sample: "中央に丸得マーク",
       },
     ] satisfies ReadonlyArray<SymbolRuleFieldOption<RunMarkStyle>>,
+  },
+  residualMark: {
+    title: "残塁マークの表記",
+    options: [
+      {
+        value: "cursive_l",
+        label: "筆記体（ℓ）",
+        sample: "中央に ℓ を記載",
+      },
+      {
+        value: "upper_l",
+        label: "大文字（L）",
+        sample: "中央に L を記載",
+      },
+      {
+        value: "kanji_zan",
+        label: "漢字（残）",
+        sample: "中央に 残 を記載",
+      },
+      {
+        value: "none",
+        label: "記載しない（無印）",
+        sample: "残塁マークを記載しない",
+      },
+    ] satisfies ReadonlyArray<SymbolRuleFieldOption<ResidualMarkStyle>>,
   },
   drivingOrderMark: {
     title: "本塁生還・進塁時の打順番号表記（(1) / ①）",
@@ -929,6 +989,7 @@ export function sanitizeScorebookSymbolRules(
   if (!raw || typeof raw !== "object") {
     return {
       ...fallback,
+      residualMark: fallback.residualMark ?? "cursive_l",
       scoreTeamNameMode: fallback.scoreTeamNameMode ?? "organization",
       practiceMatchLabel: sanitizePracticeMatchLabel(
         fallback.practiceMatchLabel,
@@ -951,13 +1012,29 @@ export function sanitizeScorebookSymbolRules(
       ["classic_three_row", "compact_order_first"],
       fallback.lineupStyle
     ),
-    outMark: isOneOf(obj.outMark, ["roman", "circled"], fallback.outMark),
+    outMark: isOneOf(
+      obj.outMark,
+      ["roman", "circled", "plain_number"],
+      fallback.outMark
+    ),
     strikeout: isOneOf(
       obj.strikeout,
-      ["k_called_so_swing", "k_called_reverse", "k_called_circle", "k_only", "so"],
+      [
+        "k_called_so_swing",
+        "so_swing_k_called_reverse",
+        "k_called_reverse",
+        "k_called_circle",
+        "kanji_sanshin",
+        "k_only",
+        "so",
+      ],
       fallback.strikeout
     ),
-    walkHbp: isOneOf(obj.walkHbp, ["b_db", "bb_hbp", "kanji"], fallback.walkHbp),
+    walkHbp: isOneOf(
+      obj.walkHbp,
+      ["b_db", "b_d", "bb_hbp", "kanji"],
+      fallback.walkHbp
+    ),
     hitLine: isOneOf(
       obj.hitLine,
       [
@@ -992,8 +1069,19 @@ export function sanitizeScorebookSymbolRules(
     ),
     runMark: isOneOf(
       obj.runMark,
-      ["earned_filled_unearned_open", "red_dot", "double_circle", "kanji_toku"],
+      [
+        "earned_filled_unearned_open",
+        "diamond_fill",
+        "red_dot",
+        "double_circle",
+        "kanji_toku",
+      ],
       fallback.runMark
+    ),
+    residualMark: isOneOf(
+      obj.residualMark,
+      ["cursive_l", "upper_l", "kanji_zan", "none"],
+      fallback.residualMark ?? "cursive_l"
     ),
     drivingOrderMark: isOneOf(
       obj.drivingOrderMark,
@@ -1257,15 +1345,25 @@ export function summarizeSymbolRulesBadges(
       ? "シンプル選手欄"
       : "3段フル選手欄"
   );
-  badges.push(rules.outMark === "circled" ? "①②③アウト" : "ⅠⅡⅢアウト");
+  badges.push(
+    rules.outMark === "circled"
+      ? "①②③アウト"
+      : rules.outMark === "plain_number"
+      ? "1/2/3"
+      : "ⅠⅡⅢアウト"
+  );
   if (rules.strikeout === "k_called_so_swing") badges.push("見逃K・空振SO・振逃ꓘ");
-  else if (rules.strikeout === "k_called_reverse") badges.push("見逃し反転K");
+  else if (rules.strikeout === "so_swing_k_called_reverse") {
+    badges.push("空振SO・見逃反転K");
+  } else if (rules.strikeout === "k_called_reverse") badges.push("見逃し反転K");
   else if (rules.strikeout === "k_called_circle") badges.push("見逃しⓀ");
+  else if (rules.strikeout === "kanji_sanshin") badges.push("三 / 見三");
   else if (rules.strikeout === "so") badges.push("三振SO");
   else badges.push("三振K統一");
 
   if (rules.walkHbp === "bb_hbp") badges.push("BB/HBP");
   else if (rules.walkHbp === "kanji") badges.push("四/死");
+  else if (rules.walkHbp === "b_d") badges.push("B / D");
   else badges.push("B/DB");
 
   if (rules.buntMark === "square_sac_triangle_sf_bh") {
@@ -1332,6 +1430,15 @@ export function summarizeSymbolRulesBadges(
   }
   if (rules.runMark === "earned_filled_unearned_open") {
     badges.push("自責●/非自責○");
+  } else if (rules.runMark === "diamond_fill") {
+    badges.push("自責◆/非自責◇");
+  }
+  if (rules.residualMark === "upper_l") {
+    badges.push("残塁L");
+  } else if (rules.residualMark === "kanji_zan") {
+    badges.push("残塁残");
+  } else if (rules.residualMark === "none") {
+    badges.push("残塁無印");
   }
   if (rules.drivingOrderMark === "circled") {
     badges.push("①②③進塁/生還打順");
@@ -1467,6 +1574,9 @@ export function formatOutOrdinalText(
 ): string {
   if (rules.outMark === "circled") {
     return outOrdinal === 1 ? "①" : outOrdinal === 2 ? "②" : "③";
+  }
+  if (rules.outMark === "plain_number") {
+    return String(outOrdinal);
   }
   return outOrdinal === 1 ? "Ⅰ" : outOrdinal === 2 ? "Ⅱ" : "Ⅲ";
 }
@@ -2090,6 +2200,8 @@ export function formatAtBatPlayNotation(
         ? "HBP"
         : rules.walkHbp === "kanji"
         ? "死"
+        : rules.walkHbp === "b_d"
+        ? "D"
         : "DB";
     return { mainText: text, decorator: "none", isRedInk: false };
   }
@@ -2164,6 +2276,43 @@ export function formatAtBatPlayNotation(
         : isThreeBunt
         ? "3B"
         : undefined;
+
+    if (rules.strikeout === "so_swing_k_called_reverse") {
+      if (called) {
+        return {
+          mainText: "K",
+          subText: dtsSub,
+          decorator: "reverse_k",
+          isRedInk: false,
+        };
+      }
+      return {
+        mainText: "SO",
+        subText: dtsSub,
+        decorator: "none",
+        isRedInk: false,
+      };
+    }
+
+    if (rules.strikeout === "kanji_sanshin") {
+      if (
+        rc === "dropped_third_strike" ||
+        rc === "dropped_third_strike_out"
+      ) {
+        return {
+          mainText: "振逃",
+          subText: dtsSub,
+          decorator: "none",
+          isRedInk: false,
+        };
+      }
+      return {
+        mainText: called ? "見三" : "三",
+        subText: isThreeBunt ? "3B" : undefined,
+        decorator: "none",
+        isRedInk: false,
+      };
+    }
 
     if (
       rules.strikeout === "so" ||

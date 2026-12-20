@@ -1015,6 +1015,30 @@ export const ScorebookRuleOptionMiniPreview = React.memo(
           );
         }
 
+        case "residualMark": {
+          const res1Segs = makeEmptySegments();
+          res1Segs[1] = makeSegment(1, "safe", "walk");
+          const res1Cell = makeSampleCell("opt-residual-1b", {
+            isResidual: true,
+            residualBase: "1B",
+            segments: res1Segs,
+            atBatSeed: { resultCode: "walk", resultLabel: "四球" },
+          });
+
+          const res3Segs = makeHitSegments(3);
+          const res3Cell = makeSampleCell("opt-residual-3b", {
+            isResidual: true,
+            residualBase: "3B",
+            segments: res3Segs,
+            atBatSeed: { resultCode: "triple", battedDirection: "9" },
+          });
+
+          return renderDiamondStripSvg([res1Cell, res3Cell], previewRules, [
+            "残塁（1塁）",
+            "残塁（3塁）",
+          ]);
+        }
+
         case "drivingOrderMark": {
           const homeInSegs = makeEmptySegments();
           homeInSegs[1] = makeSegment(1, "safe", "walk");

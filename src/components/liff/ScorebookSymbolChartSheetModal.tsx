@@ -351,7 +351,8 @@ function buildChartColumns(
     {
       lines: [
         "得点",
-        rules.runMark === "earned_filled_unearned_open"
+        rules.runMark === "earned_filled_unearned_open" ||
+        rules.runMark === "diamond_fill"
           ? "(非自責点)"
           : "(非自責・共通)",
       ],

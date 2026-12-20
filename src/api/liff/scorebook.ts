@@ -507,29 +507,58 @@ export function formatTeamSymbolRulesForAiPrompt(
         : "三振3ストライク目・四球4ボール目まで左BSO欄に記載されます。";
   lines.push(`・決定球（三振・四球最終球）の左BSO欄表示: ${finalPitchBsoDesc}`);
 
-  // 3. アウト・三振・四死球
+  // 3. アウト・三振・四死球・得点・残塁
   lines.push(
     `・中央アウトカウント表記: ${
       rules.outMark === "circled"
         ? "丸数字『①・②・③』が主表記"
-        : "ローマ数字『Ⅰ・Ⅱ・Ⅲ』が主表記"
+        : rules.outMark === "plain_number"
+          ? "シンプル数字『1・2・3』が主表記"
+          : "ローマ数字『Ⅰ・Ⅱ・Ⅲ』が主表記"
     }（※その打席自身の増加アウト数 o は単一アウトなら必ず 1）`
   );
   const soDesc =
     rules.strikeout === "k_called_so_swing"
       ? "見逃し三振＝『K』、空振り三振＝『SO』"
-      : rules.strikeout === "so"
-        ? "三振＝『SO』表記"
-        : rules.strikeout === "k_called_circle"
-          ? "見逃し三振＝丸囲み『Ⓚ』、空振り三振＝『K』"
-          : "三振＝『K』（見逃しは反転KまたはK）";
+      : rules.strikeout === "so_swing_k_called_reverse"
+        ? "空振り三振＝『SO』、見逃し三振＝左右反転K『ꓘ』"
+        : rules.strikeout === "kanji_sanshin"
+          ? "空振り三振＝『三』、見逃し三振＝『見三』、振り逃げ＝『振逃』"
+          : rules.strikeout === "so"
+            ? "三振＝『SO』表記"
+            : rules.strikeout === "k_called_circle"
+              ? "見逃し三振＝丸囲み『Ⓚ』、空振り三振＝『K』"
+              : "三振＝『K』（見逃しは反転KまたはK）";
   const bbDesc =
     rules.walkHbp === "bb_hbp"
       ? "四球＝『BB』、死球＝『HBP』"
-      : rules.walkHbp === "kanji"
-        ? "四球＝『四球』、死球＝『死球』"
-        : "四球＝『B』、死球＝『DB』（※単独DBを併殺DPと誤読厳禁）";
+      : rules.walkHbp === "b_d"
+        ? "四球＝『B』、死球＝『D』、敬遠＝『IB』"
+        : rules.walkHbp === "kanji"
+          ? "四球＝『四球』、死球＝『死球』"
+          : "四球＝『B』、死球＝『DB』（※単独DBを併殺DPと誤読厳禁）";
   lines.push(`・三振＆四死球表記: ${soDesc} ／ ${bbDesc}`);
+  const runDesc =
+    rules.runMark === "diamond_fill"
+      ? "自責点＝塗りダイヤ『◆』、非自責点＝白ダイヤ『◇』"
+      : rules.runMark === "earned_filled_unearned_open"
+        ? "自責点＝塗り丸『●』、非自責点＝白抜き丸『○』"
+        : rules.runMark === "double_circle"
+          ? "得点＝二重丸『◎』"
+          : rules.runMark === "kanji_toku"
+            ? "得点＝丸囲み『得』"
+            : "得点＝塗り赤丸『●』";
+  const residualDesc =
+    rules.residualMark === "upper_l"
+      ? "残塁＝中央大文字『L』"
+      : rules.residualMark === "kanji_zan"
+        ? "残塁＝中央漢字『残』"
+        : rules.residualMark === "none"
+          ? "残塁マーク＝記載なし（無印）"
+          : "残塁＝中央筆記体『ℓ』";
+  lines.push(
+    `・得点＆残塁マーク: ${runDesc} ／ ${residualDesc}（中央の『ℓ / L / 残』は残塁マークでありアウトや失策ではないこと）`
+  );
 
   // 4. 安打線・進塁線の流儀（点線維持式か実線なぞり式か！）
   const hitStyleDesc =
@@ -2016,9 +2045,9 @@ liffScorebookRouter.post("/extract-symbol-rules", async (c) => {
   "cellStyle": "quadrant" | "quadrant_bso_grid" | "simple_diamond", // マス枠線: 中央小ダイヤから上下左右へ十字点線が伸びBSO欄が空欄なら "quadrant"、十字4分割で左BSO欄に横仕切り線があれば "quadrant_bso_grid"、十字点線なしの大きなダイヤのみなら "simple_diamond"（不明なら "quadrant"）
   "lineupStyle": "classic_three_row" | "compact_order_first", // 選手欄様式: 先発・守備位置｜打順(1/11/21)｜左○｜選手名｜背番号 の3段フル様式なら "classic_three_row"、順｜守備｜背番｜選手名 のシンプル式なら "compact_order_first"（不明なら "classic_three_row"）
   "pinchHitterMark": "red_wave_name" | "waseda_diamond_pr" | "left_wave_only" | "cell_badge" | "lineup_only", // 代打・代走・守備交代マーク: 代打はマス左外・代走/守備交代はマス右内に赤縦波線を引き縦書き選手名を添えるなら "red_wave_name"、代走を出塁した塁間の赤波線＋氏名で書く早稲田式なら "waseda_diamond_pr"、赤縦波線のみなら "left_wave_only"、PH/PR/交バッジなら "cell_badge"、左選手欄のみ記録なら "lineup_only"（不明なら "red_wave_name"）
-  "outMark": "roman" | "circled", // アウト記号: Ⅰ・Ⅱ・Ⅲ なら "roman"、①・②・③ なら "circled"
-  "strikeout": "k_called_so_swing" | "k_called_reverse" | "k_called_circle" | "k_only" | "so", // 三振: 見逃しが通常K・空振りがSO・振逃げが左右反転K(ꓘ)なら "k_called_so_swing"、見逃しが左右反転K(ꓘ)で空振りがKなら "k_called_reverse"、丸囲みⓀなら "k_called_circle"、区別なしKなら "k_only"、すべてSO表記なら "so"
-  "walkHbp": "b_db" | "bb_hbp" | "kanji", // 四死球: B/DBなら "b_db"、BB/HBPなら "bb_hbp"、四/死なら "kanji"
+  "outMark": "roman" | "circled" | "plain_number", // アウト記号: Ⅰ・Ⅱ・Ⅲ なら "roman"、①・②・③ なら "circled"、丸なしのシンプル数字 1・2・3 なら "plain_number"
+  "strikeout": "k_called_so_swing" | "so_swing_k_called_reverse" | "k_called_reverse" | "k_called_circle" | "kanji_sanshin" | "k_only" | "so", // 三振: 見逃しが通常K・空振りがSO・振逃げが左右反転K(ꓘ)なら "k_called_so_swing"、空振りがSOで見逃しが左右反転K(ꓘ)なら "so_swing_k_called_reverse"、見逃しが左右反転K(ꓘ)で空振りがKなら "k_called_reverse"、丸囲みⓀなら "k_called_circle"、空振り三・見逃し見三・振逃なら "kanji_sanshin"、区別なしKなら "k_only"、すべてSO表記なら "so"
+  "walkHbp": "b_db" | "b_d" | "bb_hbp" | "kanji", // 四死球: B/DBなら "b_db"、B/D(死球1文字)なら "b_d"、BB/HBPなら "bb_hbp"、四/死なら "kanji"
   "buntMark": "square_sac_triangle_sf_bh" | "square_all_bh" | "square_sac" | "diamond_sac" | "b_prefix", // バント・犠飛表記: 犠打が四角囲み□[1-3]＋犠飛が三角囲み△8＋バント安打BH5なら "square_sac_triangle_sf_bh"、犠打もバント凡退も四角囲み□[5-3]＋BH5なら "square_all_bh"、犠打のみ四角囲み□[1-3]なら "square_sac"、早稲田式の菱形囲み◇1-3なら "diamond_sac"、B1-3/BH5のB添字式なら "b_prefix"
   "doublePlayMark": "bracket_dp" | "dp_only" | "wavy_link" | "chain_only", // 併殺打(DP)表記: アウトになった縦2マスの右側内を上部〜下部まで『 ] 』括弧で括り1・2マス間にDPを添えるなら "bracket_dp"、括弧なしでDP添字のみなら "dp_only"、縦波線で2マスを結ぶ早稲田式なら "wavy_link"、6-4-3等の送球番号のみなら "chain_only"（不明なら "bracket_dp"）
   "buntPitchMark": "v_dot_circle_dot" | "filled_triangle" | "inv_triangle_diamond" | "same_as_normal", // BSOバント球記号: バントファウルがVの中に・(V̇)＆バント空振りが○の中に・(⊙)なら "v_dot_circle_dot"、黒塗り三角▲なら "filled_triangle"、逆三角▽/ダイヤ◇なら "inv_triangle_diamond"、通常球と同じ記号なら "same_as_normal"
@@ -2027,7 +2056,8 @@ liffScorebookRouter.post("/extract-symbol-rules", async (c) => {
   "passThroughMark": "blank" | "arrow", // 一気進塁の通過塁表記: 2塁→本塁の3塁側や1塁→3塁の2塁側を空白にするなら "blank"、進行矢印（↖・↙）を書くなら "arrow"（不明なら "blank"）
   "runnerOutLine": "dotted_only" | "quadrant_arrow" | "t_stop", // 走塁死・封殺時のひし形ライン: 線を描かず点線のまま中央アウトと記号のみなら "dotted_only"、ひし形は点線のまま外側に進行方向の矢印＋T.O/CS等を添える方式なら "quadrant_arrow"、塁間途中で切って先端に垂直の止め線（━━┫）を描く早稲田式なら "t_stop"
   "forceOutMark": "base_letter_abch" | "standard_to", // ベースアウト・タッチアウト表記: 1塁=1A・2塁=6B・3塁=5C・本塁=2Hのように塁アルファベット(A/B/C/H)を使いタッチアウトを3TO/1-3TOと書くなら "base_letter_abch"、T.OやFCで統一する標準式なら "standard_to"
-  "runMark": "earned_filled_unearned_open" | "red_dot" | "double_circle" | "kanji_toku", // 得点マーク: 自責点を塗り丸●・非自責点を白抜き丸○で区別するなら "earned_filled_unearned_open"、すべて中央塗り丸●なら "red_dot"、二重丸◎なら "double_circle"、丸得なら "kanji_toku"
+  "runMark": "earned_filled_unearned_open" | "diamond_fill" | "red_dot" | "double_circle" | "kanji_toku", // 得点マーク: 自責点を塗り丸●・非自責点を白抜き丸○で区別するなら "earned_filled_unearned_open"、自責点を塗りダイヤ◆・非自責点を白ダイヤ◇で区別するなら "diamond_fill"、すべて中央塗り丸●なら "red_dot"、二重丸◎なら "double_circle"、丸得なら "kanji_toku"
+  "residualMark": "cursive_l" | "upper_l" | "kanji_zan" | "none", // 残塁マーク: 中央筆記体 ℓ なら "cursive_l"、大文字 L なら "upper_l"、漢字『残』なら "kanji_zan"、記載しないなら "none"（不明なら "cursive_l"）
   "drivingOrderMark": "paren" | "circled" | "home_circled_other_paren", // 本塁生還・進塁時の打順番号表記: 後続打者による進塁・生還打順を (1)(2)(3) のカッコ数字で書くなら "paren"、すべて ①②③ の丸数字で書くなら "circled"、3塁→本塁の生還時のみ ①②③ の丸数字で2・3塁進塁は (1)(2) なら "home_circled_other_paren"（不明なら "paren"）
   "rbiMark": "hidden" | "red_dots" | "black_dots", // 打点(RBI)マーク: 打席マス右上に打点ドットを打たない方式なら "hidden"、右上に打点数分の赤点(●・●●)を打つ早稲田式なら "red_dots"、黒点(・/・・)なら "black_dots"
   "pitchMark": "waseda_symbols" | "cross_swing" | "cross_dot_swing" | "slash_swing" | "numbered_bs", // 投球BSO: ○見逃/●空振/ーB/△F なら "waseda_symbols"、○見逃/×空振/ーB(横棒ボール) なら "cross_swing"、○見逃/×空振/・B(点・黒点ボール) なら "cross_dot_swing"、○見逃/／空振 なら "slash_swing"、B/S欄に投球番号1,2,3を書く方式なら "numbered_bs"
@@ -2037,7 +2067,7 @@ liffScorebookRouter.post("/extract-symbol-rules", async (c) => {
   "advanceError": "senior_chart" | "english" | "kanji", // 盗塁・失策・妨害等の略号: 捕球エラーE6/送球エラー6E・野選4FC・打撃妨害2IF・走塁妨害OB6・守備妨害IP・盗塁S′/DSなら "senior_chart"、S/WP/PB/6E/FCなら "english"、盗/暴/捕/6失なら "kanji"
   "positionLabel": "kanji" | "number" | "english", // 守備位置表記: 投・捕・遊なら "kanji"、1〜9なら "number"、P/C/SSなら "english"
   "inningEndMark": "red_double_slash" | "black_double_slash" | "single_slash" | "bottom_double_line" | "none", // イニング終了（チェンジ）表記: マス右下角に赤の二重斜線なら "red_double_slash"、黒の二重斜線なら "black_double_slash"、一重斜線なら "single_slash"、マス下辺に二重横線なら "bottom_double_line"、線を引かないなら "none"
-  "customNote": "上記21項目に含まれないチーム独自の特別ルール（例: 臨時代走はTR表記 等）が画像内に明記されている場合のみ50文字以内で記載。早見表の表題やチーム名、『〇〇早見表に基づく表記ルール』のような説明文は絶対に入れず、特記事項がなければ必ず空文字 \"\" にすること",
+  "customNote": "上記項目に含まれないチーム独自の特別ルール（例: 臨時代走はTR表記 等）が画像内に明記されている場合のみ50文字以内で記載。早見表の表題やチーム名、『〇〇早見表に基づく表記ルール』のような説明文は絶対に入れず、特記事項がなければ必ず空文字 \"\" にすること",
   "summary": "読み取った記号ルールの特徴を日本語1文（60文字以内）で要約"
 }`;
 

@@ -1411,6 +1411,28 @@ function renderCenterStatus(
       }
       return <circle cx={cx} cy={cy} r={compact ? 6.8 : 7.5} fill={runColor} />;
     }
+    if (rules.runMark === "diamond_fill") {
+      const r = compact ? 7.0 : 7.8;
+      const diamondPoints = `${cx},${cy - r} ${cx + r},${cy} ${cx},${cy + r} ${cx - r},${cy}`;
+      if (cell.isUnearnedRun) {
+        return (
+          <polygon
+            points={diamondPoints}
+            fill={COLOR_PAPER}
+            stroke={runColor}
+            strokeWidth={1.9}
+          />
+        );
+      }
+      return (
+        <polygon
+          points={diamondPoints}
+          fill={runColor}
+          stroke={runColor}
+          strokeWidth={1.2}
+        />
+      );
+    }
     if (rules.runMark === "double_circle") {
       return (
         <g>
@@ -1534,7 +1556,7 @@ function renderCenterStatus(
       <text
         x={cx}
         y={cy + 4.3}
-        fontSize={compact ? 12.2 : 13.0}
+        fontSize={compact ? 11.4 : 12.4}
         fontWeight={900}
         textAnchor="middle"
         fill={COLOR_INK}
@@ -1546,6 +1568,40 @@ function renderCenterStatus(
   }
 
   if (cell.isResidual) {
+    const residualStyle = rules.residualMark ?? "cursive_l";
+    if (residualStyle === "none") {
+      return null;
+    }
+    if (residualStyle === "upper_l") {
+      return (
+        <text
+          x={cx}
+          y={cy + 4}
+          fontSize={compact ? 11.4 : 12.2}
+          fontWeight={700}
+          textAnchor="middle"
+          fill={COLOR_INK}
+          fontFamily={FONT_SANS}
+        >
+          L
+        </text>
+      );
+    }
+    if (residualStyle === "kanji_zan") {
+      return (
+        <text
+          x={cx}
+          y={cy + 3.8}
+          fontSize={compact ? 10.2 : 11.0}
+          fontWeight={700}
+          textAnchor="middle"
+          fill={COLOR_INK}
+          fontFamily={FONT_SANS}
+        >
+          残
+        </text>
+      );
+    }
     return (
       <text
         x={cx}
