@@ -26,7 +26,11 @@ export type HitZoneOption =
   | "line"
   | "gap_lc"
   | "gap_rc"
-  | "infield";
+  | "infield"
+  | "bloop"
+  | "ground_hit"
+  | "liner_hit"
+  | "fly_hit";
 
 export type FlyStyleOption = "fly" | "foul_fly" | "liner";
 
@@ -44,7 +48,7 @@ export type AssistTargetOption =
   | "touch_out"
   | "unassisted";
 
-export type ErrorStyleOption = "fielding" | "throwing";
+export type ErrorStyleOption = "fielding" | "throwing" | "receiving";
 
 export interface DefensivePositionDef {
   code: DefensivePosNumber;
@@ -78,6 +82,25 @@ export const DP_RELAY_PRESETS: readonly string[] = [
   "5-2-3",
   "6-3",
   "4-3",
+] as const;
+
+export const AERIAL_UNASSISTED_DP_PRESETS: readonly string[] = [
+  "8-6-2",
+  "9-4-5",
+  "7-6-2",
+  "3U",
+  "4U",
+  "6U",
+] as const;
+
+export const TP_RELAY_PRESETS: readonly string[] = [
+  "5-4-3",
+  "6-4-3",
+  "4-6-3",
+  "5-4-3-2",
+  "6-4-3-2",
+  "8-6-2",
+  "3U",
 ] as const;
 
 export function getDefensivePositionDef(
@@ -118,6 +141,8 @@ export interface ParsedFieldingMeta {
   flyStyle: FlyStyleOption;
   errorStyle: ErrorStyleOption;
   isBunt: boolean;
+  isRunningHr?: boolean;
+  isGroundRuleDouble?: boolean;
 }
 
 const JA_CHAR_TO_POS: ReadonlyArray<readonly [string, DefensivePosNumber]> = [
@@ -508,27 +533,20 @@ export function parseFieldingMeta(
   } else if (catchingErrorRelayMatch) {
     const thrower = catchingErrorRelayMatch[1];
     const receiver = catchingErrorRelayMatch[2] || catchingErrorRelayMatch[3];
-    if (label.includes("悪送球")) {
-      if (isValidPosDigit(thrower)) {
-        primaryPos = thrower;
-      }
-      if (
-        receiver === "1" ||
-        receiver === "2" ||
-        receiver === "3" ||
-        receiver === "4" ||
-        receiver === "5" ||
-        receiver === "6"
-      ) {
-        assistTargetPos = receiver;
-      }
-      errorStyle = "throwing";
-    } else {
-      if (isValidPosDigit(receiver)) {
-        primaryPos = receiver;
-      }
-      errorStyle = "fielding";
+    if (isValidPosDigit(thrower)) {
+      primaryPos = thrower;
     }
+    if (
+      receiver === "1" ||
+      receiver === "2" ||
+      receiver === "3" ||
+      receiver === "4" ||
+      receiver === "5" ||
+      receiver === "6"
+    ) {
+      assistTargetPos = receiver;
+    }
+    errorStyle = label.includes("悪送球") ? "throwing" : "receiving";
   }
 
   // 2.6. 野選＋送球先（FC6-2, FC5-2, FC4-6, 6FC-2 等）
@@ -732,8 +750,39 @@ export function parseFieldingMeta(
   }
 
   // 6. 打球ゾーン・飛球種別・エラー種別の推定
+  const isRunningHr =
+    resultCode === "home_run" &&
+    (label.includes("ランニング") || /^RH(?:[1-9]|7-8|8-9)?$/i.test(dir));
+  const isGroundRuleDouble =
+    resultCode === "double" &&
+    (label.includes("エンタイトル") || label.includes("認定二塁打"));
+
   if (hitZone !== "gap_lc" && hitZone !== "gap_rc") {
     if (
+      isHitCode &&
+      resultCode !== "home_run" &&
+      (label.includes("ポテン") || /^T[1-9]$/i.test(dir))
+    ) {
+      hitZone = "bloop";
+    } else if (
+      isHitCode &&
+      resultCode !== "home_run" &&
+      label.includes("ゴロ")
+    ) {
+      hitZone = "ground_hit";
+    } else if (
+      isHitCode &&
+      resultCode !== "home_run" &&
+      (label.includes("ライナー") || /直/.test(label))
+    ) {
+      hitZone = "liner_hit";
+    } else if (
+      isHitCode &&
+      resultCode !== "home_run" &&
+      label.includes("フライ")
+    ) {
+      hitZone = "fly_hit";
+    } else if (
       label.includes("内野安打") ||
       label.includes("内安") ||
       label.includes("強襲") ||
@@ -812,6 +861,8 @@ export function parseFieldingMeta(
     flyStyle,
     errorStyle,
     isBunt,
+    isRunningHr,
+    isGroundRuleDouble,
   };
 }
 
@@ -824,6 +875,8 @@ export interface ComposeFieldingParams {
   flyStyle?: FlyStyleOption;
   errorStyle?: ErrorStyleOption;
   isBunt?: boolean;
+  isRunningHr?: boolean;
+  isGroundRuleDouble?: boolean;
   fallbackLabel?: string;
 }
 
@@ -1002,6 +1055,18 @@ export function composeFieldingResult(params: ComposeFieldingParams): {
       if (zone === "gap_rc") {
         return { battedDirection: "8-9", resultLabel: "右中間安打" };
       }
+      if (zone === "bloop") {
+        return { battedDirection: `T${code}`, resultLabel: `${shortJa}ポテン安打` };
+      }
+      if (zone === "ground_hit") {
+        return { battedDirection: code, resultLabel: `${shortJa}ゴロ安打` };
+      }
+      if (zone === "liner_hit") {
+        return { battedDirection: code, resultLabel: `${shortJa}ライナー安打` };
+      }
+      if (zone === "fly_hit") {
+        return { battedDirection: code, resultLabel: `${shortJa}フライ安打` };
+      }
       const isInfieldHit =
         (!isOutfield && zone !== "line" && zone !== "over") ||
         zone === "infield";
@@ -1046,13 +1111,42 @@ export function composeFieldingResult(params: ComposeFieldingParams): {
 
     case "double":
     case "triple": {
-      const hitSuffix = resultCode === "double" ? "二塁打" : "三塁打";
+      const baseSuffix = resultCode === "double" ? "二塁打" : "三塁打";
+      const grPrefix =
+        resultCode === "double" && params.isGroundRuleDouble
+          ? "エンタイトル"
+          : "";
+      const hitSuffix = `${grPrefix}${baseSuffix}`;
       const zone = params.hitZone || (isOutfield ? "over" : "line");
       if (zone === "gap_lc") {
         return { battedDirection: "7-8", resultLabel: `左中間${hitSuffix}` };
       }
       if (zone === "gap_rc") {
         return { battedDirection: "8-9", resultLabel: `右中間${hitSuffix}` };
+      }
+      if (zone === "bloop") {
+        return {
+          battedDirection: `T${code}`,
+          resultLabel: `${shortJa}ポテン${hitSuffix}`,
+        };
+      }
+      if (zone === "ground_hit") {
+        return {
+          battedDirection: code,
+          resultLabel: `${shortJa}ゴロ${hitSuffix}`,
+        };
+      }
+      if (zone === "liner_hit") {
+        return {
+          battedDirection: code,
+          resultLabel: `${shortJa}ライナー${hitSuffix}`,
+        };
+      }
+      if (zone === "fly_hit") {
+        return {
+          battedDirection: code,
+          resultLabel: `${shortJa}フライ${hitSuffix}`,
+        };
       }
       if (!isOutfield) {
         return {
@@ -1080,17 +1174,30 @@ export function composeFieldingResult(params: ComposeFieldingParams): {
 
     case "home_run": {
       const zone = params.hitZone || "over";
+      const isRh = Boolean(params.isRunningHr) || zone === "infield" || !isOutfield;
+      if (isRh) {
+        if (zone === "gap_lc") {
+          return { battedDirection: "RH7-8", resultLabel: "左中間ランニング本塁打" };
+        }
+        if (zone === "gap_rc") {
+          return { battedDirection: "RH8-9", resultLabel: "右中間ランニング本塁打" };
+        }
+        if (zone === "line") {
+          return {
+            battedDirection: `RH${code}`,
+            resultLabel: `${shortJa}線ランニング本塁打`,
+          };
+        }
+        return {
+          battedDirection: `RH${code}`,
+          resultLabel: `ランニング本塁打 (${shortJa})`,
+        };
+      }
       if (zone === "gap_lc") {
         return { battedDirection: "7-8", resultLabel: "左中間本塁打" };
       }
       if (zone === "gap_rc") {
         return { battedDirection: "8-9", resultLabel: "右中間本塁打" };
-      }
-      if (zone === "infield" || !isOutfield) {
-        return {
-          battedDirection: code,
-          resultLabel: `ランニング本塁打 (${shortJa})`,
-        };
       }
       if (zone === "line") {
         return {
@@ -1278,7 +1385,17 @@ export function composeFieldingResult(params: ComposeFieldingParams): {
 
     case "double_play": {
       const relay = (params.dpRelay || "").trim() || getDefaultDpRelay(code);
-      const dpLabel = params.isBunt ? "バント併殺打" : "併殺打";
+      const dpLabel =
+        params.flyStyle === "liner"
+          ? "直併殺"
+          : params.flyStyle === "foul_fly"
+          ? "邪飛併殺"
+          : params.flyStyle === "fly" &&
+            (isOutfield || /[1-9]F-/.test(relay) || /F[1-9]-/.test(relay))
+          ? "飛併殺"
+          : params.isBunt
+          ? "バント併殺打"
+          : "併殺打";
       return {
         battedDirection: relay,
         resultLabel: `${shortJa}${dpLabel} (${relay})`,
@@ -1287,7 +1404,17 @@ export function composeFieldingResult(params: ComposeFieldingParams): {
 
     case "triple_play": {
       const relay = (params.dpRelay || "").trim() || `${code}-4-3`;
-      const tpLabel = params.isBunt ? "バント三重殺" : "三重殺";
+      const tpLabel =
+        params.flyStyle === "liner"
+          ? "直三重殺"
+          : params.flyStyle === "foul_fly"
+          ? "邪飛三重殺"
+          : params.flyStyle === "fly" &&
+            (isOutfield || /[1-9]F-/.test(relay) || /F[1-9]-/.test(relay))
+          ? "飛三重殺"
+          : params.isBunt
+          ? "バント三重殺"
+          : "三重殺";
       return {
         battedDirection: relay,
         resultLabel: `${shortJa}${tpLabel} (${relay})`,
@@ -1343,6 +1470,25 @@ export function composeFieldingResult(params: ComposeFieldingParams): {
 
     case "error": {
       const style = params.errorStyle || "fielding";
+      const buntPrefix = params.isBunt ? "バント" : "";
+      if (style === "receiving") {
+        const rawTarget = params.assistTargetPos;
+        const target =
+          rawTarget &&
+          rawTarget !== "unassisted" &&
+          rawTarget !== code &&
+          isValidPosDigit(rawTarget)
+            ? rawTarget
+            : code === "3"
+            ? "1"
+            : "3";
+        const targetDef = getDefensivePositionDef(target);
+        const dir = `${code}-E${target}`;
+        return {
+          battedDirection: dir,
+          resultLabel: `${buntPrefix}${targetDef?.shortJa ?? ""}捕球失策 (${dir})`,
+        };
+      }
       if (style === "throwing") {
         const target = params.assistTargetPos;
         if (
@@ -1354,24 +1500,25 @@ export function composeFieldingResult(params: ComposeFieldingParams): {
           const dir = `${code}E-${target}`;
           return {
             battedDirection: dir,
-            resultLabel: `${shortJa}悪送球 (${dir})`,
+            resultLabel: `${buntPrefix}${shortJa}悪送球 (${dir})`,
           };
         }
         const dir = `${code}E`;
         return {
           battedDirection: dir,
-          resultLabel: `${shortJa}悪送球 (${dir})`,
+          resultLabel: `${buntPrefix}${shortJa}悪送球 (${dir})`,
         };
       }
       const dir = `E${code}`;
       return {
         battedDirection: dir,
-        resultLabel: `${shortJa}失 (${dir})`,
+        resultLabel: `${buntPrefix}${shortJa}失 (${dir})`,
       };
     }
 
     case "fc": {
       const target = params.assistTargetPos;
+      const buntPrefix = params.isBunt ? "バント" : "";
       if (
         target &&
         target !== "unassisted" &&
@@ -1381,13 +1528,13 @@ export function composeFieldingResult(params: ComposeFieldingParams): {
         const dir = `FC${code}-${target}`;
         return {
           battedDirection: dir,
-          resultLabel: `${shortJa}野選 (${dir})`,
+          resultLabel: `${buntPrefix}${shortJa}野選 (${dir})`,
         };
       }
       const dir = `FC${code}`;
       return {
         battedDirection: dir,
-        resultLabel: `${shortJa}野選 (${dir})`,
+        resultLabel: `${buntPrefix}${shortJa}野選 (${dir})`,
       };
     }
 

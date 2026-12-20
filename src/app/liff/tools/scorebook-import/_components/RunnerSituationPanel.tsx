@@ -22,6 +22,7 @@ import {
   type ScorebookV2AtBat,
 } from "@/types/scorebook-v2";
 import {
+  applyBatterAdditionalStep,
   applyPrecedingRunnerAdditionalStep,
   applyPrecedingRunnerSelection,
   computeBasesAtInPlayFromAdvances,
@@ -31,7 +32,9 @@ import {
   formatOutsAndBasesLabel,
   formatRunnerBadgeName,
   isForceOutGroundout,
+  isPitchBoundPrePlayAdvance,
   isPrePlayAdvanceMethod,
+  removeBatterLastExtraStep,
   removePrecedingRunnerLastStep,
   sortAdvancesClosestToHomeFirst,
   sortPrecedingRunnersClosestToHomeFirst,
@@ -85,7 +88,7 @@ function sanitizeThrowChainDraft(
   return filtered
     .replace(/-{2,}/g, "-")
     .replace(/^-/, "")
-    .slice(0, 11);
+    .slice(0, 20);
 }
 
 function buildSuggestedThrowChains(params: {
@@ -870,6 +873,7 @@ export function AtBatModalRunnerEditor({
     useState<OccupiedBaseKey | null>(null);
   const [openExtraInPlayForBase, setOpenExtraInPlayForBase] =
     useState<OccupiedBaseKey | null>(null);
+  const [openBatterExtraTray, setOpenBatterExtraTray] = useState(false);
   const [pendingPrePlayPitchNumber, setPendingPrePlayPitchNumber] = useState<
     number | undefined
   >(undefined);
@@ -1163,6 +1167,10 @@ export function AtBatModalRunnerEditor({
 
     onUpdateAtBat((prev) => {
       const existingExtraId = batterSummary?.extraExplicitMove?.id;
+      const existingExtraIds = new Set(
+        (batterSummary?.extraExplicitMoves ?? []).map((m) => m.id)
+      );
+      if (existingExtraId) existingExtraIds.add(existingExtraId);
       const prevBatterTrimmed = prev.batterName.trim();
       const occupiedAtInit = Boolean(basesBefore[initialBase]);
       const preservedThrowChain =
@@ -1185,7 +1193,7 @@ export function AtBatModalRunnerEditor({
 
       const withoutBatterExtra = prev.advances.filter((a) => {
         if (a.from === "BAT") return false;
-        if (existingExtraId && a.id === existingExtraId) return false;
+        if (existingExtraIds.has(a.id)) return false;
         if (
           a.from === initialBase &&
           !isPrePlayAdvanceMethod(a.method) &&
@@ -1243,6 +1251,91 @@ export function AtBatModalRunnerEditor({
       ...cur,
       throwChain: nextChain,
     }));
+  };
+
+  const handleAddBatterExtraStep = (
+    targetBase: OccupiedBaseKey | "HP",
+    isOut: boolean,
+    method: AdvanceMethodCode
+  ) => {
+    if (!batterSummary) return;
+    onUpdateAtBat((prev) => {
+      const res = applyBatterAdditionalStep({
+        ab: prev,
+        summary: batterSummary,
+        outsBefore,
+        basesBefore,
+        targetBase,
+        isOut,
+        method,
+      });
+      return {
+        ...prev,
+        advances: res.advances,
+        outsInPlay: res.outsInPlay,
+        runsInPlay: res.runsInPlay,
+        rbi: res.rbi,
+        confidence: "high",
+      };
+    });
+    setOpenBatterExtraTray(false);
+  };
+
+  const handleRemoveBatterLastExtraStep = () => {
+    if (!batterSummary) return;
+    onUpdateAtBat((prev) => {
+      const res = removeBatterLastExtraStep({
+        ab: prev,
+        summary: batterSummary,
+        outsBefore,
+        basesBefore,
+      });
+      return {
+        ...prev,
+        advances: res.advances,
+        outsInPlay: res.outsInPlay,
+        runsInPlay: res.runsInPlay,
+        rbi: res.rbi,
+        confidence: "high",
+      };
+    });
+  };
+
+  const handleToggleHrAppealOut = () => {
+    onUpdateAtBat((prev) => {
+      const existing = prev.advances.find(
+        (a) => a.from === "BAT" && a.isOut && a.method === "appeal_out"
+      );
+      const nextAdvances = existing
+        ? prev.advances.filter((a) => a.id !== existing.id)
+        : sortAdvancesClosestToHomeFirst([
+            ...prev.advances,
+            {
+              id: crypto.randomUUID(),
+              runnerName: prev.batterName,
+              from: "BAT",
+              to: "HP",
+              method: "appeal_out",
+              isOut: true,
+              appealType: "missed_base_non_force",
+            },
+          ]);
+      const synced = computeSyncedStatsFromAdvances(
+        prev,
+        nextAdvances,
+        outsBefore,
+        basesBefore
+      );
+      return {
+        ...prev,
+        resultCode: synced.downgradedResultCode ?? prev.resultCode,
+        advances: nextAdvances,
+        outsInPlay: synced.outsInPlay,
+        runsInPlay: synced.runsInPlay,
+        rbi: synced.rbi,
+        confidence: "high",
+      };
+    });
   };
 
   const handleSetRunnerThrowChain = (
@@ -1548,7 +1641,14 @@ export function AtBatModalRunnerEditor({
   };
 
   const handleApplyTiebreakPreset = (
-    mode: "zero_out_12" | "one_out_loaded" | "clear"
+    mode:
+      | "zero_out_2"
+      | "zero_out_12"
+      | "zero_out_loaded"
+      | "one_out_12"
+      | "one_out_loaded"
+      | "two_out_loaded"
+      | "clear"
   ) => {
     onUpdateAtBat((prev) => {
       const nonTiebreakAdvances = prev.advances.filter(
@@ -1593,8 +1693,17 @@ export function AtBatModalRunnerEditor({
       }
 
       const targetBases: ReadonlyArray<OccupiedBaseKey> =
-        mode === "one_out_loaded" ? ["3B", "2B", "1B"] : ["2B", "1B"];
-      const initialOuts = mode === "one_out_loaded" ? 1 : undefined;
+        mode === "zero_out_2"
+          ? ["2B"]
+          : mode === "zero_out_12" || mode === "one_out_12"
+          ? ["2B", "1B"]
+          : ["3B", "2B", "1B"];
+      const initialOuts: 1 | 2 | undefined =
+        mode === "two_out_loaded"
+          ? 2
+          : mode === "one_out_12" || mode === "one_out_loaded"
+          ? 1
+          : undefined;
       const maxOrd = resolveEffectiveBattingCycleFromBatters(batters);
 
       const seededMap: BaseRunnerMap = {
@@ -1602,9 +1711,16 @@ export function AtBatModalRunnerEditor({
         "2B": null,
         "3B": null,
       };
-      const tiebreakRows: ScorebookV2Advance[] = targetBases.map((bKey) => {
+      const tiebreakRows: ScorebookV2Advance[] = targetBases.map((bKey, idx) => {
         const offsetBack: 1 | 2 | 3 =
-          bKey === "3B" ? 3 : bKey === "2B" ? 2 : 1;
+          mode === "zero_out_2"
+            ? 1
+            : bKey === "3B"
+            ? 3
+            : bKey === "2B"
+            ? 2
+            : 1;
+        void idx;
         const targetOrd =
           (((Math.max(1, prev.battingOrder || 1) - 1 - offsetBack) % maxOrd) +
             maxOrd) %
@@ -1648,6 +1764,72 @@ export function AtBatModalRunnerEditor({
       return {
         ...nextPrev,
         resultCode: synced.downgradedResultCode ?? prev.resultCode,
+        advances: nextAdvances,
+        outsInPlay: synced.outsInPlay,
+        runsInPlay: synced.runsInPlay,
+        rbi: synced.rbi,
+        confidence: "high",
+      };
+    });
+  };
+
+  const handleSetTiebreakInitialOuts = (outsVal: 0 | 1 | 2) => {
+    onUpdateAtBat((prev) => {
+      const nextOuts = outsVal === 0 ? undefined : outsVal;
+      const nextPrev: ScorebookV2AtBat = {
+        ...prev,
+        tiebreakInitialOuts: nextOuts,
+      };
+      const synced = computeSyncedStatsFromAdvances(
+        nextPrev,
+        prev.advances,
+        outsVal,
+        basesBefore
+      );
+      return {
+        ...nextPrev,
+        outsInPlay: synced.outsInPlay,
+        runsInPlay: synced.runsInPlay,
+        rbi: synced.rbi,
+      };
+    });
+  };
+
+  const handleApplyDoubleSteal = () => {
+    const activeRunners = precedingRunners.filter(
+      (pr) => !pr.isOutPrePlay && pr.baseAtInPlay && pr.baseAtInPlay !== "HP"
+    );
+    if (activeRunners.length < 2) return;
+    const sharedPitchNumber = atBat.pitches.some((p) => !isNonPitchMoundEvent(p))
+      ? 1
+      : 0;
+    onUpdateAtBat((prev) => {
+      const dsMoves: ScorebookV2Advance[] = activeRunners.map((pr) => {
+        const fromBase = pr.baseAtInPlay as OccupiedBaseKey;
+        const toBase: OccupiedBaseKey | "HP" =
+          fromBase === "1B" ? "2B" : fromBase === "2B" ? "3B" : "HP";
+        return {
+          id: crypto.randomUUID(),
+          runnerName: pr.runner.name,
+          from: fromBase,
+          to: toBase,
+          method: "steal",
+          isOut: false,
+          pitchNumber: sharedPitchNumber,
+        };
+      });
+      const nextAdvances = sortAdvancesClosestToHomeFirst([
+        ...prev.advances,
+        ...dsMoves,
+      ]);
+      const synced = computeSyncedStatsFromAdvances(
+        prev,
+        nextAdvances,
+        outsBefore,
+        basesBefore
+      );
+      return {
+        ...prev,
         advances: nextAdvances,
         outsInPlay: synced.outsInPlay,
         runsInPlay: synced.runsInPlay,
@@ -1719,16 +1901,31 @@ export function AtBatModalRunnerEditor({
     Boolean(atBat.tiebreakInitialOuts);
   const showTiebreakQuickBar =
     atBat.inning >= 2 && (isLeadOffOfHalfInning || hasActiveTiebreak);
+  const hasTiebreak1B = atBat.advances.some(
+    (a) => a.method === "tiebreak" && a.from === "1B"
+  );
+  const hasTiebreak2B = atBat.advances.some(
+    (a) => a.method === "tiebreak" && a.from === "2B"
+  );
+  const hasTiebreak3B = atBat.advances.some(
+    (a) => a.method === "tiebreak" && a.from === "3B"
+  );
+  const isZeroOut2Tiebreak =
+    !atBat.tiebreakInitialOuts && !hasTiebreak1B && hasTiebreak2B && !hasTiebreak3B;
   const isZeroOut12Tiebreak =
-    !atBat.tiebreakInitialOuts &&
-    atBat.advances.some((a) => a.method === "tiebreak" && a.from === "1B") &&
-    atBat.advances.some((a) => a.method === "tiebreak" && a.from === "2B") &&
-    !atBat.advances.some((a) => a.method === "tiebreak" && a.from === "3B");
+    !atBat.tiebreakInitialOuts && hasTiebreak1B && hasTiebreak2B && !hasTiebreak3B;
+  const isZeroOutLoadedTiebreak =
+    !atBat.tiebreakInitialOuts && hasTiebreak1B && hasTiebreak2B && hasTiebreak3B;
+  const isOneOut12Tiebreak =
+    atBat.tiebreakInitialOuts === 1 && hasTiebreak1B && hasTiebreak2B && !hasTiebreak3B;
   const isOneOutLoadedTiebreak =
-    atBat.tiebreakInitialOuts === 1 &&
-    atBat.advances.some((a) => a.method === "tiebreak" && a.from === "1B") &&
-    atBat.advances.some((a) => a.method === "tiebreak" && a.from === "2B") &&
-    atBat.advances.some((a) => a.method === "tiebreak" && a.from === "3B");
+    atBat.tiebreakInitialOuts === 1 && hasTiebreak1B && hasTiebreak2B && hasTiebreak3B;
+  const isTwoOutLoadedTiebreak =
+    atBat.tiebreakInitialOuts === 2 && hasTiebreak1B && hasTiebreak2B && hasTiebreak3B;
+  const canApplyDoubleSteal =
+    precedingRunners.filter(
+      (pr) => !pr.isOutPrePlay && pr.baseAtInPlay && pr.baseAtInPlay !== "HP"
+    ).length >= 2;
 
   return (
     <div className="p-3 rounded-2xl border border-border bg-card shadow-xs space-y-3 overflow-hidden">
@@ -1848,40 +2045,67 @@ export function AtBatModalRunnerEditor({
         </div>
       </div>
 
-      {/* 1-B. イニング先頭打者のタイブレーク1タップ初期配置バー（無死一・二塁 / 一死満塁 / 解除） */}
+      {/* 1-B. イニング先頭打者のタイブレーク1タップ初期配置バー（6パターン / 初期アウト数 / 解除） */}
       {showTiebreakQuickBar && (
-        <div className="p-2.5 rounded-xl bg-muted border border-border flex items-center justify-between gap-2 flex-wrap">
-          <div className="flex items-center gap-1.5">
-            <span className="px-1.5 py-0.5 rounded-md bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/35 text-[10px] font-black">
-              タイブレーク
-            </span>
-            <span className="text-[10px] font-bold text-muted-foreground">
-              前位打者を自動配置（自責点対象外）
-            </span>
+        <div className="p-2.5 rounded-xl bg-muted border border-border space-y-2">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-1.5">
+              <span className="px-1.5 py-0.5 rounded-md bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/35 text-[10px] font-black">
+                タイブレーク
+              </span>
+              <span className="text-[10px] font-bold text-muted-foreground">
+                前位打者を自動配置（自責点対象外）
+              </span>
+            </div>
+            {hasActiveTiebreak && (
+              <div className="flex items-center gap-1">
+                <span className="text-[9px] font-bold text-muted-foreground mr-0.5">
+                  開始アウト:
+                </span>
+                {([0, 1, 2] as const).map((oVal) => {
+                  const active = (atBat.tiebreakInitialOuts ?? 0) === oVal;
+                  return (
+                    <button
+                      key={`tb-out-${oVal}`}
+                      type="button"
+                      onClick={() => handleSetTiebreakInitialOuts(oVal)}
+                      className={`px-2 py-0.5 rounded-md border text-[10px] font-black transition-all cursor-pointer active:scale-95 ${
+                        active
+                          ? "bg-amber-600 text-white border-amber-600 shadow-2xs"
+                          : "bg-card hover:bg-accent text-foreground border-border"
+                      }`}
+                    >
+                      {oVal}死
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
           <div className="flex items-center gap-1.5 flex-wrap">
-            <button
-              type="button"
-              onClick={() => handleApplyTiebreakPreset("zero_out_12")}
-              className={`px-2.5 py-1 rounded-lg border text-[10px] font-black transition-all cursor-pointer active:scale-95 ${
-                isZeroOut12Tiebreak
-                  ? "bg-primary text-primary-foreground border-primary shadow-2xs"
-                  : "bg-card hover:bg-accent text-foreground border-border"
-              }`}
-            >
-              無死一・二塁
-            </button>
-            <button
-              type="button"
-              onClick={() => handleApplyTiebreakPreset("one_out_loaded")}
-              className={`px-2.5 py-1 rounded-lg border text-[10px] font-black transition-all cursor-pointer active:scale-95 ${
-                isOneOutLoadedTiebreak
-                  ? "bg-primary text-primary-foreground border-primary shadow-2xs"
-                  : "bg-card hover:bg-accent text-foreground border-border"
-              }`}
-            >
-              一死満塁
-            </button>
+            {(
+              [
+                { mode: "zero_out_2", label: "無死二塁", active: isZeroOut2Tiebreak },
+                { mode: "zero_out_12", label: "無死一・二塁", active: isZeroOut12Tiebreak },
+                { mode: "zero_out_loaded", label: "無死満塁", active: isZeroOutLoadedTiebreak },
+                { mode: "one_out_12", label: "一死一・二塁", active: isOneOut12Tiebreak },
+                { mode: "one_out_loaded", label: "一死満塁", active: isOneOutLoadedTiebreak },
+                { mode: "two_out_loaded", label: "二死満塁", active: isTwoOutLoadedTiebreak },
+              ] as const
+            ).map((preset) => (
+              <button
+                key={preset.mode}
+                type="button"
+                onClick={() => handleApplyTiebreakPreset(preset.mode)}
+                className={`px-2 py-1 rounded-lg border text-[10px] font-black transition-all cursor-pointer active:scale-95 ${
+                  preset.active
+                    ? "bg-primary text-primary-foreground border-primary shadow-2xs"
+                    : "bg-card hover:bg-accent text-foreground border-border"
+                }`}
+              >
+                {preset.label}
+              </button>
+            ))}
             {hasActiveTiebreak && (
               <button
                 type="button"
@@ -1902,15 +2126,26 @@ export function AtBatModalRunnerEditor({
             <span className="text-[11px] font-black text-foreground">
               塁上の走者ごとの結果（タップで進塁先・生還・アウトを指定）:
             </span>
-            {precedingRunners.length >= 2 && (
-              <span className="px-2 py-0.5 rounded-full bg-primary/10 border border-primary/25 text-primary text-[10px] font-black">
-                ホームに近い走者順（
-                {precedingRunners
-                  .map((r) => formatBaseJa(r.baseAtInPlay ?? r.startBase))
-                  .join(" ➔ ")}
-                ）
-              </span>
-            )}
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {canApplyDoubleSteal && (
+                <button
+                  type="button"
+                  onClick={handleApplyDoubleSteal}
+                  className="px-2 py-0.5 rounded-full bg-primary text-primary-foreground border border-primary text-[10px] font-black cursor-pointer active:scale-95 transition-all shadow-2xs"
+                >
+                  重盗（全走者1塁進塁）
+                </button>
+              )}
+              {precedingRunners.length >= 2 && (
+                <span className="px-2 py-0.5 rounded-full bg-primary/10 border border-primary/25 text-primary text-[10px] font-black">
+                  ホームに近い走者順（
+                  {precedingRunners
+                    .map((r) => formatBaseJa(r.baseAtInPlay ?? r.startBase))
+                    .join(" ➔ ")}
+                  ）
+                </span>
+              )}
+            </div>
           </div>
 
           {precedingRunners.map((pr, runnerIdx) => {
@@ -2686,158 +2921,218 @@ export function AtBatModalRunnerEditor({
                               }
                             />
                           )}
-                          {(pr.finalBase === "2B" || pr.finalBase === "3B") && (
-                            <div className="pt-0.5 space-y-1.5">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setOpenExtraInPlayForBase((prev) =>
-                                    prev === pr.startBase ? null : pr.startBase
-                                  )
-                                }
-                                className="w-full py-1.5 px-2.5 rounded-lg border border-dashed border-primary/50 bg-primary/5 text-[10px] font-black text-primary cursor-pointer"
-                              >
-                                {openExtraInPlayForBase === pr.startBase
-                                  ? "▲ 追加進塁メニューを閉じる"
-                                  : "＋ さらにこの打席内で追加進塁（悪送球・送球間・走塁死）"}
-                              </button>
-                              {openExtraInPlayForBase === pr.startBase && (
-                                <div className="p-2 rounded-xl border border-primary/25 bg-muted/70 flex flex-wrap gap-1.5">
-                                  {pr.finalBase === "2B" && (
-                                    <>
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          handleAddRunnerExtraInPlayStep(
-                                            pr,
-                                            "3B",
-                                            false,
-                                            "error"
-                                          )
-                                        }
-                                        className="px-2 py-1 rounded-lg border border-border bg-card text-[10px] font-black text-foreground cursor-pointer"
-                                      >
-                                        →3塁へ（悪送球）
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          handleAddRunnerExtraInPlayStep(
-                                            pr,
-                                            "HP",
-                                            false,
-                                            "error"
-                                          )
-                                        }
-                                        className="px-2 py-1 rounded-lg border border-rose-500/40 bg-rose-600 text-[10px] font-black text-white cursor-pointer"
-                                      >
-                                        →本塁生還（悪送球）
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          handleAddRunnerExtraInPlayStep(
-                                            pr,
-                                            "3B",
-                                            false,
-                                            "throw_advance"
-                                          )
-                                        }
-                                        className="px-2 py-1 rounded-lg border border-border bg-card text-[10px] font-black text-foreground cursor-pointer"
-                                      >
-                                        →3塁へ（送球間）
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          handleAddRunnerExtraInPlayStep(
-                                            pr,
-                                            "HP",
-                                            false,
-                                            "throw_advance"
-                                          )
-                                        }
-                                        className="px-2 py-1 rounded-lg border border-rose-500/30 bg-card text-[10px] font-black text-rose-700 cursor-pointer"
-                                      >
-                                        →本塁生還（送球間）
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          handleAddRunnerExtraInPlayStep(
-                                            pr,
-                                            "3B",
-                                            true,
-                                            "out_on_base"
-                                          )
-                                        }
-                                        className="px-2 py-1 rounded-lg border border-destructive/30 bg-destructive/10 text-[10px] font-black text-destructive cursor-pointer"
-                                      >
-                                        3塁でアウト
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          handleAddRunnerExtraInPlayStep(
-                                            pr,
-                                            "HP",
-                                            true,
-                                            "out_on_base"
-                                          )
-                                        }
-                                        className="px-2 py-1 rounded-lg border border-destructive/30 bg-destructive/10 text-[10px] font-black text-destructive cursor-pointer"
-                                      >
-                                        本塁でアウト
-                                      </button>
-                                    </>
-                                  )}
-                                  {pr.finalBase === "3B" && (
-                                    <>
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          handleAddRunnerExtraInPlayStep(
-                                            pr,
-                                            "HP",
-                                            false,
-                                            "error"
-                                          )
-                                        }
-                                        className="px-2 py-1 rounded-lg border border-rose-500/40 bg-rose-600 text-[10px] font-black text-white cursor-pointer"
-                                      >
-                                        →本塁生還（悪送球）
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          handleAddRunnerExtraInPlayStep(
-                                            pr,
-                                            "HP",
-                                            false,
-                                            "throw_advance"
-                                          )
-                                        }
-                                        className="px-2 py-1 rounded-lg border border-rose-500/30 bg-card text-[10px] font-black text-rose-700 cursor-pointer"
-                                      >
-                                        →本塁生還（送球間）
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          handleAddRunnerExtraInPlayStep(
-                                            pr,
-                                            "HP",
-                                            true,
-                                            "out_on_base"
-                                          )
-                                        }
-                                        className="px-2 py-1 rounded-lg border border-destructive/30 bg-destructive/10 text-[10px] font-black text-destructive cursor-pointer"
-                                      >
-                                        本塁でアウト
-                                      </button>
-                                    </>
-                                  )}
-                                </div>
+                        </div>
+                      )}
+
+                    {/* 追加進塁（2段階目・3段階目以降：悪送球・送球間・走塁妨害OB・走塁死・アピール死AP） */}
+                    {!pr.isOut &&
+                      pr.finalBase !== inPlayBase &&
+                      (pr.finalBase === "2B" || pr.finalBase === "3B") && (
+                        <div className="pt-0.5 space-y-1.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setOpenExtraInPlayForBase((prev) =>
+                                prev === pr.startBase ? null : pr.startBase
+                              )
+                            }
+                            className="w-full py-1.5 px-2.5 rounded-lg border border-dashed border-primary/50 bg-primary/5 text-[10px] font-black text-primary cursor-pointer"
+                          >
+                            {openExtraInPlayForBase === pr.startBase
+                              ? "▲ 追加進塁メニューを閉じる"
+                              : "＋ さらにこの打席内で追加進塁（悪送球・送球間・走塁妨害・走塁死）"}
+                          </button>
+                          {openExtraInPlayForBase === pr.startBase && (
+                            <div className="p-2 rounded-xl border border-primary/25 bg-muted/70 flex flex-wrap gap-1.5">
+                              {pr.finalBase === "2B" && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleAddRunnerExtraInPlayStep(
+                                        pr,
+                                        "3B",
+                                        false,
+                                        "error"
+                                      )
+                                    }
+                                    className="px-2 py-1 rounded-lg border border-border bg-card text-[10px] font-black text-foreground cursor-pointer"
+                                  >
+                                    →3塁へ（悪送球）
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleAddRunnerExtraInPlayStep(
+                                        pr,
+                                        "HP",
+                                        false,
+                                        "error"
+                                      )
+                                    }
+                                    className="px-2 py-1 rounded-lg border border-rose-500/40 bg-rose-600 text-[10px] font-black text-white cursor-pointer"
+                                  >
+                                    →本塁生還（悪送球）
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleAddRunnerExtraInPlayStep(
+                                        pr,
+                                        "3B",
+                                        false,
+                                        "throw_advance"
+                                      )
+                                    }
+                                    className="px-2 py-1 rounded-lg border border-border bg-card text-[10px] font-black text-foreground cursor-pointer"
+                                  >
+                                    →3塁へ（送球間）
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleAddRunnerExtraInPlayStep(
+                                        pr,
+                                        "HP",
+                                        false,
+                                        "throw_advance"
+                                      )
+                                    }
+                                    className="px-2 py-1 rounded-lg border border-rose-500/30 bg-card text-[10px] font-black text-rose-700 cursor-pointer"
+                                  >
+                                    →本塁生還（送球間）
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleAddRunnerExtraInPlayStep(
+                                        pr,
+                                        "3B",
+                                        false,
+                                        "obstruction"
+                                      )
+                                    }
+                                    className="px-2 py-1 rounded-lg border border-amber-500/40 bg-amber-500/15 text-[10px] font-black text-amber-800 dark:text-amber-300 cursor-pointer"
+                                  >
+                                    →3塁へ（走塁妨害OB）
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleAddRunnerExtraInPlayStep(
+                                        pr,
+                                        "3B",
+                                        true,
+                                        "out_on_base"
+                                      )
+                                    }
+                                    className="px-2 py-1 rounded-lg border border-destructive/30 bg-destructive/10 text-[10px] font-black text-destructive cursor-pointer"
+                                  >
+                                    3塁でアウト
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleAddRunnerExtraInPlayStep(
+                                        pr,
+                                        "HP",
+                                        true,
+                                        "out_on_base"
+                                      )
+                                    }
+                                    className="px-2 py-1 rounded-lg border border-destructive/30 bg-destructive/10 text-[10px] font-black text-destructive cursor-pointer"
+                                  >
+                                    本塁でアウト
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleAddRunnerExtraInPlayStep(
+                                        pr,
+                                        "3B",
+                                        true,
+                                        "appeal_out"
+                                      )
+                                    }
+                                    className="px-2 py-1 rounded-lg border border-destructive/30 bg-destructive/10 text-[10px] font-black text-destructive cursor-pointer"
+                                  >
+                                    アピール死(AP)
+                                  </button>
+                                </>
+                              )}
+                              {pr.finalBase === "3B" && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleAddRunnerExtraInPlayStep(
+                                        pr,
+                                        "HP",
+                                        false,
+                                        "error"
+                                      )
+                                    }
+                                    className="px-2 py-1 rounded-lg border border-rose-500/40 bg-rose-600 text-[10px] font-black text-white cursor-pointer"
+                                  >
+                                    →本塁生還（悪送球）
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleAddRunnerExtraInPlayStep(
+                                        pr,
+                                        "HP",
+                                        false,
+                                        "throw_advance"
+                                      )
+                                    }
+                                    className="px-2 py-1 rounded-lg border border-rose-500/30 bg-card text-[10px] font-black text-rose-700 cursor-pointer"
+                                  >
+                                    →本塁生還（送球間）
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleAddRunnerExtraInPlayStep(
+                                        pr,
+                                        "HP",
+                                        false,
+                                        "obstruction"
+                                      )
+                                    }
+                                    className="px-2 py-1 rounded-lg border border-amber-500/40 bg-amber-500/15 text-[10px] font-black text-amber-800 dark:text-amber-300 cursor-pointer"
+                                  >
+                                    →本塁生還（走塁妨害OB）
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleAddRunnerExtraInPlayStep(
+                                        pr,
+                                        "HP",
+                                        true,
+                                        "out_on_base"
+                                      )
+                                    }
+                                    className="px-2 py-1 rounded-lg border border-destructive/30 bg-destructive/10 text-[10px] font-black text-destructive cursor-pointer"
+                                  >
+                                    本塁でアウト
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleAddRunnerExtraInPlayStep(
+                                        pr,
+                                        "HP",
+                                        true,
+                                        "appeal_out"
+                                      )
+                                    }
+                                    className="px-2 py-1 rounded-lg border border-destructive/30 bg-destructive/10 text-[10px] font-black text-destructive cursor-pointer"
+                                  >
+                                    アピール死(AP)
+                                  </button>
+                                </>
                               )}
                             </div>
                           )}
@@ -2896,6 +3191,63 @@ export function AtBatModalRunnerEditor({
                             </button>
                           ))}
                         </div>
+                        {pr.effectiveMethod === "appeal_out" &&
+                          pr.inPlayExplicitMove && (
+                            <div className="flex items-center gap-1.5 pt-0.5">
+                              <span className="text-[9px] font-black text-muted-foreground shrink-0">
+                                アピール種別:
+                              </span>
+                              <LiffSelect
+                                value={
+                                  pr.inPlayExplicitMove.appealType ?? "__auto__"
+                                }
+                                onChange={(val) => {
+                                  const nextType: AppealOutKind | null =
+                                    val === "__auto__"
+                                      ? null
+                                      : (val as AppealOutKind);
+                                  handleUpdateExplicitAdvanceRow(
+                                    pr.inPlayExplicitMove!.id,
+                                    (cur) => ({
+                                      ...cur,
+                                      appealType: nextType,
+                                    })
+                                  );
+                                }}
+                                title="アピールアウトの詳細種別を選択"
+                                subtitle="公認野球規則 5.08(a)・9.06(b)/(c)・9.08(d) に基づき安打格下げや第3アウト得点有効性を自動同期します"
+                                size="xs"
+                                searchable={false}
+                                className="min-w-0 flex-1"
+                                ariaLabel="アピールアウト種別"
+                                options={[
+                                  {
+                                    value: "__auto__",
+                                    label: "自動判定（走者配置・到達塁から判別）",
+                                  },
+                                  {
+                                    value: "missed_base_force",
+                                    label:
+                                      "強制進塁の空過（フォース相当・第3アウト得点無効）",
+                                  },
+                                  {
+                                    value: "missed_base_non_force",
+                                    label:
+                                      "非フォース塁の空過（安打格下げ・タイムプレー）",
+                                  },
+                                  {
+                                    value: "retouch_early",
+                                    label:
+                                      "タッチアップ離塁アピール（タイムプレー・先行生還有効）",
+                                  },
+                                  {
+                                    value: "batting_out_of_turn",
+                                    label: "打順誤りアピール（規則6.03(b)）",
+                                  },
+                                ]}
+                              />
+                            </div>
+                          )}
                         <ThrowChainSelectorRow
                           value={pr.inPlayExplicitMove?.throwChain}
                           isOut={true}
@@ -3039,6 +3391,7 @@ export function AtBatModalRunnerEditor({
                               to: OccupiedBaseKey | "HP";
                               method: AdvanceMethodCode;
                               isOut: boolean;
+                              pitchNumberOverride?: number;
                             }> = [
                               {
                                 label: `盗塁 (→${formatBaseJa(nextB)})`,
@@ -3057,6 +3410,20 @@ export function AtBatModalRunnerEditor({
                                 to: inPlayBase,
                                 method: "pickoff_out",
                                 isOut: true,
+                              },
+                              {
+                                label: `牽制悪送球 (→${formatBaseJa(nextB)})`,
+                                to: nextB,
+                                method: "pickoff_error",
+                                isOut: false,
+                              },
+                              {
+                                label: `送球エラー (→${formatBaseJa(nextB)})`,
+                                to: nextB,
+                                method: "error",
+                                isOut: false,
+                                pitchNumberOverride:
+                                  pendingPrePlayPitchNumber ?? 0,
                               },
                               {
                                 label: `暴投WP (→${formatBaseJa(nextB)})`,
@@ -3083,6 +3450,49 @@ export function AtBatModalRunnerEditor({
                                 isOut: false,
                               },
                             ];
+                            if (inPlayBase === "1B") {
+                              items.push(
+                                {
+                                  label: "暴投WP (→3塁)",
+                                  to: "3B",
+                                  method: "wp",
+                                  isOut: false,
+                                },
+                                {
+                                  label: "捕逸PB (→3塁)",
+                                  to: "3B",
+                                  method: "pb",
+                                  isOut: false,
+                                },
+                                {
+                                  label: "牽制失 (→3塁)",
+                                  to: "3B",
+                                  method: "pickoff_error",
+                                  isOut: false,
+                                }
+                              );
+                            } else if (inPlayBase === "2B") {
+                              items.push(
+                                {
+                                  label: "暴投WP (→本塁)",
+                                  to: "HP",
+                                  method: "wp",
+                                  isOut: false,
+                                },
+                                {
+                                  label: "捕逸PB (→本塁)",
+                                  to: "HP",
+                                  method: "pb",
+                                  isOut: false,
+                                },
+                                {
+                                  label: "牽制失 (→本塁)",
+                                  to: "HP",
+                                  method: "pickoff_error",
+                                  isOut: false,
+                                }
+                              );
+                            }
                             return items.map((ev) => (
                               <button
                                 key={ev.label}
@@ -3093,7 +3503,8 @@ export function AtBatModalRunnerEditor({
                                     ev.to,
                                     ev.method,
                                     ev.isOut,
-                                    pendingPrePlayPitchNumber
+                                    ev.pitchNumberOverride ??
+                                      pendingPrePlayPitchNumber
                                   )
                                 }
                                 className={`py-1.5 px-1 rounded-lg border text-[10px] font-black cursor-pointer ${
@@ -3151,92 +3562,49 @@ export function AtBatModalRunnerEditor({
               ];
               if (initB === "1B") {
                 opts.push(
-                  {
-                    label: "+送球間で2塁",
-                    to: "2B",
-                    isOut: false,
-                    method: "throw_advance",
-                  },
-                  {
-                    label: "+失策で2塁",
-                    to: "2B",
-                    isOut: false,
-                    method: "error",
-                  },
-                  {
-                    label: "+3塁まで進塁",
-                    to: "3B",
-                    isOut: false,
-                    method: "error",
-                  },
-                  {
-                    label: "+本塁生還",
-                    to: "HP",
-                    isOut: false,
-                    method: "error",
-                  },
-                  {
-                    label: "2塁走塁死アウト",
-                    to: "2B",
-                    isOut: true,
-                    method: "out_on_base",
-                  }
+                  { label: "+送球間2塁", to: "2B", isOut: false, method: "throw_advance" },
+                  { label: "+失策2塁", to: "2B", isOut: false, method: "error" },
+                  { label: "+送球間3塁", to: "3B", isOut: false, method: "throw_advance" },
+                  { label: "+失策3塁", to: "3B", isOut: false, method: "error" },
+                  { label: "+本塁生還", to: "HP", isOut: false, method: "error" },
+                  { label: "2塁走塁死", to: "2B", isOut: true, method: "out_on_base" },
+                  { label: "3塁走塁死", to: "3B", isOut: true, method: "out_on_base" },
+                  { label: "本塁憤死", to: "HP", isOut: true, method: "out_on_base" },
+                  { label: "走塁妨害(OB)", to: "2B", isOut: false, method: "obstruction" },
+                  { label: "アピール死(AP)", to: "2B", isOut: true, method: "appeal_out" }
                 );
               } else if (initB === "2B") {
                 opts.push(
-                  {
-                    label: "+送球間で3塁",
-                    to: "3B",
-                    isOut: false,
-                    method: "throw_advance",
-                  },
-                  {
-                    label: "+失策で3塁",
-                    to: "3B",
-                    isOut: false,
-                    method: "error",
-                  },
-                  {
-                    label: "+本塁生還",
-                    to: "HP",
-                    isOut: false,
-                    method: "error",
-                  },
-                  {
-                    label: "3塁走塁死アウト",
-                    to: "3B",
-                    isOut: true,
-                    method: "out_on_base",
-                  }
+                  { label: "+送球間3塁", to: "3B", isOut: false, method: "throw_advance" },
+                  { label: "+失策3塁", to: "3B", isOut: false, method: "error" },
+                  { label: "+送球間本塁", to: "HP", isOut: false, method: "throw_advance" },
+                  { label: "+失策本塁", to: "HP", isOut: false, method: "error" },
+                  { label: "3塁走塁死", to: "3B", isOut: true, method: "out_on_base" },
+                  { label: "本塁憤死", to: "HP", isOut: true, method: "out_on_base" },
+                  { label: "アピール死(AP)", to: "3B", isOut: true, method: "appeal_out" }
                 );
               } else if (initB === "3B") {
                 opts.push(
-                  {
-                    label: "+悪送球で本塁生還",
-                    to: "HP",
-                    isOut: false,
-                    method: "error",
-                  },
-                  {
-                    label: "本塁憤死アウト",
-                    to: "HP",
-                    isOut: true,
-                    method: "out_on_base",
-                  }
+                  { label: "+送球間本塁", to: "HP", isOut: false, method: "throw_advance" },
+                  { label: "+失策本塁", to: "HP", isOut: false, method: "error" },
+                  { label: "本塁憤死", to: "HP", isOut: true, method: "out_on_base" },
+                  { label: "アピール死(AP)", to: "HP", isOut: true, method: "appeal_out" }
                 );
               }
 
+              const singleExtra =
+                batterSummary.extraExplicitMoves.length <= 1
+                  ? batterSummary.extraExplicitMove
+                  : null;
               return opts.map((o) => {
                 const isSelected =
                   o.to === null
-                    ? !batterSummary.extraExplicitMove
+                    ? batterSummary.extraExplicitMoves.length === 0
                     : Boolean(
-                        batterSummary.extraExplicitMove &&
-                          batterSummary.extraExplicitMove.to === o.to &&
-                          batterSummary.extraExplicitMove.isOut === o.isOut &&
-                          (o.to !== "2B" && o.to !== "3B"
-                            ? true
-                            : batterSummary.extraExplicitMove.method === o.method)
+                        singleExtra &&
+                          singleExtra.to === o.to &&
+                          singleExtra.isOut === o.isOut &&
+                          singleExtra.method === o.method
                       );
                 return (
                   <button
@@ -3261,31 +3629,378 @@ export function AtBatModalRunnerEditor({
               });
             })()}
           </div>
-          {batterSummary.extraExplicitMove &&
-            (batterSummary.extraExplicitMove.isOut ||
-              batterSummary.extraExplicitMove.method === "error" ||
-              batterSummary.extraExplicitMove.method === "obstruction") && (
-              <ThrowChainSelectorRow
-                value={batterSummary.extraExplicitMove.throwChain}
-                isOut={batterSummary.extraExplicitMove.isOut}
-                method={batterSummary.extraExplicitMove.method}
-                symbolRules={symbolRules}
-                targetBase={baseKeyToSegmentLevel(
-                  batterSummary.extraExplicitMove.to
+
+          {/* 1段階の追加進塁時：アピール種別・送球経路 */}
+          {batterSummary.extraExplicitMoves.length <= 1 &&
+            batterSummary.extraExplicitMove && (
+              <>
+                {batterSummary.extraExplicitMove.method === "appeal_out" && (
+                  <div className="flex items-center gap-1.5 pt-0.5">
+                    <span className="text-[9px] font-black text-muted-foreground shrink-0">
+                      アピール種別:
+                    </span>
+                    <LiffSelect
+                      value={
+                        batterSummary.extraExplicitMove.appealType ?? "__auto__"
+                      }
+                      onChange={(val) => {
+                        const nextType: AppealOutKind | null =
+                          val === "__auto__"
+                            ? null
+                            : (val as AppealOutKind);
+                        handleUpdateExplicitAdvanceRow(
+                          batterSummary.extraExplicitMove!.id,
+                          (cur) => ({
+                            ...cur,
+                            appealType: nextType,
+                          })
+                        );
+                      }}
+                      title="アピールアウトの詳細種別を選択"
+                      size="xs"
+                      searchable={false}
+                      className="min-w-0 flex-1"
+                      ariaLabel="アピールアウト種別"
+                      options={[
+                        {
+                          value: "__auto__",
+                          label: "自動判定（走者配置・到達塁から判別）",
+                        },
+                        {
+                          value: "missed_base_force",
+                          label:
+                            "強制進塁の空過（フォース相当・第3アウト得点無効）",
+                        },
+                        {
+                          value: "missed_base_non_force",
+                          label:
+                            "非フォース塁の空過（安打格下げ・タイムプレー）",
+                        },
+                        {
+                          value: "retouch_early",
+                          label:
+                            "タッチアップ離塁アピール（タイムプレー・先行生還有効）",
+                        },
+                        {
+                          value: "batting_out_of_turn",
+                          label: "打順誤りアピール（規則6.03(b)）",
+                        },
+                      ]}
+                    />
+                  </div>
                 )}
-                isForceOut={false}
-                suggestions={buildSuggestedThrowChains({
-                  battedDirection: atBat.battedDirection,
-                  targetBase: batterSummary.extraExplicitMove.to,
-                  isOut: batterSummary.extraExplicitMove.isOut,
-                  method: batterSummary.extraExplicitMove.method,
-                  isBatterStretch: true,
-                })}
-                onSelect={(nextChain) =>
-                  handleSetBatterExtraThrowChain(nextChain)
-                }
-              />
+                {(batterSummary.extraExplicitMove.isOut ||
+                  batterSummary.extraExplicitMove.method === "error" ||
+                  batterSummary.extraExplicitMove.method === "obstruction") && (
+                  <ThrowChainSelectorRow
+                    value={batterSummary.extraExplicitMove.throwChain}
+                    isOut={batterSummary.extraExplicitMove.isOut}
+                    method={batterSummary.extraExplicitMove.method}
+                    symbolRules={symbolRules}
+                    targetBase={baseKeyToSegmentLevel(
+                      batterSummary.extraExplicitMove.to
+                    )}
+                    isForceOut={false}
+                    suggestions={buildSuggestedThrowChains({
+                      battedDirection: atBat.battedDirection,
+                      targetBase: batterSummary.extraExplicitMove.to,
+                      isOut: batterSummary.extraExplicitMove.isOut,
+                      method: batterSummary.extraExplicitMove.method,
+                      isBatterStretch: true,
+                    })}
+                    onSelect={(nextChain) =>
+                      handleSetBatterExtraThrowChain(nextChain)
+                    }
+                  />
+                )}
+              </>
             )}
+
+          {/* 複数段階の打者走者追加進塁（例: 単打1B→2B送球間→3B悪送球/本塁憤死） */}
+          {batterSummary.extraExplicitMoves.length >= 2 && (
+            <div className="pt-1 space-y-2 rounded-xl border border-primary/30 bg-card/60 p-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] font-black text-primary">
+                  打者走者の段階進塁（{batterSummary.extraExplicitMoves.length}段階・清書に個別表示）
+                </span>
+              </div>
+              {batterSummary.extraExplicitMoves.map((mv, mvIdx) => {
+                const isLastStep =
+                  mvIdx === batterSummary.extraExplicitMoves.length - 1;
+                const stepChips = mv.isOut
+                  ? IN_PLAY_OUT_REASON_CHIPS
+                  : IN_PLAY_SAFE_REASON_CHIPS;
+                return (
+                  <div
+                    key={mv.id}
+                    className="rounded-lg border border-border bg-card p-2 space-y-1.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10px] font-black text-foreground">
+                        {mvIdx + 1}段階目：{formatBaseJa(mv.from)}→
+                        {formatBaseJa(mv.to)}
+                        {mv.isOut ? "（アウト）" : ""}
+                      </span>
+                      {isLastStep && (
+                        <button
+                          type="button"
+                          onClick={handleRemoveBatterLastExtraStep}
+                          className="px-1.5 py-0.5 rounded border border-destructive/30 bg-destructive/10 text-[9px] font-black text-destructive cursor-pointer"
+                        >
+                          × 削除
+                        </button>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap gap-1">
+                      {stepChips.map((chip) => {
+                        const active = mv.method === chip.code;
+                        return (
+                          <button
+                            key={chip.code}
+                            type="button"
+                            onClick={() =>
+                              handleUpdateExplicitAdvanceRow(mv.id, (cur) => ({
+                                ...cur,
+                                method: chip.code,
+                                throwChain:
+                                  mv.isOut ||
+                                  chip.code === "error" ||
+                                  chip.code === "obstruction"
+                                    ? cur.throwChain
+                                    : undefined,
+                              }))
+                            }
+                            className={`px-2 py-0.5 rounded-lg border text-[10px] font-black cursor-pointer ${
+                              active
+                                ? mv.isOut
+                                  ? "bg-destructive text-white border-destructive"
+                                  : "bg-primary text-primary-foreground border-primary"
+                                : "bg-muted border-border text-foreground"
+                            }`}
+                          >
+                            {chip.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {(mv.isOut ||
+                      mv.method === "error" ||
+                      mv.method === "obstruction") && (
+                      <ThrowChainSelectorRow
+                        value={mv.throwChain}
+                        isOut={mv.isOut}
+                        method={mv.method}
+                        symbolRules={symbolRules}
+                        targetBase={baseKeyToSegmentLevel(mv.to)}
+                        isForceOut={false}
+                        suggestions={buildSuggestedThrowChains({
+                          battedDirection: atBat.battedDirection,
+                          targetBase: mv.to,
+                          isOut: mv.isOut,
+                          method: mv.method,
+                          isBatterStretch: true,
+                        })}
+                        onSelect={(nextChain) =>
+                          handleUpdateExplicitAdvanceRow(mv.id, (cur) => ({
+                            ...cur,
+                            throwChain: nextChain,
+                          }))
+                        }
+                      />
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* 打者走者の追加進塁ステップトレイ */}
+          {!batterSummary.isOutOnBases &&
+            batterSummary.extraExplicitMoves.length >= 1 &&
+            (batterSummary.finalBase === "2B" ||
+              batterSummary.finalBase === "3B") && (
+              <div className="pt-0.5 space-y-1.5">
+                <button
+                  type="button"
+                  onClick={() => setOpenBatterExtraTray((prev) => !prev)}
+                  className="w-full py-1.5 px-2.5 rounded-lg border border-dashed border-primary/50 bg-primary/5 text-[10px] font-black text-primary cursor-pointer"
+                >
+                  {openBatterExtraTray
+                    ? "▲ 追加進塁メニューを閉じる"
+                    : "＋ さらに打者走者の追加進塁"}
+                </button>
+                {openBatterExtraTray && (
+                  <div className="p-2 rounded-xl border border-primary/25 bg-card flex flex-wrap gap-1.5">
+                    {batterSummary.finalBase === "2B" && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleAddBatterExtraStep("3B", false, "error")
+                          }
+                          className="px-2 py-1 rounded-lg border border-border bg-muted text-[10px] font-black text-foreground cursor-pointer"
+                        >
+                          →3塁へ（悪送球）
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleAddBatterExtraStep(
+                              "3B",
+                              false,
+                              "throw_advance"
+                            )
+                          }
+                          className="px-2 py-1 rounded-lg border border-border bg-muted text-[10px] font-black text-foreground cursor-pointer"
+                        >
+                          →3塁へ（送球間）
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleAddBatterExtraStep("3B", false, "obstruction")
+                          }
+                          className="px-2 py-1 rounded-lg border border-amber-500/40 bg-amber-500/15 text-[10px] font-black text-amber-800 dark:text-amber-300 cursor-pointer"
+                        >
+                          →3塁へ（走塁妨害OB）
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleAddBatterExtraStep("HP", false, "error")
+                          }
+                          className="px-2 py-1 rounded-lg border border-rose-500/40 bg-rose-600 text-[10px] font-black text-white cursor-pointer"
+                        >
+                          →本塁生還（悪送球）
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleAddBatterExtraStep(
+                              "HP",
+                              false,
+                              "throw_advance"
+                            )
+                          }
+                          className="px-2 py-1 rounded-lg border border-rose-500/30 bg-card text-[10px] font-black text-rose-700 cursor-pointer"
+                        >
+                          →本塁生還（送球間）
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleAddBatterExtraStep("3B", true, "out_on_base")
+                          }
+                          className="px-2 py-1 rounded-lg border border-destructive/30 bg-destructive/10 text-[10px] font-black text-destructive cursor-pointer"
+                        >
+                          3塁でアウト
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleAddBatterExtraStep("HP", true, "out_on_base")
+                          }
+                          className="px-2 py-1 rounded-lg border border-destructive/30 bg-destructive/10 text-[10px] font-black text-destructive cursor-pointer"
+                        >
+                          本塁憤死
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleAddBatterExtraStep("3B", true, "appeal_out")
+                          }
+                          className="px-2 py-1 rounded-lg border border-destructive/30 bg-destructive/10 text-[10px] font-black text-destructive cursor-pointer"
+                        >
+                          アピール死(AP)
+                        </button>
+                      </>
+                    )}
+                    {batterSummary.finalBase === "3B" && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleAddBatterExtraStep("HP", false, "error")
+                          }
+                          className="px-2 py-1 rounded-lg border border-rose-500/40 bg-rose-600 text-[10px] font-black text-white cursor-pointer"
+                        >
+                          →本塁生還（悪送球）
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleAddBatterExtraStep(
+                              "HP",
+                              false,
+                              "throw_advance"
+                            )
+                          }
+                          className="px-2 py-1 rounded-lg border border-rose-500/30 bg-card text-[10px] font-black text-rose-700 cursor-pointer"
+                        >
+                          →本塁生還（送球間）
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleAddBatterExtraStep("HP", false, "obstruction")
+                          }
+                          className="px-2 py-1 rounded-lg border border-amber-500/40 bg-amber-500/15 text-[10px] font-black text-amber-800 dark:text-amber-300 cursor-pointer"
+                        >
+                          →本塁生還（走塁妨害OB）
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleAddBatterExtraStep("HP", true, "out_on_base")
+                          }
+                          className="px-2 py-1 rounded-lg border border-destructive/30 bg-destructive/10 text-[10px] font-black text-destructive cursor-pointer"
+                        >
+                          本塁憤死
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleAddBatterExtraStep("HP", true, "appeal_out")
+                          }
+                          className="px-2 py-1 rounded-lg border border-destructive/30 bg-destructive/10 text-[10px] font-black text-destructive cursor-pointer"
+                        >
+                          アピール死(AP)
+                        </button>
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+        </div>
+      )}
+
+      {/* 本塁打時の空過アピール死（AP）トグル */}
+      {batterSummary?.initialBase === "HP" && (
+        <div className="p-2.5 rounded-xl bg-muted border border-border flex items-center justify-between gap-2 flex-wrap">
+          <span className="text-[11px] font-black text-foreground">
+            打者走者（{atBat.battingOrder}番 {atBat.batterName || "打者"}・本塁打）
+          </span>
+          {(() => {
+            const hasHrAppealOut = atBat.advances.some(
+              (a) => a.from === "BAT" && a.isOut && a.method === "appeal_out"
+            );
+            return (
+              <button
+                type="button"
+                onClick={handleToggleHrAppealOut}
+                className={`px-2.5 py-1 rounded-xl border text-[10px] font-black cursor-pointer active:scale-95 transition-all ${
+                  hasHrAppealOut
+                    ? "bg-destructive text-white border-destructive"
+                    : "bg-card border-destructive/35 text-destructive hover:bg-destructive/10"
+                }`}
+              >
+                {hasHrAppealOut
+                  ? "空過アピール死 (AP) 適用中"
+                  : "空過アピール死 (AP)"}
+              </button>
+            );
+          })()}
         </div>
       )}
 
@@ -3344,33 +4059,65 @@ export function AtBatModalRunnerEditor({
               登録済みの進塁・走塁記録（{visibleExplicitAdvances.length}件・直接編集可）:
             </span>
             {visibleExplicitAdvances.map((adv) => {
-              const matchedBatter = batters.find(
-                (b) => b.name && b.name === adv.runnerName
+              const runnerOptions: LiffSelectOption[] = [];
+              const seenRunnerNames = new Set<string>();
+              const runnerValueToName = new Map<string, string>();
+              for (const b of batters) {
+                const starterName = b.name.trim();
+                if (starterName && !seenRunnerNames.has(starterName)) {
+                  seenRunnerNames.add(starterName);
+                  const val = `order:${b.battingOrder}`;
+                  runnerOptions.push({
+                    value: val,
+                    label: `${b.battingOrder}番: ${
+                      starterName || `#${b.uniformNumber}`
+                    }`,
+                  });
+                  runnerValueToName.set(val, starterName);
+                }
+                for (let sIdx = 0; sIdx < b.substitutions.length; sIdx++) {
+                  const sub = b.substitutions[sIdx]!;
+                  const subName = sub.name.trim();
+                  if (!subName || seenRunnerNames.has(subName)) continue;
+                  seenRunnerNames.add(subName);
+                  const roleLabel =
+                    sub.subType === "PH"
+                      ? "代打"
+                      : sub.subType === "PR"
+                      ? "代走"
+                      : sub.subType === "TR"
+                      ? "臨時代走"
+                      : "守備交代";
+                  const val = `sub:${b.battingOrder}:${sIdx}`;
+                  runnerOptions.push({
+                    value: val,
+                    label: `${b.battingOrder}番(${roleLabel}): ${subName}`,
+                  });
+                  runnerValueToName.set(val, subName);
+                }
+              }
+              const matchedOpt = runnerOptions.find(
+                (o) => runnerValueToName.get(o.value) === adv.runnerName.trim()
               );
-              const selectValue = matchedBatter
-                ? `order:${matchedBatter.battingOrder}`
-                : "__custom__";
+              const selectValue = matchedOpt ? matchedOpt.value : "__custom__";
 
               return (
                 <div
                   key={adv.id}
                   className="p-2 rounded-xl bg-muted border border-border space-y-1.5"
                 >
-                  {/* 1段目: 走者選択（打順メンバーからワンタップ選択可）＋ セーフ/アウト切替 ＋ 削除 */}
+                  {/* 1段目: 走者選択（先発・交代メンバーからワンタップ選択可）＋ セーフ/アウト切替 ＋ 削除 */}
                   <div className="flex items-center gap-1.5">
-                    {batters.length > 0 ? (
+                    {runnerOptions.length > 0 ? (
                       <LiffSelect
                         value={selectValue}
                         onChange={(val) => {
                           if (val === "__custom__") return;
-                          const pickedOrder = Number(val.replace("order:", ""));
-                          const picked = batters.find(
-                            (b) => b.battingOrder === pickedOrder
-                          );
-                          if (!picked) return;
+                          const pickedName = runnerValueToName.get(val);
+                          if (!pickedName) return;
                           handleUpdateExplicitAdvanceRow(adv.id, (cur) => ({
                             ...cur,
-                            runnerName: picked.name,
+                            runnerName: pickedName,
                           }));
                         }}
                         title="走者を選択"
@@ -3385,19 +4132,12 @@ export function AtBatModalRunnerEditor({
                               ? `走者: ${adv.runnerName}`
                               : "走者を選択...",
                           },
-                          ...batters.map(
-                            (b): LiffSelectOption => ({
-                              value: `order:${b.battingOrder}`,
-                              label: `${b.battingOrder}番: ${
-                                b.name || `#${b.uniformNumber}`
-                              }`,
-                            })
-                          ),
+                          ...runnerOptions,
                         ]}
                       />
                     ) : null}
 
-                    {(batters.length === 0 || selectValue === "__custom__") && (
+                    {(runnerOptions.length === 0 || selectValue === "__custom__") && (
                       <input
                         type="text"
                         value={adv.runnerName}
@@ -3638,9 +4378,12 @@ export function AtBatModalRunnerEditor({
                     </div>
                   )}
 
-                  {/* 3段目: 投球間・投球外イベント（盗塁・盗塁死・暴投・捕逸・牽制死・ボーク・アピール等）の場合のタイミング選択 */}
+                  {/* 3段目: 投球間・投球外イベント（盗塁・盗塁死・暴投・捕逸・牽制死・ボーク・アピール・送球失策・妨害等）の場合のタイミング選択 */}
                   {(isPrePlayAdvanceMethod(adv.method) ||
-                    adv.method === "appeal_out") && (
+                    adv.method === "appeal_out" ||
+                    adv.method === "error" ||
+                    adv.method === "obstruction" ||
+                    adv.method === "interference_out") && (
                     <div className="pt-1 border-t border-border/60 flex items-center gap-1.5">
                       <span className="text-[9px] font-black text-muted-foreground shrink-0">
                         発生タイミング:

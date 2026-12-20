@@ -4572,6 +4572,12 @@ export function DigitalScorebookSheet({
             const topVal = matchMeta.topInningScores[idx];
             const botVal = matchMeta.bottomInningScores[idx];
             const lastPlayedTopIdx = matchMeta.topInningScores.length - 1;
+            const bottomBeforeThisInning = matchMeta.bottomInningScores
+              .slice(0, idx)
+              .reduce((sum, v) => sum + (typeof v === "number" ? v : 0), 0);
+            const topThroughThisInning = matchMeta.topInningScores
+              .slice(0, idx + 1)
+              .reduce((sum, v) => sum + (typeof v === "number" ? v : 0), 0);
             const isWalkOffOrX =
               !matchMeta.isMatchLive &&
               lastPlayedTopIdx >= 0 &&
@@ -4579,6 +4585,15 @@ export function DigitalScorebookSheet({
               botVal === undefined &&
               typeof topVal === "number" &&
               matchMeta.bottomTotalRuns > matchMeta.topTotalRuns;
+            const isWalkOffScored =
+              !matchMeta.isMatchLive &&
+              lastPlayedTopIdx >= 0 &&
+              idx === lastPlayedTopIdx &&
+              typeof topVal === "number" &&
+              typeof botVal === "number" &&
+              botVal > 0 &&
+              matchMeta.bottomTotalRuns > matchMeta.topTotalRuns &&
+              bottomBeforeThisInning <= topThroughThisInning;
 
             return (
               <g key={`sb-inn-${idx}`}>
@@ -4617,7 +4632,9 @@ export function DigitalScorebookSheet({
                   }
                   fontFamily={FONT_MONO}
                 >
-                  {typeof botVal === "number"
+                  {isWalkOffScored
+                    ? `${botVal}x`
+                    : typeof botVal === "number"
                     ? botVal
                     : isWalkOffOrX
                     ? "x"

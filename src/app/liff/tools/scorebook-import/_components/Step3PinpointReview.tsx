@@ -81,8 +81,10 @@ import {
   type OccupiedBaseKey,
 } from "@/lib/liff/scorebook-runners";
 import {
+  AERIAL_UNASSISTED_DP_PRESETS,
   DEFENSIVE_POSITIONS,
   DP_RELAY_PRESETS,
+  TP_RELAY_PRESETS,
   composeFieldingResult,
   defaultGenericDirection,
   getDefaultDpRelay,
@@ -4072,6 +4074,9 @@ export function Step3PinpointReview({
                         hitZone?: HitZoneOption;
                         flyStyle?: FlyStyleOption;
                         errorStyle?: ErrorStyleOption;
+                        isBunt?: boolean;
+                        isRunningHr?: boolean;
+                        isGroundRuleDouble?: boolean;
                       }
                     ) => {
                       updateSingleAtBat(editingAtBat.id, (prev) => {
@@ -4161,7 +4166,15 @@ export function Step3PinpointReview({
                               ? cur.assistTargetPos
                               : smartDefaultFcTarget
                             : effectiveCode === "error"
-                            ? nextErrorStyle === "throwing"
+                            ? nextErrorStyle === "receiving"
+                              ? cur.assistTargetPos &&
+                                cur.assistTargetPos !== "unassisted" &&
+                                cur.assistTargetPos !== nextPos
+                                ? cur.assistTargetPos
+                                : nextPos === "3"
+                                ? "1"
+                                : "3"
+                              : nextErrorStyle === "throwing"
                               ? cur.assistTargetPos &&
                                 cur.assistTargetPos !== "unassisted" &&
                                 cur.assistTargetPos !== nextPos
@@ -4197,7 +4210,12 @@ export function Step3PinpointReview({
                           hitZone: nextZone,
                           flyStyle: overrides?.flyStyle ?? cur.flyStyle,
                           errorStyle: nextErrorStyle,
-                          isBunt: cur.isBunt,
+                          isBunt: overrides?.isBunt ?? cur.isBunt,
+                          isRunningHr:
+                            overrides?.isRunningHr ?? cur.isRunningHr,
+                          isGroundRuleDouble:
+                            overrides?.isGroundRuleDouble ??
+                            cur.isGroundRuleDouble,
                           fallbackLabel: prev.resultLabel,
                         });
 
@@ -4499,26 +4517,30 @@ export function Step3PinpointReview({
 
                             {/* 安打時の打球性質・左中間/右中間チップ（バント安打時は非表示） */}
                             {isHitCode && !fMeta.isBunt && (
-                              <div className="pt-1 space-y-1">
+                              <div className="pt-1 space-y-1.5">
                                 <span className="text-[10px] font-bold text-muted-foreground block">
                                   打球ゾーン・性質:
                                 </span>
                                 <div className="grid grid-cols-3 gap-1">
                                   {(
-                                    [
-                                      { id: "front", label: "前（左前・中前等）" },
-                                      { id: "over", label: "越（オーバー）" },
-                                      { id: "line", label: "線（ライン際）" },
-                                      { id: "gap_lc", label: "左中間 (7-8)" },
-                                      { id: "gap_rc", label: "右中間 (8-9)" },
-                                      {
-                                        id: "infield",
-                                        label:
-                                          rc === "home_run"
-                                            ? "ランニングHR"
-                                            : "内野安打/強襲",
-                                      },
-                                    ] as const
+                                    rc === "home_run"
+                                      ? ([
+                                          { id: "over", label: "越（柵越）" },
+                                          { id: "line", label: "線（ライン際）" },
+                                          { id: "gap_lc", label: "左中間 (7-8)" },
+                                          { id: "gap_rc", label: "右中間 (8-9)" },
+                                        ] as const)
+                                      : ([
+                                          { id: "front", label: "前（左前・中前等）" },
+                                          { id: "over", label: "越（オーバー）" },
+                                          { id: "line", label: "線（ライン際）" },
+                                          { id: "gap_lc", label: "左中間 (7-8)" },
+                                          { id: "gap_rc", label: "右中間 (8-9)" },
+                                          {
+                                            id: "infield",
+                                            label: "内野安打/強襲",
+                                          },
+                                        ] as const)
                                   ).map((z) => {
                                     const activeZone = fMeta.hitZone === z.id;
                                     return (
@@ -4556,6 +4578,92 @@ export function Step3PinpointReview({
                                     );
                                   })}
                                 </div>
+
+                                {rc !== "home_run" && (
+                                  <div className="flex flex-wrap gap-1 pt-0.5">
+                                    {(
+                                      [
+                                        { id: "bloop", label: "ポテン (T)" },
+                                        { id: "ground_hit", label: "ゴロ安打" },
+                                        {
+                                          id: "liner_hit",
+                                          label: "ライナー安打",
+                                        },
+                                        { id: "fly_hit", label: "フライ安打" },
+                                      ] as const
+                                    ).map((traj) => {
+                                      const activeTraj =
+                                        fMeta.hitZone === traj.id;
+                                      return (
+                                        <button
+                                          key={traj.id}
+                                          type="button"
+                                          onClick={() =>
+                                            applyPositionSelection(
+                                              fMeta.primaryPos || "8",
+                                              {
+                                                hitZone: activeTraj
+                                                  ? "front"
+                                                  : traj.id,
+                                              }
+                                            )
+                                          }
+                                          className={`py-1 px-2 rounded-lg text-[10px] border transition-all cursor-pointer ${
+                                            activeTraj
+                                              ? "bg-primary text-primary-foreground border-primary font-black"
+                                              : "bg-card border-border text-foreground font-bold hover:bg-accent"
+                                          }`}
+                                        >
+                                          {traj.label}
+                                        </button>
+                                      );
+                                    })}
+                                    {rc === "double" && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          applyPositionSelection(
+                                            fMeta.primaryPos || "8",
+                                            {
+                                              isGroundRuleDouble:
+                                                !fMeta.isGroundRuleDouble,
+                                            }
+                                          )
+                                        }
+                                        className={`py-1 px-2 rounded-lg text-[10px] border transition-all cursor-pointer ${
+                                          fMeta.isGroundRuleDouble
+                                            ? "bg-primary text-primary-foreground border-primary font-black"
+                                            : "bg-card border-border text-foreground font-bold hover:bg-accent"
+                                        }`}
+                                      >
+                                        エンタイトル二塁打
+                                      </button>
+                                    )}
+                                  </div>
+                                )}
+
+                                {rc === "home_run" && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      applyPositionSelection(
+                                        fMeta.primaryPos || "8",
+                                        {
+                                          isRunningHr: !fMeta.isRunningHr,
+                                        }
+                                      )
+                                    }
+                                    className={`py-1 px-2.5 rounded-lg text-[10px] border transition-all cursor-pointer ${
+                                      fMeta.isRunningHr
+                                        ? "bg-primary text-primary-foreground border-primary font-black"
+                                        : "bg-card border-border text-foreground font-bold hover:bg-accent"
+                                    }`}
+                                  >
+                                    {fMeta.isRunningHr
+                                      ? "✓ ランニングHR（方向と併用可）"
+                                      : "＋ ランニングHRにする（方向と併用可）"}
+                                  </button>
+                                )}
                               </div>
                             )}
 
@@ -4809,14 +4917,109 @@ export function Step3PinpointReview({
                               </div>
                             )}
 
-                            {/* 併殺打・三重殺の中継ルートプリセット */}
+                            {/* 併殺打・三重殺の種類・中継ルートプリセット */}
                             {isDpCode && (
-                              <div className="pt-1 space-y-1">
+                              <div className="pt-1 space-y-1.5">
+                                <div className="flex flex-wrap gap-1">
+                                  {(
+                                    [
+                                      {
+                                        key: "ground",
+                                        label:
+                                          rc === "triple_play"
+                                            ? "ゴロ三重殺"
+                                            : "ゴロ併殺",
+                                        active:
+                                          fMeta.flyStyle === "fly" &&
+                                          !fMeta.isBunt &&
+                                          Number(fMeta.primaryPos || "6") <= 6,
+                                        onClick: () =>
+                                          applyPositionSelection(
+                                            fMeta.primaryPos || "6",
+                                            { flyStyle: "fly", isBunt: false }
+                                          ),
+                                      },
+                                      {
+                                        key: "fly",
+                                        label:
+                                          rc === "triple_play"
+                                            ? "飛三重殺"
+                                            : "フライ併殺",
+                                        active:
+                                          fMeta.flyStyle === "fly" &&
+                                          !fMeta.isBunt &&
+                                          Number(fMeta.primaryPos || "6") >= 7,
+                                        onClick: () =>
+                                          applyPositionSelection(
+                                            Number(fMeta.primaryPos || "0") >= 7
+                                              ? fMeta.primaryPos || "8"
+                                              : "8",
+                                            {
+                                              flyStyle: "fly",
+                                              isBunt: false,
+                                              dpRelay: "8-6-2",
+                                            }
+                                          ),
+                                      },
+                                      {
+                                        key: "liner",
+                                        label:
+                                          rc === "triple_play"
+                                            ? "直三重殺"
+                                            : "ライナー併殺",
+                                        active: fMeta.flyStyle === "liner",
+                                        onClick: () =>
+                                          applyPositionSelection(
+                                            fMeta.primaryPos || "6",
+                                            {
+                                              flyStyle: "liner",
+                                              isBunt: false,
+                                              dpRelay: `${fMeta.primaryPos || "6"}L-3`,
+                                            }
+                                          ),
+                                      },
+                                      {
+                                        key: "bunt",
+                                        label:
+                                          rc === "triple_play"
+                                            ? "バント三重殺"
+                                            : "バント併殺",
+                                        active: fMeta.isBunt,
+                                        onClick: () =>
+                                          applyPositionSelection(
+                                            fMeta.primaryPos || "1",
+                                            { flyStyle: "fly", isBunt: true }
+                                          ),
+                                      },
+                                    ] as const
+                                  ).map((tp) => (
+                                    <button
+                                      key={tp.key}
+                                      type="button"
+                                      onClick={tp.onClick}
+                                      className={`py-1 px-2 rounded-lg text-[10px] border transition-all cursor-pointer ${
+                                        tp.active
+                                          ? "bg-primary text-primary-foreground border-primary font-black"
+                                          : "bg-card border-border text-foreground font-bold hover:bg-accent"
+                                      }`}
+                                    >
+                                      {tp.label}
+                                    </button>
+                                  ))}
+                                </div>
                                 <span className="text-[10px] font-bold text-muted-foreground block">
-                                  併殺送球ルート（ワンタップ選択）:
+                                  {rc === "triple_play"
+                                    ? "三重殺送球ルート（ワンタップ選択）:"
+                                    : "併殺送球ルート（ワンタップ選択）:"}
                                 </span>
                                 <div className="flex flex-wrap gap-1">
-                                  {DP_RELAY_PRESETS.map((relay) => {
+                                  {(rc === "triple_play"
+                                    ? TP_RELAY_PRESETS
+                                    : [
+                                        ...DP_RELAY_PRESETS,
+                                        ...AERIAL_UNASSISTED_DP_PRESETS,
+                                      ]
+                                  ).map((relay) => {
                                     const isRelayActive =
                                       editingAtBat.battedDirection === relay ||
                                       fMeta.dpRelay === relay;
@@ -4827,8 +5030,13 @@ export function Step3PinpointReview({
                                         onClick={() => {
                                           const firstPos =
                                             relay[0] as DefensivePosNumber;
+                                          const isAerialPreset =
+                                            Number(firstPos) >= 7;
                                           applyPositionSelection(firstPos, {
                                             dpRelay: relay,
+                                            ...(isAerialPreset
+                                              ? { flyStyle: "fly" }
+                                              : {}),
                                           });
                                         }}
                                         className={`py-1 px-2 rounded-lg text-[10px] border transition-all cursor-pointer ${
@@ -4895,19 +5103,23 @@ export function Step3PinpointReview({
                               </div>
                             )}
 
-                            {/* 失策の捕球失策 / 悪送球切替 ＋ 悪送球の送球先指定（4E-3 / 4E 等） */}
+                            {/* 失策の捕球失策 / 悪送球 / 送球先落球切替 ＋ 送球先指定 */}
                             {isErrorCode && fMeta.primaryPos && (
                               <div className="pt-1 space-y-1.5">
-                                <div className="grid grid-cols-2 gap-1">
+                                <div className="grid grid-cols-3 gap-1">
                                   {(
                                     [
                                       {
                                         id: "fielding",
-                                        label: `捕球・ファンブル失策 (E${fMeta.primaryPos})`,
+                                        label: `捕球失策 (E${fMeta.primaryPos})`,
                                       },
                                       {
                                         id: "throwing",
-                                        label: `悪送球 (${fMeta.primaryPos}E-3 / ${fMeta.primaryPos}E)`,
+                                        label: `悪送球 (${fMeta.primaryPos}E-3)`,
+                                      },
+                                      {
+                                        id: "receiving",
+                                        label: `送球先落球 (${fMeta.primaryPos}-E3)`,
                                       },
                                     ] as const
                                   ).map((es) => (
@@ -4923,7 +5135,7 @@ export function Step3PinpointReview({
                                           }
                                         )
                                       }
-                                      className={`py-1.5 px-2 rounded-lg text-[10px] border transition-all cursor-pointer ${
+                                      className={`py-1.5 px-1.5 rounded-lg text-[10px] border transition-all cursor-pointer ${
                                         fMeta.errorStyle === es.id
                                           ? "bg-primary text-primary-foreground border-primary font-black"
                                           : "bg-card border-border text-foreground font-bold hover:bg-accent"
@@ -4933,6 +5145,98 @@ export function Step3PinpointReview({
                                     </button>
                                   ))}
                                 </div>
+
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    fMeta.primaryPos &&
+                                    applyPositionSelection(fMeta.primaryPos, {
+                                      isBunt: !fMeta.isBunt,
+                                    })
+                                  }
+                                  className={`py-1 px-2 rounded-lg text-[10px] border transition-all cursor-pointer ${
+                                    fMeta.isBunt
+                                      ? "bg-primary text-primary-foreground border-primary font-black"
+                                      : "bg-card border-border text-foreground font-bold hover:bg-accent"
+                                  }`}
+                                >
+                                  {fMeta.isBunt ? "✓ バント失策" : "＋ バント失策"}
+                                </button>
+
+                                {fMeta.errorStyle === "receiving" && (
+                                  <div className="p-2 rounded-xl bg-card border border-border space-y-1">
+                                    <span className="text-[10px] font-black text-foreground block">
+                                      送球先の捕球ミス野手を指定（捕殺:{fMeta.primaryPos}・失策:送球先）:
+                                    </span>
+                                    <div className="grid grid-cols-3 gap-1">
+                                      {(
+                                        [
+                                          {
+                                            id: "3",
+                                            label: `一塁落球 (${fMeta.primaryPos}-E3)`,
+                                          },
+                                          {
+                                            id: "1",
+                                            label: `一塁カバー投 (${fMeta.primaryPos}-E1)`,
+                                          },
+                                          {
+                                            id: "4",
+                                            label: `二塁落球 (${fMeta.primaryPos}-E4)`,
+                                          },
+                                          {
+                                            id: "6",
+                                            label: `遊撃落球 (${fMeta.primaryPos}-E6)`,
+                                          },
+                                          {
+                                            id: "5",
+                                            label: `三塁落球 (${fMeta.primaryPos}-E5)`,
+                                          },
+                                          {
+                                            id: "2",
+                                            label: `本塁落球 (${fMeta.primaryPos}-E2)`,
+                                          },
+                                        ] as const
+                                      )
+                                        .filter(
+                                          (tgt) => tgt.id !== fMeta.primaryPos
+                                        )
+                                        .map((tgt) => {
+                                          const effectiveRecvTarget =
+                                            fMeta.assistTargetPos &&
+                                            fMeta.assistTargetPos !== "unassisted"
+                                              ? fMeta.assistTargetPos
+                                              : fMeta.primaryPos === "3"
+                                              ? "1"
+                                              : "3";
+                                          const isTgtActive =
+                                            effectiveRecvTarget === tgt.id;
+                                          return (
+                                            <button
+                                              key={tgt.id}
+                                              type="button"
+                                              onClick={() =>
+                                                fMeta.primaryPos &&
+                                                applyPositionSelection(
+                                                  fMeta.primaryPos,
+                                                  {
+                                                    errorStyle: "receiving",
+                                                    assistTargetPos: tgt.id,
+                                                  }
+                                                )
+                                              }
+                                              className={`py-1.5 px-1 rounded-lg text-[10px] border transition-all cursor-pointer ${
+                                                isTgtActive
+                                                  ? "bg-primary text-primary-foreground border-primary font-black"
+                                                  : "bg-muted border-border text-foreground font-bold hover:bg-accent"
+                                              }`}
+                                            >
+                                              {tgt.label}
+                                            </button>
+                                          );
+                                        })}
+                                    </div>
+                                  </div>
+                                )}
 
                                 {fMeta.errorStyle === "throwing" && (
                                   <div className="p-2 rounded-xl bg-card border border-border space-y-1">
@@ -5019,7 +5323,23 @@ export function Step3PinpointReview({
 
                             {/* 野選（FC）時の送球先セレクター（FC6-2 / FC5-2 / FC4-6 / FC6 等） */}
                             {isFcCode && fMeta.primaryPos && (
-                              <div className="pt-1">
+                              <div className="pt-1 space-y-1">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    fMeta.primaryPos &&
+                                    applyPositionSelection(fMeta.primaryPos, {
+                                      isBunt: !fMeta.isBunt,
+                                    })
+                                  }
+                                  className={`py-1 px-2 rounded-lg text-[10px] border transition-all cursor-pointer ${
+                                    fMeta.isBunt
+                                      ? "bg-primary text-primary-foreground border-primary font-black"
+                                      : "bg-card border-border text-foreground font-bold hover:bg-accent"
+                                  }`}
+                                >
+                                  {fMeta.isBunt ? "✓ バント野選" : "＋ バント野選"}
+                                </button>
                                 <div className="p-2 rounded-xl bg-card border border-border space-y-1">
                                   <span className="text-[10px] font-black text-foreground block">
                                     野選の送球先を指定（例: FC{fMeta.primaryPos}

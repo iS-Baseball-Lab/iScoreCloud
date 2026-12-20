@@ -505,7 +505,9 @@ function applyRunnerStepSegments(
         ? options.nullifiedStealByCompanionCs
         : undefined,
       customLabelOverride:
-        !isFinalStep || suppressBatterSamePlayDup ? "" : undefined,
+        !isFinalStep || (suppressBatterSamePlayDup && segIdx === 1)
+          ? ""
+          : undefined,
       isPassThrough:
         !isFinalStep && !options.isBatterHit && (segIdx === 2 || segIdx === 3)
           ? true
@@ -1572,7 +1574,13 @@ export function compileScorebookSheetModel(
         }
 
         if (pr.isOutPrePlay) {
-          assignInningOutOrdinal(originCell, false);
+          const isStrikeoutCsDp =
+            (ab.resultCode === "strikeout" ||
+              ab.resultCode === "dropped_third_strike_out") &&
+            pr.prePlayMoves.some(
+              (pm) => pm.isOut && pm.method === "caught_stealing"
+            );
+          assignInningOutOrdinal(originCell, isStrikeoutCsDp);
         }
       }
 
@@ -1837,14 +1845,7 @@ export function compileScorebookSheetModel(
       const isGenuineDoubleOrTriplePlay =
         ab.resultCode === "double_play" ||
         ab.resultCode === "triple_play" ||
-        ((ab.resultCode === "flyout" ||
-          String(ab.resultCode) === "lineout" ||
-          ab.resultCode === "infield_fly") &&
-          playOutCellKeys.length >= 2) ||
-        (ab.resultCode === "groundout" &&
-          playOutCellKeys.length >= 2 &&
-          (/[1-9]-[1-9]-[1-9]/.test(ab.battedDirection || "") ||
-            isReverseFirstBaseDp));
+        (playOutCellKeys.length >= 2 && ab.resultCode !== "other");
 
       if (isGenuineDoubleOrTriplePlay) {
         const resolvedOutCellKeys = [...playOutCellKeys];
@@ -1911,6 +1912,7 @@ export function compileScorebookSheetModel(
         );
 
         const extraMove = snap.batterSummary.extraExplicitMove;
+        const extraMoves = snap.batterSummary.extraExplicitMoves || [];
         const isBatterExtraNullifiedSteal = Boolean(
           extraMove &&
             !extraMove.isOut &&
@@ -1918,7 +1920,31 @@ export function compileScorebookSheetModel(
             hasCompanionCaughtStealingOnSameStealAttempt(extraMove, ab.advances)
         );
 
-        if (
+        if (extraMoves.length >= 2) {
+          for (let mIdx = 0; mIdx < extraMoves.length; mIdx++) {
+            const mv = extraMoves[mIdx]!;
+            if (mv.from === "BAT") continue;
+            if (!mv.isOut && mv.from === mv.to) continue;
+            const isLast = mIdx === extraMoves.length - 1;
+            const mvChain =
+              normalizeThrowChainToken(mv.throwChain) ||
+              (isLast && mv.isOut ? inferredHitRelayChain : undefined);
+            applyRunnerStepSegments(
+              cell,
+              mv.from as OccupiedBaseKey,
+              mv.to,
+              mv.isOut,
+              {
+                isBatterHit: false,
+                hitBases: 0,
+                method: mv.method,
+                isPrePlay: false,
+                isForceOut: mv.isOut ? false : undefined,
+                throwChain: mvChain,
+              }
+            );
+          }
+        } else if (
           finalBase &&
           initBase !== "HP" &&
           baseToLevel(finalBase) > baseToLevel(initBase)
@@ -2031,8 +2057,16 @@ export function compileScorebookSheetModel(
       }
 
       const isLastPaOfInning = idx === innAbs.length - 1;
+      const isWalkOffFinalInningCell =
+        !isTop &&
+        !matchMeta.isMatchLive &&
+        isLastPaOfInning &&
+        inn === maxPlayedInning &&
+        matchMeta.bottomTotalRuns > matchMeta.topTotalRuns &&
+        (matchMeta.bottomInningScores[inn - 1] ?? 0) > 0 &&
+        !inProgressInningSet.has(inn);
       if (snap.isInningOver || isLastPaOfInning) {
-        if (snap.isInningOver) {
+        if (snap.isInningOver || isWalkOffFinalInningCell) {
           cell.isInningEndCell = true;
         }
         const isLiveUnfinishedHalf =
