@@ -2,6 +2,7 @@
 import { Hono } from "hono";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
+import { getCachedDrizzle, getJstDateKeyFast } from "@/lib/worker-perf";
 import {
   parentChildRelations,
   playerConditionPeriods,
@@ -145,16 +146,7 @@ function validateAndSanitizeFeePayPayConfigInput(
 }
 
 function getTodayJstDateKey(): string {
-  const parts = new Intl.DateTimeFormat("ja-JP", {
-    timeZone: "Asia/Tokyo",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).formatToParts(new Date());
-  const y = parts.find((p) => p.type === "year")?.value || "2026";
-  const m = parts.find((p) => p.type === "month")?.value || "01";
-  const d = parts.find((p) => p.type === "day")?.value || "01";
-  return `${y}-${m}-${d}`;
+  return getJstDateKeyFast();
 }
 
 export function canManageTeamFees(
@@ -372,7 +364,7 @@ liffFeesRouter.get("/", async (c) => {
       );
     }
 
-    const db = drizzle(c.env.DB);
+    const db = getCachedDrizzle(c.env.DB);
     const [
       eventRows,
       recordRows,
@@ -666,7 +658,7 @@ liffFeesRouter.delete("/upload-qr", async (c) => {
       );
     }
 
-    const db = drizzle(c.env.DB);
+    const db = getCachedDrizzle(c.env.DB);
     await cleanupUnreferencedFeeQrUrls(db, c.env.BUCKET, teamId, [url]);
 
     return c.json({ success: true });
@@ -775,7 +767,7 @@ liffFeesRouter.post("/", async (c) => {
       roster.myDisplayName ||
       "会計・スタッフ";
 
-    const db = drizzle(c.env.DB);
+    const db = getCachedDrizzle(c.env.DB);
     const nowDate = new Date();
     const feeEventId = `fev_${crypto.randomUUID().replace(/-/g, "").slice(0, 20)}`;
 
@@ -868,7 +860,7 @@ liffFeesRouter.put("/:id", async (c) => {
 
     await ensureAllSchemasOnce(c.env.DB);
     const access = await resolveCallerTeamAccess(c);
-    const db = drizzle(c.env.DB);
+    const db = getCachedDrizzle(c.env.DB);
 
     const existing = await db
       .select()
@@ -1130,7 +1122,7 @@ liffFeesRouter.delete("/:id", async (c) => {
 
     await ensureAllSchemasOnce(c.env.DB);
     const access = await resolveCallerTeamAccess(c);
-    const db = drizzle(c.env.DB);
+    const db = getCachedDrizzle(c.env.DB);
 
     const existing = await db
       .select({
@@ -1222,7 +1214,7 @@ liffFeesRouter.post("/:id/report", async (c) => {
 
     await ensureAllSchemasOnce(c.env.DB);
     const access = await resolveCallerTeamAccess(c);
-    const db = drizzle(c.env.DB);
+    const db = getCachedDrizzle(c.env.DB);
 
     const [eventRow, recordRow] = await db.batch([
       db
@@ -1383,7 +1375,7 @@ liffFeesRouter.post("/:id/confirm", async (c) => {
 
     await ensureAllSchemasOnce(c.env.DB);
     const access = await resolveCallerTeamAccess(c);
-    const db = drizzle(c.env.DB);
+    const db = getCachedDrizzle(c.env.DB);
 
     const eventRow = await db
       .select()

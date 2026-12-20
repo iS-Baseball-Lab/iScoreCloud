@@ -1,6 +1,7 @@
 // filepath: src/api/teams/stats.ts
 import { Hono } from 'hono'
 import { classifyAtBatResultToken } from '@/lib/liff/baseball-official-rules'
+import { getJstDateKeyFast } from '@/lib/intl-fast'
 
 const app = new Hono<{ Bindings: { DB: D1Database } }>()
 
@@ -326,17 +327,7 @@ app.get('/:id/calendar-matches', async (c) => {
       }
 
       // 日本時間 (JST) で確実に YYYY-MM-DD を生成する
-      const formatter = new Intl.DateTimeFormat('ja-JP', {
-        timeZone: 'Asia/Tokyo',
-        year: 'numeric',
-        month: '2-digit',
-        day: '2-digit'
-      });
-      const parts = formatter.formatToParts(dateObj);
-      const y = parts.find(p => p.type === 'year')?.value;
-      const month = parts.find(p => p.type === 'month')?.value;
-      const d = parts.find(p => p.type === 'day')?.value;
-      const dateStr = `${y}-${month}-${d}`;
+      const dateStr = getJstDateKeyFast(dateObj);
 
       // 場所に対応する球場マスタを探し、map_urlを紐づける
       const matchedVenue = safeVenues.find((v) =>

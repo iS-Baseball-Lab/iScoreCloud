@@ -1,4 +1,5 @@
 // filepath: src/lib/liff/umpire-schema.ts
+import { compareJa } from "@/lib/intl-fast";
 import type { MatchDayOps, MatchStaffRoleAssignment } from "@/types/match";
 import {
   resolveAdultMemberGroupAffiliation,
@@ -1523,7 +1524,7 @@ export function computeMemberUmpireTrackRecords(params: {
       getCertificationMeta(b.certification).rank -
       getCertificationMeta(a.certification).rank;
     if (rankDiff !== 0) return rankDiff;
-    return a.memberName.localeCompare(b.memberName, "ja");
+    return compareJa(a.memberName, b.memberName);
   });
 }
 

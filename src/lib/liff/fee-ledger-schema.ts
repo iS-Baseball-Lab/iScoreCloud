@@ -1,5 +1,10 @@
 // filepath: src/lib/liff/fee-ledger-schema.ts
 import {
+  compareJa,
+  formatJaNumber,
+  formatJstShortMonthDayTime,
+} from "@/lib/intl-fast";
+import {
   buildParentToChildrenMap,
   type RosterParentChildRow,
 } from "@/lib/liff/group-attendance";
@@ -402,7 +407,7 @@ export function sanitizeOptionalIsoDate(raw: unknown): string | null {
 
 export function formatYen(amount: number): string {
   const safe = Number.isFinite(amount) ? Math.round(amount) : 0;
-  return `¥${safe.toLocaleString("ja-JP")}`;
+  return `¥${formatJaNumber(safe)}`;
 }
 
 export function formatDueDateJaLabel(isoDate: string | null | undefined): string {
@@ -441,24 +446,7 @@ export function toUnixSeconds(
 }
 
 export function formatJstShortTimestamp(unixSec: number): string {
-  if (!unixSec || unixSec <= 0) return "";
-  try {
-    const parts = new Intl.DateTimeFormat("ja-JP", {
-      timeZone: "Asia/Tokyo",
-      month: "numeric",
-      day: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-      hour12: false,
-    }).formatToParts(new Date(unixSec * 1000));
-    const m = parts.find((p) => p.type === "month")?.value || "";
-    const d = parts.find((p) => p.type === "day")?.value || "";
-    const hh = parts.find((p) => p.type === "hour")?.value || "00";
-    const mm = parts.find((p) => p.type === "minute")?.value || "00";
-    return m && d ? `${m}/${d} ${hh}:${mm}` : "";
-  } catch {
-    return "";
-  }
+  return formatJstShortMonthDayTime(unixSec);
 }
 
 export interface FeeTargetCandidate {
@@ -617,7 +605,7 @@ function compareUniformNumbers(
   const bIsNum = Number.isFinite(bVal);
   if (aIsNum && bIsNum && aVal !== bVal) return aVal - bVal;
   if (aIsNum !== bIsNum) return aIsNum ? -1 : 1;
-  return aName.localeCompare(bName, "ja");
+  return compareJa(aName, bName);
 }
 
 export function buildFeeTargetKey(
@@ -816,7 +804,7 @@ export function buildFeeTargetCandidates(params: {
 
   memberCandidates.sort((a, b) => {
     if (a.isOnLeave !== b.isOnLeave) return a.isOnLeave ? 1 : -1;
-    return a.name.localeCompare(b.name, "ja");
+    return compareJa(a.name, b.name);
   });
 
   return {

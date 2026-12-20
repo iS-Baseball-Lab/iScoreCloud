@@ -1,4 +1,5 @@
 // filepath: src/lib/liff/player-condition.ts
+import { compareJa } from "@/lib/intl-fast";
 
 export type PlayerConditionStatus = "active" | "restricted" | "rehab" | "on_leave";
 export type NonActiveConditionStatus = "restricted" | "rehab" | "on_leave";
@@ -395,7 +396,7 @@ export function comparePlayersByConditionAndUniform(
     return numA - numB;
   }
 
-  return String(a.name ?? "").localeCompare(String(b.name ?? ""), "ja");
+  return compareJa(a.name, b.name);
 }
 
 export interface DemoPlayerConditionOverride {

@@ -175,7 +175,16 @@ import {
   extractScoreTeamNameModeFromJson,
 } from "@/lib/liff/scorebook-symbol-rules";
 import type { WorkerEnv, AuthUser } from "@/types/api";
-import { ensureAuthSchema, getAuth } from "@/lib/auth";
+import { ensureAuthSchema } from "@/lib/auth";
+import {
+  base64ToUint8ArrayFast,
+  bytesToDataUrlFast,
+  compareJa,
+  compareJaNumeric,
+  formatJaMonthDayWeekday,
+  formatJaYmdSlash,
+  getCachedDrizzle,
+} from "@/lib/worker-perf";
 import {
   canManageSystem,
   canManageTeam,
@@ -1283,7 +1292,7 @@ app.get("/official-account-friendship", async (c) => {
  */
 app.get("/my-status", async (c) => {
   await ensureAllSchemasOnce(c.env.DB);
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const userId = c.req.query("userId");
 
   try {
@@ -1415,7 +1424,7 @@ app.get("/my-status", async (c) => {
  * チーム参加申請API (招待コードまたはチームIDでの申請)
  */
 app.post("/join", async (c) => {
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   try {
     const body = (await c.req.json()) as {
       teamId?: string;
@@ -1796,44 +1805,62 @@ app.get("/hub", async (c) => {
   await ensurePlayerProfileColumns(c.env.DB);
   await ensureStatusConfigColumn(c.env.DB);
   await ensureScheduleDefaultTimesColumn(c.env.DB);
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const requestedTeamId = c.req.query("teamId");
   const userId = c.req.query("userId");
   const userName = c.req.query("userName");
 
   try {
-    const allTeamsPromise = db
-      .select({
-        id: teams.id,
-        organizationId: teams.organizationId,
-        name: teams.name,
-        shortName: teams.name,
-        managerName: teams.managerName,
-        homeGround: teams.homeGround,
-        year: teams.year,
-        tier: teams.tier,
-        sortOrder: teams.sortOrder,
-        createdAt: teams.createdAt,
-        orgName: organizations.name,
-        orgDescription: organizations.description,
-        orgProfileJson: organizations.profileJson,
-        logoImageUrl: organizations.logoImageUrl,
-        coverImageUrl: organizations.coverImageUrl,
-        scorebookSymbolRules: teams.scorebookSymbolRules,
-        attendanceStatusConfig: teams.attendanceStatusConfig,
-        scheduleDefaultTimes: teams.scheduleDefaultTimes,
-        hubTickerJson: teams.hubTickerJson,
-        rolePermissionsJson: teams.rolePermissionsJson,
-      })
-      .from(teams)
-      .leftJoin(organizations, eq(teams.organizationId, organizations.id))
-      .orderBy(desc(teams.createdAt))
-      .all();
+    const access = await resolveCallerTeamAccess(c, [userId]);
 
-    const [access, allTeams] = await Promise.all([
-      resolveCallerTeamAccess(c, [userId]),
-      allTeamsPromise,
-    ]);
+    const neededTeamIds = access.isSystemAdmin
+      ? null
+      : Array.from(
+          new Set<string>([
+            ...access.activeTeamIds,
+            ...access.pendingTeamIds,
+          ])
+        );
+
+    const teamSelectFields = {
+      id: teams.id,
+      organizationId: teams.organizationId,
+      name: teams.name,
+      shortName: teams.name,
+      managerName: teams.managerName,
+      homeGround: teams.homeGround,
+      year: teams.year,
+      tier: teams.tier,
+      sortOrder: teams.sortOrder,
+      createdAt: teams.createdAt,
+      orgName: organizations.name,
+      orgDescription: organizations.description,
+      orgProfileJson: organizations.profileJson,
+      logoImageUrl: organizations.logoImageUrl,
+      coverImageUrl: organizations.coverImageUrl,
+      scorebookSymbolRules: teams.scorebookSymbolRules,
+      attendanceStatusConfig: teams.attendanceStatusConfig,
+      scheduleDefaultTimes: teams.scheduleDefaultTimes,
+      hubTickerJson: teams.hubTickerJson,
+      rolePermissionsJson: teams.rolePermissionsJson,
+    };
+
+    const allTeams = access.isSystemAdmin
+      ? await db
+          .select(teamSelectFields)
+          .from(teams)
+          .leftJoin(organizations, eq(teams.organizationId, organizations.id))
+          .orderBy(desc(teams.createdAt))
+          .all()
+      : neededTeamIds && neededTeamIds.length > 0
+      ? await db
+          .select(teamSelectFields)
+          .from(teams)
+          .leftJoin(organizations, eq(teams.organizationId, organizations.id))
+          .where(inArray(teams.id, neededTeamIds))
+          .orderBy(desc(teams.createdAt))
+          .all()
+      : [];
 
     const sessionUser = access.sessionUser;
     const candidateIdsArray = access.candidateUserIds;
@@ -2058,12 +2085,10 @@ app.get("/hub", async (c) => {
         teamRelationsRows,
         teamVenues,
         hubSpecialEventRows,
-        hubSpecialEventResponseRows,
         hubConvoyRows,
         hubAlbumRows,
         hubLiveReportRows,
         hubPinnedNoticeRows,
-        hubNoticeReadRows,
       ],
       matchesList,
     ] = await Promise.all([
@@ -2118,10 +2143,6 @@ app.get("/hub", async (c) => {
           .from(teamSpecialEvents)
           .where(eq(teamSpecialEvents.teamId, teamId)),
         db
-          .select()
-          .from(teamSpecialEventResponses)
-          .where(eq(teamSpecialEventResponses.teamId, teamId)),
-        db
           .select({
             eventId: carpoolLiveLocations.eventId,
             status: carpoolLiveLocations.status,
@@ -2169,10 +2190,6 @@ app.get("/hub", async (c) => {
           )
           .orderBy(desc(teamNotices.createdAt))
           .limit(8),
-        db
-          .select()
-          .from(teamNoticeReads)
-          .where(eq(teamNoticeReads.teamId, teamId)),
       ]),
       db
         .select({
@@ -2234,9 +2251,21 @@ app.get("/hub", async (c) => {
     }
 
     const hubMatchIds = matchesList.map((m) => m.id);
+    const hubActiveSpecialEventRows = hubSpecialEventRows.filter(
+      (ev) => ev.status !== "archived"
+    );
+    const hubActiveSpecialEventIds = hubActiveSpecialEventRows.map((ev) => ev.id);
+    const hubPinnedNoticeIds = hubPinnedNoticeRows.map((n) => n.id);
 
-    // ⚡ 全イベント出欠一括取得・試合メディア状態（スコア/写真）・予定試合の配車連携・休部/故障期間マップを完全並列取得
-    const [hubAttChunkResults, hubMediaFlags, hubScheduleSyncMap, hubConditionPeriodsMap] = await Promise.all([
+    // ⚡ 全イベント出欠一括取得・試合メディア状態（スコア/写真）・予定試合の配車連携・休部/故障期間マップ・非アーカイブ行事回答・ピン留めお知らせ既読のみを完全並列取得
+    const [
+      hubAttChunkResults,
+      hubMediaFlags,
+      hubScheduleSyncMap,
+      hubConditionPeriodsMap,
+      hubSpecialEventResponseRows,
+      hubNoticeReadRows,
+    ] = await Promise.all([
       Promise.all(
         hubAttChunks.map((chunk) =>
           db
@@ -2255,6 +2284,25 @@ app.get("/hub", async (c) => {
       collectMatchCardMediaFlags(db, teamId, hubMatchIds),
       buildScheduledMatchCarpoolSyncMap(db, teamId, matchesList, allEventsList),
       loadTeamPlayerConditionPeriodsMap(c.env.DB, teamId),
+      hubActiveSpecialEventIds.length > 0
+        ? db
+            .select()
+            .from(teamSpecialEventResponses)
+            .where(
+              inArray(
+                teamSpecialEventResponses.specialEventId,
+                hubActiveSpecialEventIds
+              )
+            )
+            .all()
+        : Promise.resolve([] as Array<typeof teamSpecialEventResponses.$inferSelect>),
+      hubPinnedNoticeIds.length > 0
+        ? db
+            .select()
+            .from(teamNoticeReads)
+            .where(inArray(teamNoticeReads.noticeId, hubPinnedNoticeIds))
+            .all()
+        : Promise.resolve([] as Array<typeof teamNoticeReads.$inferSelect>),
     ]);
 
     const hubStatusConfig = normalizeGroupStatusSummaryConfig(targetTeam.attendanceStatusConfig);
@@ -2412,7 +2460,7 @@ app.get("/hub", async (c) => {
       return {
         id: ev.id,
         title: ev.title,
-        date: d.toLocaleDateString("ja-JP", { month: "numeric", day: "numeric", weekday: "short" }),
+        date: formatJaMonthDayWeekday(d),
         dateStr,
         startAt: ev.startAt,
         endAt: ev.endAt,
@@ -2469,39 +2517,45 @@ app.get("/hub", async (c) => {
     });
 
     const hubSpecialEventCallerMemberId = access.teamRoles.get(teamId)?.memberId;
-    const hubSpecialEvents = buildHubSpecialEventSummariesFromRaw({
-      eventRows: hubSpecialEventRows,
-      responseRows: hubSpecialEventResponseRows,
-      players: hubRosterPlayerInputs,
-      teamMembers: teamMemberList,
-      relations: teamRelationsRows,
-      candidateUserIds: candidateIdsArray,
-      callerMemberIds: hubSpecialEventCallerMemberId
-        ? [hubSpecialEventCallerMemberId]
-        : [],
-      callerUserName: cleanName,
-      canManagePlayers:
-        access.canManageTeamId(teamId) ||
-        access.canManageOpsForTeam(teamId) ||
-        access.canManagePlayersForTeam(teamId) ||
-        access.canEditScheduleForTeam(teamId),
-      todayKey: hubTodayKey,
-      roleDefinitions: hubRoleDefinitions,
-    });
+    const hubSpecialEvents =
+      hubActiveSpecialEventRows.length > 0
+        ? buildHubSpecialEventSummariesFromRaw({
+            eventRows: hubActiveSpecialEventRows,
+            responseRows: hubSpecialEventResponseRows,
+            players: hubRosterPlayerInputs,
+            teamMembers: teamMemberList,
+            relations: teamRelationsRows,
+            candidateUserIds: candidateIdsArray,
+            callerMemberIds: hubSpecialEventCallerMemberId
+              ? [hubSpecialEventCallerMemberId]
+              : [],
+            callerUserName: cleanName,
+            canManagePlayers:
+              access.canManageTeamId(teamId) ||
+              access.canManageOpsForTeam(teamId) ||
+              access.canManagePlayersForTeam(teamId) ||
+              access.canEditScheduleForTeam(teamId),
+            todayKey: hubTodayKey,
+            roleDefinitions: hubRoleDefinitions,
+          })
+        : [];
 
-    const hubPinnedNotices = buildHubPinnedNoticesFromRaw({
-      noticeRows: hubPinnedNoticeRows,
-      readRows: hubNoticeReadRows,
-      players: hubRosterPlayerInputs,
-      teamMembers: teamMemberList,
-      relations: teamRelationsRows,
-      candidateUserIds: candidateIdsArray,
-      callerPrimaryUserId: access.primaryUserId,
-      callerUserName: cleanName,
-      canPost: canPostTeamNotices(access, teamId),
-      todayKey: hubTodayKey,
-      roleDefinitions: hubRoleDefinitions,
-    });
+    const hubPinnedNotices =
+      hubPinnedNoticeRows.length > 0
+        ? buildHubPinnedNoticesFromRaw({
+            noticeRows: hubPinnedNoticeRows,
+            readRows: hubNoticeReadRows,
+            players: hubRosterPlayerInputs,
+            teamMembers: teamMemberList,
+            relations: teamRelationsRows,
+            candidateUserIds: candidateIdsArray,
+            callerPrimaryUserId: access.primaryUserId,
+            callerUserName: cleanName,
+            canPost: canPostTeamNotices(access, teamId),
+            todayKey: hubTodayKey,
+            roleDefinitions: hubRoleDefinitions,
+          })
+        : [];
 
     // 📣 トップページ最上部ティッカー用コンテキスト（追加DB往復ゼロで一括算出）
     const nowMs = Date.now();
@@ -2697,7 +2751,7 @@ app.get("/hub", async (c) => {
  */
 app.get("/matches", async (c) => {
   await ensureMatchLineupColumns(c.env.DB);
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   let teamId = c.req.query("teamId");
 
   try {
@@ -2820,7 +2874,7 @@ app.get("/schedule", async (c) => {
   await ensurePlayerProfileColumns(c.env.DB);
   await ensureStatusConfigColumn(c.env.DB);
   await ensureScheduleDefaultTimesColumn(c.env.DB);
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const teamId = c.req.query("teamId");
   const userId = c.req.query("userId");
   const userName = c.req.query("userName");
@@ -2925,22 +2979,7 @@ app.get("/schedule", async (c) => {
       });
     }
 
-    // ⚡ イベント一覧・球場一覧・チームメンバー・選手・親子関係・チーム設定・セッションを単一バッチ並列取得
-    const cookieHeader = c.req.header("cookie") || "";
-    const sessionPromise = cookieHeader.includes("better-auth")
-      ? (async () => {
-          try {
-            const auth = getAuth(c.env.DB, c.env);
-            const session = await auth.api
-              .getSession({ headers: c.req.raw.headers as unknown as Headers })
-              .catch(() => null);
-            return session?.user ?? null;
-          } catch {
-            return null;
-          }
-        })()
-      : Promise.resolve(null);
-
+    // ⚡ イベント一覧・球場一覧・チームメンバー・選手・親子関係・チーム設定・認可コンテキスト（ミドルウェアキャッシュ再利用）を単一バッチ並列取得
     const [
       [
         eventList,
@@ -2952,7 +2991,7 @@ app.get("/schedule", async (c) => {
         schedSpecialEventRows,
         schedSpecialEventResponseRows,
       ],
-      sessionUser,
+      callerAccess,
     ] = await Promise.all([
       db.batch([
         db
@@ -3018,7 +3057,7 @@ app.get("/schedule", async (c) => {
           .from(teamSpecialEventResponses)
           .where(eq(teamSpecialEventResponses.teamId, teamId)),
       ]),
-      sessionPromise,
+      resolveCallerTeamAccess(c),
     ]);
 
     const teamConfigRow = teamConfigRows[0];
@@ -3029,18 +3068,18 @@ app.get("/schedule", async (c) => {
       teamConfigRow?.scheduleDefaultTimes
     );
 
-    const authUserId = sessionUser?.id;
-    const authUserName = sessionUser?.name || undefined;
+    const authUserName =
+      callerAccess.sessionUser?.name || callerAccess.primaryUserName || undefined;
 
-    // ⚡ account連携展開・全イベント出欠一括取得・休部/故障期間マップを並列実行（N+1クエリ完全排除）
+    // ⚡ 全イベント出欠一括取得・休部/故障期間マップを並列実行（account展開は callerAccess.candidateUserIds を再利用し D1 往復削減）
     const eventIds = eventList.map((ev) => ev.id);
     const attendanceChunks: string[][] = [];
     for (let i = 0; i < eventIds.length; i += 80) {
       attendanceChunks.push(eventIds.slice(i, i + 80));
     }
 
-    const [schedCandidateIds, attChunkResults, schedConditionPeriodsMap] = await Promise.all([
-      expandCandidateUserIds(db, [userId, authUserId]),
+    const schedCandidateIds = callerAccess.candidateUserIds;
+    const [attChunkResults, schedConditionPeriodsMap] = await Promise.all([
       Promise.all(
         attendanceChunks.map((chunk) =>
           db
@@ -3337,7 +3376,7 @@ app.get("/attendance-matrix", async (c) => {
   await ensureStatusConfigColumn(c.env.DB);
   await ensureMemberSubLabelsColumn(c.env.DB);
   await ensurePlayerProfileColumns(c.env.DB);
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const teamId = c.req.query("teamId");
   const userId = c.req.query("userId");
   const userName = c.req.query("userName");
@@ -3585,27 +3624,12 @@ app.get("/attendance-matrix", async (c) => {
       });
     }
 
-    // ⚡ 1. セッション・チーム設定・メンバー・親子関係・選手・イベントの6クエリを完全並列取得
-    const cookieHeader = c.req.header("cookie") || "";
-    const sessionPromise = cookieHeader.includes("better-auth")
-      ? (async () => {
-          try {
-            const auth = getAuth(c.env.DB, c.env);
-            const session = await auth.api
-              .getSession({ headers: c.req.raw.headers as unknown as Headers })
-              .catch(() => null);
-            return session?.user ?? null;
-          } catch {
-            return null;
-          }
-        })()
-      : Promise.resolve(null);
-
+    // ⚡ 1. 認可コンテキスト（ミドルウェアキャッシュ再利用）・チーム設定・メンバー・親子関係・選手・イベントを完全並列取得
     const [
-      sessionUser,
+      callerAccess,
       [teamRows, allTeamMembersRaw, relations, allPlayersRaw, allEvents],
     ] = await Promise.all([
-      sessionPromise,
+      resolveCallerTeamAccess(c),
       db.batch([
         db
           .select({
@@ -3637,9 +3661,9 @@ app.get("/attendance-matrix", async (c) => {
     ]);
     const teamRecord = teamRows[0];
 
-    const authUserId = sessionUser?.id;
-    const authUserName = sessionUser?.name;
-    const isSysAdmin = (sessionUser as AuthUser | null)?.role === "SYSTEM_ADMIN";
+    const authUserName =
+      callerAccess.sessionUser?.name || callerAccess.primaryUserName || undefined;
+    const isSysAdmin = callerAccess.isSystemAdmin;
     const requestedMemberId = c.req.query("memberId");
 
     let parsedSortOrder: Record<string, string[]> = {};
@@ -3650,15 +3674,15 @@ app.get("/attendance-matrix", async (c) => {
     } catch {}
     const orderedIdsSet = new Set<string>(Object.values(parsedSortOrder).flat());
 
-    // ⚡ 候補ユーザーID展開 と 当該チームイベントのみの出欠一括取得（全テーブルスキャン廃止）を並列実行
+    // ⚡ 当該チームイベントのみの出欠一括取得・休部/故障期間マップを並列実行（候補IDは callerAccess を再利用）
     const teamEventIds = allEvents.map((ev) => ev.id);
     const matrixAttChunks: string[][] = [];
     for (let i = 0; i < teamEventIds.length; i += 80) {
       matrixAttChunks.push(teamEventIds.slice(i, i + 80));
     }
 
-    const [searchUserIds, attChunkResults, matrixConditionPeriodsMap] = await Promise.all([
-      expandCandidateUserIds(db, [userId, authUserId]),
+    const searchUserIds = callerAccess.candidateUserIds;
+    const [attChunkResults, matrixConditionPeriodsMap] = await Promise.all([
       Promise.all(
         matrixAttChunks.map((chunk) =>
           db
@@ -3681,23 +3705,12 @@ app.get("/attendance-matrix", async (c) => {
       teamRecord?.createdBy && searchUserIds.includes(teamRecord.createdBy)
     );
 
-    let isOrgAdmin = false;
-    if (!isSysAdmin && !isTeamCreator && teamRecord?.organizationId && searchUserIds.length > 0) {
-      try {
-        const orgRow = await db
-          .select({ role: organizationMembers.role })
-          .from(organizationMembers)
-          .where(
-            and(
-              eq(organizationMembers.organizationId, teamRecord.organizationId),
-              inArray(organizationMembers.userId, searchUserIds)
-            )
-          )
-          .get();
-        const orgRole = (orgRow?.role || "").toUpperCase();
-        isOrgAdmin = orgRole === "OWNER" || orgRole === "ADMIN";
-      } catch {}
-    }
+    const isOrgAdmin = Boolean(
+      !isSysAdmin &&
+      !isTeamCreator &&
+      teamRecord?.organizationId &&
+      callerAccess.canManageTeamId(teamId)
+    );
 
     const activeAllMembers = allTeamMembersRaw.filter(
       (m) => m.status === "active" || !m.status
@@ -3756,7 +3769,6 @@ app.get("/attendance-matrix", async (c) => {
 
     const myMemberId = currentMember?.id || null;
     const primaryMemberIds = Array.from(new Set(matchedMembers.map((m) => m.id)));
-    const callerAccess = await resolveCallerTeamAccess(c);
     const isITAdmin = Boolean(
       isSysAdmin ||
       isTeamCreator ||
@@ -4057,7 +4069,7 @@ app.get("/attendance-matrix", async (c) => {
           effectiveGroup: effectiveAff.resolvedAttendanceGroup,
         });
       }
-      adultCategorySettings.sort((a, b) => a.name.localeCompare(b.name, "ja"));
+      adultCategorySettings.sort((a, b) => compareJa(a.name, b.name));
     }
 
     const wStr = ["日", "月", "火", "水", "木", "金", "土"];
@@ -4278,7 +4290,7 @@ function normalizeLiffAttendanceStatus(raw: unknown): LiffAttendanceStatus {
  * POST /api/liff/attendance-matrix
  */
 app.post("/attendance-matrix", async (c) => {
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   try {
     const body = (await c.req.json()) as {
       eventId?: string;
@@ -4601,7 +4613,7 @@ app.post("/attendance-matrix", async (c) => {
  */
 app.post("/attendance-matrix/member-order", async (c) => {
   await ensureMemberOrderColumn(c.env.DB);
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   try {
     const body = await c.req.json();
     const { teamId, memberSortOrder } = body;
@@ -4636,7 +4648,7 @@ app.post("/attendance-matrix/member-order", async (c) => {
  */
 app.post("/attendance-matrix/event-note", async (c) => {
   await ensureEventColumns(c.env.DB);
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   try {
     const body = await c.req.json();
     const { eventId, description, importantNotice } = body;
@@ -4693,7 +4705,7 @@ app.post("/attendance-matrix/event-note", async (c) => {
  */
 app.post("/attendance-matrix/status-config", async (c) => {
   await ensureStatusConfigColumn(c.env.DB);
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   try {
     const body = await c.req.json();
     const { teamId, statusConfig } = body;
@@ -4728,7 +4740,7 @@ app.post("/attendance-matrix/status-config", async (c) => {
  */
 app.post("/attendance-matrix/sub-labels", async (c) => {
   await ensureMemberSubLabelsColumn(c.env.DB);
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   try {
     const body = await c.req.json();
     const { teamId, memberSubLabels } = body;
@@ -4763,7 +4775,7 @@ app.post("/attendance-matrix/sub-labels", async (c) => {
  */
 app.post("/attendance-matrix/member-categories", async (c) => {
   await ensureAllSchemasOnce(c.env.DB);
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   try {
     const body = (await c.req.json().catch(() => ({}))) as {
       teamId?: string;
@@ -4867,7 +4879,7 @@ app.post("/attendance-matrix/member-categories", async (c) => {
  */
 app.get("/schedule-default-times", async (c) => {
   await ensureScheduleDefaultTimesColumn(c.env.DB);
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const teamId = c.req.query("teamId");
 
   try {
@@ -4898,7 +4910,7 @@ app.get("/schedule-default-times", async (c) => {
 
 app.post("/schedule-default-times", async (c) => {
   await ensureScheduleDefaultTimesColumn(c.env.DB);
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   try {
     const body = (await c.req.json()) as {
       teamId?: string;
@@ -4952,7 +4964,7 @@ app.post("/schedule-default-times", async (c) => {
  */
 app.get("/my-family", async (c) => {
   await ensurePlayerProfileColumns(c.env.DB);
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const teamId = c.req.query("teamId");
   const userId = c.req.query("userId");
   const userName = c.req.query("userName");
@@ -5020,19 +5032,11 @@ app.get("/my-family", async (c) => {
         .get(),
     ]);
 
-    // 2. チームメンバーから保護者レコードを特定（account双方向連携 & 安全な名前照合）
-    let authUserId: string | undefined;
-    let authUserName: string | undefined;
-    try {
-      const auth = getAuth(c.env.DB, c.env);
-      const session = await auth.api
-        .getSession({ headers: c.req.raw.headers as unknown as Headers })
-        .catch(() => null);
-      authUserId = session?.user?.id;
-      authUserName = session?.user?.name || undefined;
-    } catch {}
-
-    const familyCandidateIds = await expandCandidateUserIds(db, [userId, authUserId]);
+    // 2. チームメンバーから保護者レコードを特定（ミドルウェア認可キャッシュ再利用）
+    const familyAccess = await resolveCallerTeamAccess(c);
+    const authUserName =
+      familyAccess.sessionUser?.name || familyAccess.primaryUserName || undefined;
+    const familyCandidateIds = familyAccess.candidateUserIds;
     let member: typeof teamMembers.$inferSelect | null = null;
     const matchedFamilyMemberIds = new Set<string>();
 
@@ -5326,7 +5330,7 @@ app.get("/my-family", async (c) => {
  * 出欠回答送信API (保護者本人または選手個別の出欠を保存)
  */
 app.post("/attendance", async (c) => {
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   try {
     const body = (await c.req.json()) as {
       eventId?: string;
@@ -5743,7 +5747,7 @@ app.post("/attendance", async (c) => {
  * 配車表取得API (実イベント配車またはデモ配車)
  */
 app.get("/carpool", async (c) => {
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const teamId = c.req.query("teamId");
   const eventId = c.req.query("eventId");
 
@@ -6504,7 +6508,7 @@ app.get("/carpool", async (c) => {
  * - 書き込みDDLロックゼロ（Isolateキャッシュ済みスキーマ検証のみ）
  */
 app.get("/match-ops-context", async (c) => {
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const teamId = c.req.query("teamId");
   const matchDate = c.req.query("matchDate") || "";
   const linkedEventId = c.req.query("linkedEventId") || "";
@@ -6583,7 +6587,7 @@ app.get("/match-ops-context", async (c) => {
     await ensureEventColumns(c.env.DB);
     const targetDateKey = extractDateKey(matchDate);
 
-    const [allMembers, familyRows, teamEvents, authSession, opsTeamRow] = await Promise.all([
+    const [allMembers, familyRows, teamEvents, opsCallerAccess, opsTeamRow] = await Promise.all([
       db.select().from(teamMembers).where(eq(teamMembers.teamId, teamId)).all(),
       db
         .select({
@@ -6604,9 +6608,7 @@ app.get("/match-ops-context", async (c) => {
             .orderBy(desc(events.startAt))
             .all()
         : Promise.resolve([]),
-      getAuth(c.env.DB, c.env)
-        .api.getSession({ headers: c.req.raw.headers })
-        .catch(() => null),
+      resolveCallerTeamAccess(c),
       db
         .select({ rolePermissionsJson: teams.rolePermissionsJson })
         .from(teams)
@@ -6673,13 +6675,12 @@ app.get("/match-ops-context", async (c) => {
         if (a.isFatherOrStaff !== b.isFatherOrStaff) {
           return a.isFatherOrStaff ? -1 : 1;
         }
-        return a.name.localeCompare(b.name, "ja");
+        return compareJa(a.name, b.name);
       });
 
-    // 2. ログイン中の保護者・指導者アイデンティティ解決
-    const sessionUser = authSession?.user as AuthUser | undefined;
-    const expandedIds = await expandCandidateUserIds(db, [rawUserId, sessionUser?.id]);
-    const candidateIdSet = new Set<string>(expandedIds);
+    // 2. ログイン中の保護者・指導者アイデンティティ解決（ミドルウェア認可キャッシュ再利用）
+    const sessionUser = opsCallerAccess.sessionUser;
+    const candidateIdSet = new Set<string>(opsCallerAccess.candidateUserIds);
 
     let matchedMember =
       activeAdultsRaw.find((m) => Boolean(m.userId && candidateIdSet.has(m.userId))) || null;
@@ -6870,7 +6871,7 @@ app.get("/match-ops-context", async (c) => {
  * 球場・グラウンド一覧取得API
  */
 app.get("/grounds", async (c) => {
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const teamId = c.req.query("teamId");
 
   const DEMO_VENUES = [
@@ -7099,7 +7100,7 @@ app.get("/grounds", async (c) => {
  */
 app.post("/grounds", async (c) => {
   await ensureVenuesColumns(c.env.DB);
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
 
   try {
     const body = await c.req.json<{
@@ -7185,7 +7186,7 @@ app.post("/grounds", async (c) => {
  */
 app.patch("/grounds/:id", async (c) => {
   await ensureVenuesColumns(c.env.DB);
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const id = c.req.param("id");
 
   try {
@@ -7279,7 +7280,7 @@ app.patch("/grounds/:id", async (c) => {
  * 🗑️ 球場・施設 削除API
  */
 app.delete("/grounds/:id", async (c) => {
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const id = c.req.param("id");
 
   try {
@@ -7941,7 +7942,7 @@ function buildDemoStatsResponse() {
 }
 
 app.get("/stats", async (c) => {
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const teamId = c.req.query("teamId");
 
   try {
@@ -8251,7 +8252,11 @@ app.get("/stats", async (c) => {
       advancesByAtBatId.set(adv.atBatId, arr);
     }
 
-    // 各試合の安打・失策数を打席データからも自動補完し、試合別スコア一覧を生成
+    // 各試合の安打・失策数を打席データからも自動補完し、試合別スコア一覧を生成（classifyAtBatResultToken の結果も1度だけ計算してキャッシュ）
+    const clsByAtBatId = new Map<
+      string,
+      ReturnType<typeof classifyAtBatResultToken>
+    >();
     const enrichedMatches: LiffStatsMatchItemPayload[] = finishedRaw.map((m) => {
       const isMyTop = m.battingOrder === "first";
       const mAbs = atBatsByMatchId.get(m.id) || [];
@@ -8263,6 +8268,7 @@ app.get("/stats", async (c) => {
       for (const ab of mAbs) {
         const snapAb = snapMapByDbAtBatId.get(ab.id);
         const cls = classifyAtBatResultToken(ab.result, snapAb);
+        clsByAtBatId.set(ab.id, cls);
         let playErrors = 0;
         if (snapAb) {
           playErrors = extractFieldingCreditsForAtBat(snapAb).teamErrorCount;
@@ -8325,193 +8331,246 @@ app.get("/stats", async (c) => {
       };
     });
 
-    // スコープ別の集計関数（全体 / 公式戦 / 交流戦 / OP戦）
-    const buildSectionForFilter = (filterKey: StatsFilterKey): LiffStatsSectionPayload => {
-      const targetMatches =
-        filterKey === "all"
-          ? enrichedMatches
-          : enrichedMatches.filter((m) => m.matchType === filterKey);
-      const targetMatchIds = new Set(targetMatches.map((m) => m.id));
-      const chronologicalTargetMatches = [...targetMatches].reverse();
+    // ⚡ 1パス試合単位集計（全打席・自責点再構築・勝敗S/H判定を試合ごとに1回のみ計算し、all と該当 matchType バケットへ同時加算）
+    interface BatterAcc {
+      id: string;
+      name: string;
+      uniformNumber: string;
+      matchSet: Set<string>;
+      gameLogsByMatchId: Map<string, OfficialStreakGameLogInput>;
+      plateAppearances: number;
+      atBats: number;
+      singles: number;
+      doubles: number;
+      triples: number;
+      homeRuns: number;
+      hits: number;
+      walks: number;
+      hitByPitch: number;
+      runs: number;
+      rbi: number;
+      stolenBases: number;
+      strikeouts: number;
+      sacBunts: number;
+      sacFlies: number;
+    }
 
-      interface BatterAcc {
-        id: string;
-        name: string;
-        uniformNumber: string;
-        matchSet: Set<string>;
-        gameLogsByMatchId: Map<string, OfficialStreakGameLogInput>;
-        plateAppearances: number;
-        atBats: number;
-        singles: number;
-        doubles: number;
-        triples: number;
-        homeRuns: number;
-        hits: number;
-        walks: number;
-        hitByPitch: number;
-        runs: number;
-        rbi: number;
-        stolenBases: number;
-        strikeouts: number;
-        sacBunts: number;
-        sacFlies: number;
-      }
+    interface PitcherAcc {
+      id: string;
+      name: string;
+      uniformNumber: string;
+      matchSet: Set<string>;
+      wins: number;
+      losses: number;
+      saves: number;
+      holds: number;
+      completeGames: number;
+      shutouts: number;
+      outs: number;
+      battersFaced: number;
+      hitsAllowed: number;
+      homeRunsAllowed: number;
+      strikeouts: number;
+      walks: number;
+      hitByPitch: number;
+      runs: number;
+      earnedRuns: number;
+    }
 
-      interface PitcherAcc {
-        id: string;
-        name: string;
-        uniformNumber: string;
-        matchSet: Set<string>;
-        wins: number;
-        losses: number;
-        saves: number;
-        holds: number;
-        completeGames: number;
-        shutouts: number;
-        outs: number;
-        battersFaced: number;
-        hitsAllowed: number;
-        homeRunsAllowed: number;
-        strikeouts: number;
-        walks: number;
-        hitByPitch: number;
-        runs: number;
-        earnedRuns: number;
-      }
+    interface MatchPitcherLocalAcc {
+      id: string;
+      sortOrder: number;
+      outs: number;
+      runs: number;
+      earnedRuns: number;
+      hitsAllowed: number;
+      walksAllowed: number;
+      manualDecision: OfficialPitcherDecision | null;
+    }
 
-      interface MatchPitcherLocalAcc {
-        id: string;
-        sortOrder: number;
-        outs: number;
-        runs: number;
-        earnedRuns: number;
-        hitsAllowed: number;
-        walksAllowed: number;
-        manualDecision: OfficialPitcherDecision | null;
-      }
+    interface SectionAccumulator {
+      targetMatches: LiffStatsMatchItemPayload[];
+      batterMap: Map<string, BatterAcc>;
+      pitcherMap: Map<string, PitcherAcc>;
+      totalEffectiveTeamEr: number;
+    }
 
-      const batterMap = new Map<string, BatterAcc>();
-      const pitcherMap = new Map<string, PitcherAcc>();
-      const pitcherKeyByAtBatId = new Map<string, string>();
-      const priorPitcherKeyByAtBatId = new Map<string, string>();
-      const matchPitchersByMatchId = new Map<string, Map<string, MatchPitcherLocalAcc>>();
-      const matchPitcherSeqByMatchId = new Map<string, number>();
-      const defenseAbsByMatchIdAndInning = new Map<
-        string,
-        Map<number, Array<typeof allAtBats[number]>>
-      >();
+    const createSectionAccumulator = (): SectionAccumulator => ({
+      targetMatches: [],
+      batterMap: new Map<string, BatterAcc>(),
+      pitcherMap: new Map<string, PitcherAcc>(),
+      totalEffectiveTeamEr: 0,
+    });
 
-      const ensureBatter = (
-        key: string,
-        fallbackName: string,
-        fallbackNumber = "-"
-      ): BatterAcc => {
-        const existing = batterMap.get(key);
-        if (existing) return existing;
-        const meta = playerMetaById.get(key);
-        const created: BatterAcc = {
-          id: key,
-          name: meta?.name || fallbackName || "不明",
-          uniformNumber: meta?.uniformNumber || fallbackNumber || "-",
-          matchSet: new Set<string>(),
-          gameLogsByMatchId: new Map<string, OfficialStreakGameLogInput>(),
-          plateAppearances: 0,
-          atBats: 0,
-          singles: 0,
-          doubles: 0,
-          triples: 0,
-          homeRuns: 0,
+    const sectionAccs: Record<StatsFilterKey, SectionAccumulator> = {
+      all: createSectionAccumulator(),
+      official: createSectionAccumulator(),
+      exchange: createSectionAccumulator(),
+      practice: createSectionAccumulator(),
+    };
+
+    const ensureBatterInAcc = (
+      acc: SectionAccumulator,
+      key: string,
+      fallbackName: string,
+      fallbackNumber = "-"
+    ): BatterAcc => {
+      const existing = acc.batterMap.get(key);
+      if (existing) return existing;
+      const meta = playerMetaById.get(key);
+      const created: BatterAcc = {
+        id: key,
+        name: meta?.name || fallbackName || "不明",
+        uniformNumber: meta?.uniformNumber || fallbackNumber || "-",
+        matchSet: new Set<string>(),
+        gameLogsByMatchId: new Map<string, OfficialStreakGameLogInput>(),
+        plateAppearances: 0,
+        atBats: 0,
+        singles: 0,
+        doubles: 0,
+        triples: 0,
+        homeRuns: 0,
+        hits: 0,
+        walks: 0,
+        hitByPitch: 0,
+        runs: 0,
+        rbi: 0,
+        stolenBases: 0,
+        strikeouts: 0,
+        sacBunts: 0,
+        sacFlies: 0,
+      };
+      acc.batterMap.set(key, created);
+      return created;
+    };
+
+    const ensureBatterGameLog = (
+      batter: BatterAcc,
+      matchId: string
+    ): OfficialStreakGameLogInput => {
+      let log = batter.gameLogsByMatchId.get(matchId);
+      if (!log) {
+        log = {
+          pa: 0,
+          ab: 0,
           hits: 0,
           walks: 0,
-          hitByPitch: 0,
-          runs: 0,
-          rbi: 0,
-          stolenBases: 0,
-          strikeouts: 0,
+          hbp: 0,
           sacBunts: 0,
           sacFlies: 0,
+          interferences: 0,
         };
-        batterMap.set(key, created);
-        return created;
-      };
+        batter.gameLogsByMatchId.set(matchId, log);
+      }
+      return log;
+    };
 
-      const ensureBatterGameLog = (
-        batter: BatterAcc,
-        matchId: string
-      ): OfficialStreakGameLogInput => {
-        let log = batter.gameLogsByMatchId.get(matchId);
-        if (!log) {
-          log = {
-            pa: 0,
-            ab: 0,
-            hits: 0,
-            walks: 0,
-            hbp: 0,
-            sacBunts: 0,
-            sacFlies: 0,
-            interferences: 0,
-          };
-          batter.gameLogsByMatchId.set(matchId, log);
+    const ensurePitcherInAcc = (
+      acc: SectionAccumulator,
+      key: string,
+      fallbackName: string,
+      fallbackNumber = "-"
+    ): PitcherAcc => {
+      const existing = acc.pitcherMap.get(key);
+      if (existing) return existing;
+      const meta = playerMetaById.get(key);
+      const created: PitcherAcc = {
+        id: key,
+        name: meta?.name || fallbackName || "不明",
+        uniformNumber: meta?.uniformNumber || fallbackNumber || "-",
+        matchSet: new Set<string>(),
+        wins: 0,
+        losses: 0,
+        saves: 0,
+        holds: 0,
+        completeGames: 0,
+        shutouts: 0,
+        outs: 0,
+        battersFaced: 0,
+        hitsAllowed: 0,
+        homeRunsAllowed: 0,
+        strikeouts: 0,
+        walks: 0,
+        hitByPitch: 0,
+        runs: 0,
+        earnedRuns: 0,
+      };
+      acc.pitcherMap.set(key, created);
+      return created;
+    };
+
+    const isDbCaughtStealingRow = (
+      row: typeof baseAdvances.$inferSelect
+    ): boolean => {
+      const rs = String(row.reason || "");
+      if (
+        rs === "caught_stealing" ||
+        rs.includes("CS") ||
+        rs.includes("盗塁刺") ||
+        rs.includes("盗塁死")
+      ) {
+        return true;
+      }
+      return (
+        Boolean(row.isOut) &&
+        (rs === "steal" ||
+          rs.includes("stolen") ||
+          rs.includes("SB") ||
+          rs.includes("盗塁"))
+      );
+    };
+
+    const lineupsByMatchId = new Map<string, string[]>();
+    for (const lu of allLineups) {
+      if (!lu.playerId || !playerMetaById.has(lu.playerId)) continue;
+      let list = lineupsByMatchId.get(lu.matchId);
+      if (!list) {
+        list = [];
+        lineupsByMatchId.set(lu.matchId, list);
+      }
+      list.push(lu.playerId);
+    }
+
+    for (const tm of enrichedMatches) {
+      const targetBuckets: [SectionAccumulator, SectionAccumulator] = [
+        sectionAccs.all,
+        sectionAccs[tm.matchType],
+      ];
+      targetBuckets[0].targetMatches.push(tm);
+      targetBuckets[1].targetMatches.push(tm);
+
+      const mMeta = matchMetaMap.get(tm.id);
+      const mAbs = atBatsByMatchId.get(tm.id) || [];
+      const hasPersonalData = mAbs.length > 0;
+
+      // 出場ラインナップからの試合数記録（実際に打席・個人データが存在する試合のみ対象）
+      if (hasPersonalData) {
+        const matchPlayerIds = lineupsByMatchId.get(tm.id) || [];
+        for (const pid of matchPlayerIds) {
+          for (const bucket of targetBuckets) {
+            ensureBatterInAcc(bucket, pid, "").matchSet.add(tm.id);
+          }
         }
-        return log;
-      };
+      }
 
-      const ensurePitcher = (
-        key: string,
-        fallbackName: string,
-        fallbackNumber = "-"
-      ): PitcherAcc => {
-        const existing = pitcherMap.get(key);
-        if (existing) return existing;
-        const meta = playerMetaById.get(key);
-        const created: PitcherAcc = {
-          id: key,
-          name: meta?.name || fallbackName || "不明",
-          uniformNumber: meta?.uniformNumber || fallbackNumber || "-",
-          matchSet: new Set<string>(),
-          wins: 0,
-          losses: 0,
-          saves: 0,
-          holds: 0,
-          completeGames: 0,
-          shutouts: 0,
-          outs: 0,
-          battersFaced: 0,
-          hitsAllowed: 0,
-          homeRunsAllowed: 0,
-          strikeouts: 0,
-          walks: 0,
-          hitByPitch: 0,
-          runs: 0,
-          earnedRuns: 0,
-        };
-        pitcherMap.set(key, created);
-        return created;
-      };
-
-      const ensureMatchPitcher = (
-        matchId: string,
+      const matchPitcherMap = new Map<string, MatchPitcherLocalAcc>();
+      let matchPitcherSeq = 0;
+      const ensureMatchPitcherLocal = (
         pKey: string,
         explicitOrder?: number,
         manualDecision?: OfficialPitcherDecision | null
       ): MatchPitcherLocalAcc => {
-        let mMap = matchPitchersByMatchId.get(matchId);
-        if (!mMap) {
-          mMap = new Map<string, MatchPitcherLocalAcc>();
-          matchPitchersByMatchId.set(matchId, mMap);
-        }
-        const existing = mMap.get(pKey);
+        const existing = matchPitcherMap.get(pKey);
         if (existing) {
           if (manualDecision !== undefined && manualDecision !== null) {
             existing.manualDecision = manualDecision;
           }
           return existing;
         }
-        const nextSeq = (matchPitcherSeqByMatchId.get(matchId) || 0) + 1;
-        matchPitcherSeqByMatchId.set(matchId, nextSeq);
+        matchPitcherSeq += 1;
         const created: MatchPitcherLocalAcc = {
           id: pKey,
-          sortOrder: explicitOrder ?? nextSeq,
+          sortOrder: explicitOrder ?? matchPitcherSeq,
           outs: 0,
           runs: 0,
           earnedRuns: 0,
@@ -8519,39 +8578,32 @@ app.get("/stats", async (c) => {
           walksAllowed: 0,
           manualDecision: manualDecision ?? null,
         };
-        mMap.set(pKey, created);
+        matchPitcherMap.set(pKey, created);
         return created;
       };
 
-      // 出場ラインナップからの試合数記録（実際に打席・個人データが存在する試合のみ対象とし、個人データ削除済み試合のスタメン残存による試合数水増しを防止）
-      const matchesWithPersonalData = new Set<string>();
-      for (const ab of allAtBats) {
-        if (targetMatchIds.has(ab.matchId)) {
-          matchesWithPersonalData.add(ab.matchId);
-        }
-      }
-      for (const lu of allLineups) {
-        if (
-          !targetMatchIds.has(lu.matchId) ||
-          !matchesWithPersonalData.has(lu.matchId) ||
-          !lu.playerId
-        ) {
-          continue;
-        }
-        if (playerMetaById.has(lu.playerId)) {
-          ensureBatter(lu.playerId, "").matchSet.add(lu.matchId);
-        }
-      }
-
       // 構造JSONの投手継投に公式記録員手動指定（9.01 / 9.17）がある場合も確実にシード
-      for (const tm of targetMatches) {
-        const oppSt = oppStructureByMatchId.get(tm.id);
-        if (!oppSt?.pitchers) continue;
+      const oppSt = oppStructureByMatchId.get(tm.id);
+      const oppStintByPlayerId = new Map<
+        string,
+        NonNullable<ScorebookSheetStructure["pitchers"]>[number]
+      >();
+      const oppStintByCleanName = new Map<
+        string,
+        NonNullable<ScorebookSheetStructure["pitchers"]>[number]
+      >();
+      if (oppSt?.pitchers) {
         for (const st of oppSt.pitchers) {
+          if (st.playerId && !oppStintByPlayerId.has(st.playerId)) {
+            oppStintByPlayerId.set(st.playerId, st);
+          }
+          const cleanStName = normalizeNameKey(st.name);
+          if (cleanStName && !oppStintByCleanName.has(cleanStName)) {
+            oppStintByCleanName.set(cleanStName, st);
+          }
           const hasManual =
             st.manualDecision !== undefined && st.manualDecision !== null;
-          if (!matchesWithPersonalData.has(tm.id) && !hasManual) continue;
-          const cleanStName = normalizeNameKey(st.name);
+          if (!hasPersonalData && !hasManual) continue;
           const stKey =
             st.playerId ||
             (cleanStName &&
@@ -8562,14 +8614,16 @@ app.get("/stats", async (c) => {
               : "");
           if (!stKey) continue;
           if (hasManual) {
-            const pSeason = ensurePitcher(
-              stKey,
-              st.name || "不明",
-              st.uniformNumber?.trim() || "-"
-            );
-            pSeason.matchSet.add(tm.id);
-            ensureMatchPitcher(
-              tm.id,
+            for (const bucket of targetBuckets) {
+              const pSeason = ensurePitcherInAcc(
+                bucket,
+                stKey,
+                st.name || "不明",
+                st.uniformNumber?.trim() || "-"
+              );
+              pSeason.matchSet.add(tm.id);
+            }
+            ensureMatchPitcherLocal(
               stKey,
               st.order,
               st.manualDecision ?? null
@@ -8578,465 +8632,462 @@ app.get("/stats", async (c) => {
         }
       }
 
-      for (const ab of allAtBats) {
-        if (!targetMatchIds.has(ab.matchId)) continue;
-        const mMeta = matchMetaMap.get(ab.matchId);
-        if (!mMeta) continue;
+      const pitcherKeyByAtBatId = new Map<string, string>();
+      const priorPitcherKeyByAtBatId = new Map<string, string>();
+      const defenseAbsByInning = new Map<number, Array<typeof allAtBats[number]>>();
 
-        const isMyAttack = ab.isTop === mMeta.isMyTeamTop;
-        const snapAb = snapMapByDbAtBatId.get(ab.id);
-        const cls = classifyAtBatResultToken(ab.result, snapAb);
+      if (mMeta) {
+        for (const ab of mAbs) {
+          const isMyAttack = ab.isTop === mMeta.isMyTeamTop;
+          const snapAb = snapMapByDbAtBatId.get(ab.id);
+          const cls =
+            clsByAtBatId.get(ab.id) || classifyAtBatResultToken(ab.result, snapAb);
 
-        if (isMyAttack) {
-          const fallbackName =
-            snapAb?.batterName?.trim() ||
-            extractBatterFromLog(playLogDescByAtBatId.get(ab.id)) ||
-            "";
-          const cleanBatter = normalizeNameKey(fallbackName);
-          const batterKey =
-            ab.batterId ||
-            snapAb?.batterPlayerId ||
-            (cleanBatter
-              ? playerIdByCleanName.get(cleanBatter) || `name:${cleanBatter}`
-              : "");
-
-          const abAdvances = advancesByAtBatId.get(ab.id) || [];
-
-          if (batterKey && !cls.isUnfinishedRunnerOut) {
-            // 公認野球規則 9.15(b): 2ストライク後に代打が出場して三振した場合、打席・打数・三振は前打者に記録
-            const chargeSoToPrior = isMidAtBatStrikeoutChargedToPriorBatter(
-              snapAb?.midAtBatPriorBatter,
-              cls.isStrikeout
-            );
-            const priorInfo =
-              chargeSoToPrior && snapAb?.midAtBatPriorBatter
-                ? snapAb.midAtBatPriorBatter
-                : null;
-            const cleanPrior = priorInfo ? normalizeNameKey(priorInfo.name) : "";
-            const priorKey = priorInfo
-              ? priorInfo.playerId ||
-                (cleanPrior
-                  ? playerIdByCleanName.get(cleanPrior) || `name:${cleanPrior}`
-                  : "")
-              : "";
-
-            // 代打本人も出場試合数は記録
-            const actualBatterAcc = ensureBatter(batterKey, fallbackName);
-            actualBatterAcc.matchSet.add(ab.matchId);
-
-            const b =
-              priorInfo && priorKey
-                ? ensureBatter(
-                    priorKey,
-                    priorInfo.name || "不明",
-                    priorInfo.uniformNumber || "-"
-                  )
-                : actualBatterAcc;
-            b.matchSet.add(ab.matchId);
-            const bGameLog = ensureBatterGameLog(b, ab.matchId);
-
-            b.plateAppearances++;
-            bGameLog.pa++;
-
-            if (cls.isWalk) {
-              b.walks++;
-              bGameLog.walks++;
-            }
-            if (cls.isHbp) {
-              b.hitByPitch++;
-              bGameLog.hbp++;
-            }
-            if (cls.isInterferenceReach) {
-              bGameLog.interferences = (bGameLog.interferences || 0) + 1;
-            }
-            if (cls.isSacBunt) {
-              b.sacBunts++;
-              bGameLog.sacBunts++;
-            }
-            if (cls.isSacFly) {
-              b.sacFlies++;
-              bGameLog.sacFlies++;
-            }
-
-            if (cls.isOfficialAtBat) {
-              b.atBats++;
-              bGameLog.ab++;
-            }
-
-            if (cls.isHomeRun) {
-              b.homeRuns++;
-              b.hits++;
-              bGameLog.hits++;
-            } else if (cls.isTriple) {
-              b.triples++;
-              b.hits++;
-              bGameLog.hits++;
-            } else if (cls.isDouble) {
-              b.doubles++;
-              b.hits++;
-              bGameLog.hits++;
-            } else if (cls.isSingle) {
-              b.singles++;
-              b.hits++;
-              bGameLog.hits++;
-            }
-
-            if (cls.isStrikeout) b.strikeouts++;
-
-            const abSafeRuns = abAdvances.filter(
-              (a) => a.toBase === 4 && !a.isOut
-            );
-            const snapSelfScored = Boolean(
-              snapAb?.advances?.some(
-                (a) => a.from === "BAT" && a.to === "HP" && !a.isOut
-              )
-            );
-            const hasBatterSelfRunRow =
-              abSafeRuns.some(
-                (a) => a.runnerId === batterKey || a.fromBase === 0
-              ) ||
-              (abSafeRuns.length > 0 && snapSelfScored);
-
-            if (cls.isHomeRun && !hasBatterSelfRunRow) {
-              b.runs++;
-            }
-
-            const isForcedWalkRbiEligible =
-              (cls.isWalk || cls.isHbp || cls.isInterferenceReach) &&
-              (abSafeRuns.some((a) => {
-                const r = String(a.reason || "").trim().toLowerCase();
-                return (
-                  r === "walk" ||
-                  r === "hbp" ||
-                  r === "interference" ||
-                  r.includes("押し出し")
-                );
-              }) ||
-                snapAb?.advances?.some(
-                  (a) => !a.isOut && a.to === "HP" && a.method === "walk"
-                ) ||
-                abAdvances.filter((a) => !a.isOut && a.fromBase > 0).length >= 3);
-
-            const explicitRbi = explicitRbiByAtBatId.get(ab.id);
-            const rbiCount =
-              typeof explicitRbi === "number"
-                ? explicitRbi
-                : typeof snapAb?.rbi === "number"
-                ? snapAb.rbi
-                : cls.isGroundedIntoDoublePlay || cls.isErrorReach || cls.isStrikeout
-                ? 0
-                : cls.isWalk || cls.isHbp || cls.isInterferenceReach
-                ? isForcedWalkRbiEligible
-                  ? Math.min(
-                      1,
-                      abSafeRuns.filter(
-                        (a) => !isNonRbiAdvanceReasonForSeason(a.reason)
-                      ).length
-                    )
-                  : 0
-                : abSafeRuns.filter(
-                    (a) => !isNonRbiAdvanceReasonForSeason(a.reason)
-                  ).length + (cls.isHomeRun && !hasBatterSelfRunRow ? 1 : 0);
-            b.rbi += rbiCount;
-          }
-
-          // 走塁（得点・盗塁）集計（公認野球規則 9.07(d)：重盗時に一方が盗塁刺の場合は他方の盗塁も不成立）
-          const isDbCaughtStealingRow = (row: (typeof abAdvances)[number]): boolean => {
-            const rs = String(row.reason || "");
-            if (
-              rs === "caught_stealing" ||
-              rs.includes("CS") ||
-              rs.includes("盗塁刺") ||
-              rs.includes("盗塁死")
-            ) {
-              return true;
-            }
-            return (
-              Boolean(row.isOut) &&
-              (rs === "steal" ||
-                rs.includes("stolen") ||
-                rs.includes("SB") ||
-                rs.includes("盗塁"))
-            );
-          };
-
-          abAdvances.forEach((adv, advIdx) => {
-            const snapAdv = snapAb?.advances?.[advIdx];
-            const fallbackRunner = snapAdv?.runnerName?.trim() || "";
-            const cleanRunner = normalizeNameKey(fallbackRunner);
-            const runnerKey =
-              adv.runnerId ||
-              (cleanRunner
-                ? playerIdByCleanName.get(cleanRunner) || `name:${cleanRunner}`
+          if (isMyAttack) {
+            const fallbackName =
+              snapAb?.batterName?.trim() ||
+              extractBatterFromLog(playLogDescByAtBatId.get(ab.id)) ||
+              "";
+            const cleanBatter = normalizeNameKey(fallbackName);
+            const batterKey =
+              ab.batterId ||
+              snapAb?.batterPlayerId ||
+              (cleanBatter
+                ? playerIdByCleanName.get(cleanBatter) || `name:${cleanBatter}`
                 : "");
-            if (!runnerKey) return;
 
-            const rAcc = ensureBatter(runnerKey, fallbackRunner);
-            rAcc.matchSet.add(ab.matchId);
-            if (adv.toBase === 4 && !adv.isOut) {
-              rAcc.runs++;
-            }
-            const reasonStr = String(adv.reason || "");
-            if (
-              !adv.isOut &&
-              !isDbCaughtStealingRow(adv) &&
-              (reasonStr === "steal" ||
-                reasonStr.includes("stolen") ||
-                reasonStr.includes("SB") ||
-                reasonStr.includes("盗塁"))
-            ) {
-              const hasCompanionCs = abAdvances.some((other) => {
-                if (other === adv || !isDbCaughtStealingRow(other)) return false;
-                if (adv.pitchId && other.pitchId) {
-                  return adv.pitchId === other.pitchId;
-                }
-                return true;
-              });
-              if (!hasCompanionCs) {
-                rAcc.stolenBases++;
-              }
-            }
-          });
-        } else {
-          // 自チーム守備イニング（投手成績：各試合・各ハーフイニングごとに規則 9.16〜9.19 を再構築）
-          const oppSt = oppStructureByMatchId.get(ab.matchId);
-          const fallbackPitcher = snapAb?.pitcherName?.trim() || "";
-          const cleanPitcher = normalizeNameKey(fallbackPitcher);
-          const matchedStint = oppSt?.pitchers?.find(
-            (st) =>
-              (ab.pitcherId && st.playerId === ab.pitcherId) ||
-              (cleanPitcher && normalizeNameKey(st.name) === cleanPitcher)
-          );
-          const pitcherKey =
-            ab.pitcherId ||
-            snapAb?.pitcherPlayerId ||
-            matchedStint?.playerId ||
-            (cleanPitcher &&
-            cleanPitcher !== "相手投手" &&
-            cleanPitcher !== "投手" &&
-            cleanPitcher !== "不明"
-              ? playerIdByCleanName.get(cleanPitcher) || `name:${cleanPitcher}`
-              : "");
+            const abAdvances = advancesByAtBatId.get(ab.id) || [];
 
-          if (pitcherKey) {
-            pitcherKeyByAtBatId.set(ab.id, pitcherKey);
-
-            const p = ensurePitcher(
-              pitcherKey,
-              fallbackPitcher,
-              matchedStint?.uniformNumber?.trim() || "-"
-            );
-            p.matchSet.add(ab.matchId);
-            const mp = ensureMatchPitcher(
-              ab.matchId,
-              pitcherKey,
-              matchedStint?.order,
-              matchedStint?.manualDecision ?? null
-            );
-
-            // 公認野球規則 9.16(h): カウント途中の投手交代における四球帰属
-            const priorInfo = snapAb?.midAtBatPriorPitcher ?? null;
-            let priorPAcc: PitcherAcc | null = null;
-            let priorMPAcc: MatchPitcherLocalAcc | null = null;
-            if (priorInfo) {
-              const cleanPrior = normalizeNameKey(priorInfo.name);
-              const matchedPriorStint = oppSt?.pitchers?.find(
-                (st) =>
-                  (priorInfo.playerId && st.playerId === priorInfo.playerId) ||
-                  (cleanPrior && normalizeNameKey(st.name) === cleanPrior)
+            if (batterKey && !cls.isUnfinishedRunnerOut) {
+              // 公認野球規則 9.15(b): 2ストライク後に代打が出場して三振した場合、打席・打数・三振は前打者に記録
+              const chargeSoToPrior = isMidAtBatStrikeoutChargedToPriorBatter(
+                snapAb?.midAtBatPriorBatter,
+                cls.isStrikeout
               );
-              const resolvedPriorKey =
-                priorInfo.playerId ||
-                matchedPriorStint?.playerId ||
-                (cleanPrior &&
-                cleanPrior !== "相手投手" &&
-                cleanPrior !== "投手" &&
-                cleanPrior !== "不明"
-                  ? playerIdByCleanName.get(cleanPrior) || `name:${cleanPrior}`
+              const priorInfo =
+                chargeSoToPrior && snapAb?.midAtBatPriorBatter
+                  ? snapAb.midAtBatPriorBatter
+                  : null;
+              const cleanPrior = priorInfo ? normalizeNameKey(priorInfo.name) : "";
+              const priorKey = priorInfo
+                ? priorInfo.playerId ||
+                  (cleanPrior
+                    ? playerIdByCleanName.get(cleanPrior) || `name:${cleanPrior}`
+                    : "")
+                : "";
+
+              const abSafeRuns = abAdvances.filter(
+                (a) => a.toBase === 4 && !a.isOut
+              );
+              const snapSelfScored = Boolean(
+                snapAb?.advances?.some(
+                  (a) => a.from === "BAT" && a.to === "HP" && !a.isOut
+                )
+              );
+              const hasBatterSelfRunRow =
+                abSafeRuns.some(
+                  (a) => a.runnerId === batterKey || a.fromBase === 0
+                ) ||
+                (abSafeRuns.length > 0 && snapSelfScored);
+
+              const isForcedWalkRbiEligible =
+                (cls.isWalk || cls.isHbp || cls.isInterferenceReach) &&
+                (abSafeRuns.some((a) => {
+                  const r = String(a.reason || "").trim().toLowerCase();
+                  return (
+                    r === "walk" ||
+                    r === "hbp" ||
+                    r === "interference" ||
+                    r.includes("押し出し")
+                  );
+                }) ||
+                  snapAb?.advances?.some(
+                    (a) => !a.isOut && a.to === "HP" && a.method === "walk"
+                  ) ||
+                  abAdvances.filter((a) => !a.isOut && a.fromBase > 0).length >= 3);
+
+              const explicitRbi = explicitRbiByAtBatId.get(ab.id);
+              const rbiCount =
+                typeof explicitRbi === "number"
+                  ? explicitRbi
+                  : typeof snapAb?.rbi === "number"
+                  ? snapAb.rbi
+                  : cls.isGroundedIntoDoublePlay || cls.isErrorReach || cls.isStrikeout
+                  ? 0
+                  : cls.isWalk || cls.isHbp || cls.isInterferenceReach
+                  ? isForcedWalkRbiEligible
+                    ? Math.min(
+                        1,
+                        abSafeRuns.filter(
+                          (a) => !isNonRbiAdvanceReasonForSeason(a.reason)
+                        ).length
+                      )
+                    : 0
+                  : abSafeRuns.filter(
+                      (a) => !isNonRbiAdvanceReasonForSeason(a.reason)
+                    ).length + (cls.isHomeRun && !hasBatterSelfRunRow ? 1 : 0);
+
+              for (const bucket of targetBuckets) {
+                const actualBatterAcc = ensureBatterInAcc(
+                  bucket,
+                  batterKey,
+                  fallbackName
+                );
+                actualBatterAcc.matchSet.add(ab.matchId);
+
+                const b =
+                  priorInfo && priorKey
+                    ? ensureBatterInAcc(
+                        bucket,
+                        priorKey,
+                        priorInfo.name || "不明",
+                        priorInfo.uniformNumber || "-"
+                      )
+                    : actualBatterAcc;
+                b.matchSet.add(ab.matchId);
+                const bGameLog = ensureBatterGameLog(b, ab.matchId);
+
+                b.plateAppearances++;
+                bGameLog.pa++;
+
+                if (cls.isWalk) {
+                  b.walks++;
+                  bGameLog.walks++;
+                }
+                if (cls.isHbp) {
+                  b.hitByPitch++;
+                  bGameLog.hbp++;
+                }
+                if (cls.isInterferenceReach) {
+                  bGameLog.interferences = (bGameLog.interferences || 0) + 1;
+                }
+                if (cls.isSacBunt) {
+                  b.sacBunts++;
+                  bGameLog.sacBunts++;
+                }
+                if (cls.isSacFly) {
+                  b.sacFlies++;
+                  bGameLog.sacFlies++;
+                }
+
+                if (cls.isOfficialAtBat) {
+                  b.atBats++;
+                  bGameLog.ab++;
+                }
+
+                if (cls.isHomeRun) {
+                  b.homeRuns++;
+                  b.hits++;
+                  bGameLog.hits++;
+                } else if (cls.isTriple) {
+                  b.triples++;
+                  b.hits++;
+                  bGameLog.hits++;
+                } else if (cls.isDouble) {
+                  b.doubles++;
+                  b.hits++;
+                  bGameLog.hits++;
+                } else if (cls.isSingle) {
+                  b.singles++;
+                  b.hits++;
+                  bGameLog.hits++;
+                }
+
+                if (cls.isStrikeout) b.strikeouts++;
+                if (cls.isHomeRun && !hasBatterSelfRunRow) {
+                  b.runs++;
+                }
+                b.rbi += rbiCount;
+              }
+            }
+
+            // 走塁（得点・盗塁）集計（公認野球規則 9.07(d)：重盗時に一方が盗塁刺の場合は他方の盗塁も不成立）
+            abAdvances.forEach((adv, advIdx) => {
+              const snapAdv = snapAb?.advances?.[advIdx];
+              const fallbackRunner = snapAdv?.runnerName?.trim() || "";
+              const cleanRunner = normalizeNameKey(fallbackRunner);
+              const runnerKey =
+                adv.runnerId ||
+                (cleanRunner
+                  ? playerIdByCleanName.get(cleanRunner) || `name:${cleanRunner}`
                   : "");
-              if (resolvedPriorKey && resolvedPriorKey !== pitcherKey) {
-                priorPAcc = ensurePitcher(
-                  resolvedPriorKey,
-                  priorInfo.name || matchedPriorStint?.name || "不明",
-                  priorInfo.uniformNumber ||
+              if (!runnerKey) return;
+
+              const scored = adv.toBase === 4 && !adv.isOut;
+              const reasonStr = String(adv.reason || "");
+              const isValidSteal =
+                !adv.isOut &&
+                !isDbCaughtStealingRow(adv) &&
+                (reasonStr === "steal" ||
+                  reasonStr.includes("stolen") ||
+                  reasonStr.includes("SB") ||
+                  reasonStr.includes("盗塁")) &&
+                !abAdvances.some((other) => {
+                  if (other === adv || !isDbCaughtStealingRow(other)) return false;
+                  if (adv.pitchId && other.pitchId) {
+                    return adv.pitchId === other.pitchId;
+                  }
+                  return true;
+                });
+
+              for (const bucket of targetBuckets) {
+                const rAcc = ensureBatterInAcc(bucket, runnerKey, fallbackRunner);
+                rAcc.matchSet.add(ab.matchId);
+                if (scored) rAcc.runs++;
+                if (isValidSteal) rAcc.stolenBases++;
+              }
+            });
+          } else {
+            // 自チーム守備イニング（投手成績：各試合・各ハーフイニングごとに規則 9.16〜9.19 を再構築）
+            const fallbackPitcher = snapAb?.pitcherName?.trim() || "";
+            const cleanPitcher = normalizeNameKey(fallbackPitcher);
+            const matchedStint =
+              (ab.pitcherId ? oppStintByPlayerId.get(ab.pitcherId) : undefined) ||
+              (cleanPitcher ? oppStintByCleanName.get(cleanPitcher) : undefined);
+            const pitcherKey =
+              ab.pitcherId ||
+              snapAb?.pitcherPlayerId ||
+              matchedStint?.playerId ||
+              (cleanPitcher &&
+              cleanPitcher !== "相手投手" &&
+              cleanPitcher !== "投手" &&
+              cleanPitcher !== "不明"
+                ? playerIdByCleanName.get(cleanPitcher) || `name:${cleanPitcher}`
+                : "");
+
+            if (pitcherKey) {
+              pitcherKeyByAtBatId.set(ab.id, pitcherKey);
+
+              const mp = ensureMatchPitcherLocal(
+                pitcherKey,
+                matchedStint?.order,
+                matchedStint?.manualDecision ?? null
+              );
+
+              // 公認野球規則 9.16(h): カウント途中の投手交代における四球帰属
+              const priorInfo = snapAb?.midAtBatPriorPitcher ?? null;
+              let resolvedPriorKey = "";
+              let resolvedPriorName = "不明";
+              let resolvedPriorUniform = "-";
+              let priorMPAcc: MatchPitcherLocalAcc | null = null;
+              if (priorInfo) {
+                const cleanPrior = normalizeNameKey(priorInfo.name);
+                const matchedPriorStint =
+                  (priorInfo.playerId
+                    ? oppStintByPlayerId.get(priorInfo.playerId)
+                    : undefined) ||
+                  (cleanPrior ? oppStintByCleanName.get(cleanPrior) : undefined);
+                const candPriorKey =
+                  priorInfo.playerId ||
+                  matchedPriorStint?.playerId ||
+                  (cleanPrior &&
+                  cleanPrior !== "相手投手" &&
+                  cleanPrior !== "投手" &&
+                  cleanPrior !== "不明"
+                    ? playerIdByCleanName.get(cleanPrior) || `name:${cleanPrior}`
+                    : "");
+                if (candPriorKey && candPriorKey !== pitcherKey) {
+                  resolvedPriorKey = candPriorKey;
+                  resolvedPriorName =
+                    priorInfo.name || matchedPriorStint?.name || "不明";
+                  resolvedPriorUniform =
+                    priorInfo.uniformNumber ||
                     matchedPriorStint?.uniformNumber?.trim() ||
-                    "-"
+                    "-";
+                  priorMPAcc = ensureMatchPitcherLocal(
+                    resolvedPriorKey,
+                    matchedPriorStint?.order,
+                    matchedPriorStint?.manualDecision ?? null
+                  );
+                  priorPitcherKeyByAtBatId.set(ab.id, resolvedPriorKey);
+                }
+              }
+
+              const chargeWalkToPrior =
+                Boolean(resolvedPriorKey) &&
+                isMidAtBatWalkChargedToPriorPitcher(priorInfo, cls.isWalk);
+
+              if (cls.isHit) mp.hitsAllowed++;
+              if (cls.isWalk) {
+                if (chargeWalkToPrior && priorMPAcc) {
+                  priorMPAcc.walksAllowed++;
+                } else {
+                  mp.walksAllowed++;
+                }
+              }
+
+              for (const bucket of targetBuckets) {
+                const p = ensurePitcherInAcc(
+                  bucket,
+                  pitcherKey,
+                  fallbackPitcher,
+                  matchedStint?.uniformNumber?.trim() || "-"
                 );
-                priorPAcc.matchSet.add(ab.matchId);
-                priorMPAcc = ensureMatchPitcher(
-                  ab.matchId,
-                  resolvedPriorKey,
-                  matchedPriorStint?.order,
-                  matchedPriorStint?.manualDecision ?? null
-                );
-                priorPitcherKeyByAtBatId.set(ab.id, resolvedPriorKey);
+                p.matchSet.add(ab.matchId);
+                let priorPAcc: PitcherAcc | null = null;
+                if (resolvedPriorKey) {
+                  priorPAcc = ensurePitcherInAcc(
+                    bucket,
+                    resolvedPriorKey,
+                    resolvedPriorName,
+                    resolvedPriorUniform
+                  );
+                  priorPAcc.matchSet.add(ab.matchId);
+                }
+
+                if (cls.isHit) p.hitsAllowed++;
+                if (cls.isHomeRun) p.homeRunsAllowed++;
+                if (cls.isStrikeout) p.strikeouts++;
+                if (cls.isWalk) {
+                  if (chargeWalkToPrior && priorPAcc) {
+                    priorPAcc.walks++;
+                  } else {
+                    p.walks++;
+                  }
+                }
+                if (cls.isHbp) p.hitByPitch++;
               }
             }
 
-            const chargeWalkToPrior =
-              priorPAcc !== null &&
-              isMidAtBatWalkChargedToPriorPitcher(priorInfo, cls.isWalk);
-
-            if (cls.isHit) {
-              p.hitsAllowed++;
-              mp.hitsAllowed++;
+            let innList = defenseAbsByInning.get(ab.inning);
+            if (!innList) {
+              innList = [];
+              defenseAbsByInning.set(ab.inning, innList);
             }
-            if (cls.isHomeRun) p.homeRunsAllowed++;
-            if (cls.isStrikeout) p.strikeouts++;
-            if (cls.isWalk) {
-              if (chargeWalkToPrior && priorPAcc && priorMPAcc) {
-                priorPAcc.walks++;
-                priorMPAcc.walksAllowed++;
-              } else {
-                p.walks++;
-                mp.walksAllowed++;
-              }
-            }
-            if (cls.isHbp) p.hitByPitch++;
+            innList.push(ab);
           }
-
-          let mInnMap = defenseAbsByMatchIdAndInning.get(ab.matchId);
-          if (!mInnMap) {
-            mInnMap = new Map<number, Array<typeof allAtBats[number]>>();
-            defenseAbsByMatchIdAndInning.set(ab.matchId, mInnMap);
-          }
-          const innList = mInnMap.get(ab.inning) || [];
-          innList.push(ab);
-          mInnMap.set(ab.inning, innList);
         }
       }
 
-      // 試合ごとに自責点再構築（9.16）・チーム自責点算出（9.16(i) 注）・勝敗S/H完封判定（9.17〜9.19）を実行
-      let totalEffectiveTeamEr = 0;
+      // 試合ごとに自責点再構築（9.16）・チーム自責点算出（9.16(i) 注）・勝敗S/H完封判定（9.17〜9.19）を1回だけ実行
+      const sortedDefInns = Array.from(defenseAbsByInning.entries()).sort(
+        (a, b) => a[0] - b[0]
+      );
 
-      for (const tm of targetMatches) {
-        const mMeta = matchMetaMap.get(tm.id);
-        const mInnMap = defenseAbsByMatchIdAndInning.get(tm.id);
-        const sortedDefInns = mInnMap
-          ? Array.from(mInnMap.entries()).sort((a, b) => a[0] - b[0])
-          : [];
+      let matchTeamErSum = 0;
+      const defenseChronology: MatchDefenseInningChronologyInput[] = [];
 
-        let matchTeamErSum = 0;
-        const defenseChronology: MatchDefenseInningChronologyInput[] = [];
+      for (const [inn, halfAbs] of sortedDefInns) {
+        const halfPlays: HalfInningAtBatPitchingInput[] = halfAbs.map((ab) => {
+          const snapAb = snapMapByDbAtBatId.get(ab.id);
+          const pKey = pitcherKeyByAtBatId.get(ab.id) || "";
+          const priorPKey = priorPitcherKeyByAtBatId.get(ab.id);
+          const defAdvances = advancesByAtBatId.get(ab.id) || [];
+          const mappedDbAdvs: HalfInningAdvanceEventInput[] = defAdvances
+            .filter(
+              (a) =>
+                a.toBase >= 1 &&
+                a.toBase <= 4 &&
+                a.fromBase >= 0 &&
+                a.fromBase <= 3 &&
+                !(a.fromBase > 0 && !a.isOut && a.fromBase === a.toBase)
+            )
+            .map((a) => ({
+              fromBase: a.fromBase as 0 | 1 | 2 | 3,
+              toBase: a.toBase as 1 | 2 | 3 | 4,
+              isOut: Boolean(a.isOut),
+              reason: String(a.reason || ""),
+            }));
+          const effectiveAdvs =
+            snapAb && Array.isArray(snapAb.advances) && snapAb.advances.length > 0
+              ? mapSnapshotAdvancesToPitchingEvents(snapAb.advances)
+              : mappedDbAdvs;
+          const dbSafeRuns = defAdvances.filter(
+            (a) => !a.isOut && a.toBase === 4
+          ).length;
 
-        for (const [inn, halfAbs] of sortedDefInns) {
-          const halfPlays: HalfInningAtBatPitchingInput[] = halfAbs.map((ab) => {
-            const snapAb = snapMapByDbAtBatId.get(ab.id);
-            const pKey = pitcherKeyByAtBatId.get(ab.id) || "";
-            const priorPKey = priorPitcherKeyByAtBatId.get(ab.id);
-            const defAdvances = advancesByAtBatId.get(ab.id) || [];
-            const mappedDbAdvs: HalfInningAdvanceEventInput[] = defAdvances
-              .filter(
-                (a) =>
-                  a.toBase >= 1 &&
-                  a.toBase <= 4 &&
-                  a.fromBase >= 0 &&
-                  a.fromBase <= 3 &&
-                  !(a.fromBase > 0 && !a.isOut && a.fromBase === a.toBase)
-              )
-              .map((a) => ({
-                fromBase: a.fromBase as 0 | 1 | 2 | 3,
-                toBase: a.toBase as 1 | 2 | 3 | 4,
-                isOut: Boolean(a.isOut),
-                reason: String(a.reason || ""),
-              }));
-            const effectiveAdvs =
-              snapAb && Array.isArray(snapAb.advances) && snapAb.advances.length > 0
-                ? mapSnapshotAdvancesToPitchingEvents(snapAb.advances)
-                : mappedDbAdvs;
-            const dbSafeRuns = defAdvances.filter(
-              (a) => !a.isOut && a.toBase === 4
-            ).length;
+          return {
+            atBatId: ab.id,
+            pitcherKey: pKey,
+            priorPitcherKey: priorPKey,
+            rawResult: ab.result,
+            runsInPlay: Math.max(snapAb?.runsInPlay || 0, dbSafeRuns),
+            snapAb,
+            advances: effectiveAdvs,
+          };
+        });
 
-            return {
-              atBatId: ab.id,
-              pitcherKey: pKey,
-              priorPitcherKey: priorPKey,
-              rawResult: ab.result,
-              runsInPlay: Math.max(snapAb?.runsInPlay || 0, dbSafeRuns),
-              snapAb,
-              advances: effectiveAdvs,
-            };
-          });
-
-          const details = evaluateHalfInningEarnedRunDetails(halfPlays);
-          for (const [pKey, ch] of details.pitcherCharges.entries()) {
-            const seasonTarget = pitcherMap.get(pKey);
+        const details = evaluateHalfInningEarnedRunDetails(halfPlays);
+        for (const [pKey, ch] of details.pitcherCharges.entries()) {
+          for (const bucket of targetBuckets) {
+            const seasonTarget = bucket.pitcherMap.get(pKey);
             if (seasonTarget) {
               seasonTarget.outs += ch.outs;
               seasonTarget.battersFaced += ch.battersFaced;
               seasonTarget.runs += ch.runs;
               seasonTarget.earnedRuns += ch.earnedRuns;
             }
-            const matchTarget = matchPitchersByMatchId.get(tm.id)?.get(pKey);
-            if (matchTarget) {
-              matchTarget.outs += ch.outs;
-              matchTarget.runs += ch.runs;
-              matchTarget.earnedRuns += ch.earnedRuns;
-            }
           }
-          matchTeamErSum += details.teamEarnedRuns;
-          defenseChronology.push({
-            inning: inn,
-            scoredRunsInOrder: details.scoredRunsInOrder,
-            pitcherEntrySnapshots: details.pitcherEntrySnapshots,
-          });
+          const matchTarget = matchPitcherMap.get(pKey);
+          if (matchTarget) {
+            matchTarget.outs += ch.outs;
+            matchTarget.runs += ch.runs;
+            matchTarget.earnedRuns += ch.earnedRuns;
+          }
         }
+        matchTeamErSum += details.teamEarnedRuns;
+        defenseChronology.push({
+          inning: inn,
+          scoredRunsInOrder: details.scoredRunsInOrder,
+          pitcherEntrySnapshots: details.pitcherEntrySnapshots,
+        });
+      }
 
-        const mPitcherMap = matchPitchersByMatchId.get(tm.id);
-        const orderedMatchPitchers = mPitcherMap
-          ? Array.from(mPitcherMap.values()).sort(
-              (a, b) => a.sortOrder - b.sortOrder
-            )
-          : [];
+      const orderedMatchPitchers = Array.from(matchPitcherMap.values()).sort(
+        (a, b) => a.sortOrder - b.sortOrder
+      );
 
-        const matchPersonalErSum = orderedMatchPitchers.reduce(
-          (s, mp) => s + mp.earnedRuns,
-          0
-        );
-        totalEffectiveTeamEr +=
-          sortedDefInns.length > 0
-            ? Math.min(matchPersonalErSum, matchTeamErSum)
-            : matchPersonalErSum;
+      const matchPersonalErSum = orderedMatchPitchers.reduce(
+        (s, mp) => s + mp.earnedRuns,
+        0
+      );
+      const matchEffectiveTeamEr =
+        sortedDefInns.length > 0
+          ? Math.min(matchPersonalErSum, matchTeamErSum)
+          : matchPersonalErSum;
+      targetBuckets[0].totalEffectiveTeamEr += matchEffectiveTeamEr;
+      targetBuckets[1].totalEffectiveTeamEr += matchEffectiveTeamEr;
 
-        if (mMeta && orderedMatchPitchers.length > 0) {
-          const myStructScores =
-            myStructureByMatchId.get(tm.id)?.innings.map((s) => s.runs) || [];
-          const oppStructScores =
-            oppStructureByMatchId.get(tm.id)?.innings.map((s) => s.runs) || [];
-          const effectiveMyScores =
-            mMeta.rawMyInningScores.length > 0
-              ? mMeta.rawMyInningScores
-              : myStructScores;
-          const effectiveOppScores =
-            mMeta.rawOpponentInningScores.length > 0
-              ? mMeta.rawOpponentInningScores
-              : oppStructScores;
+      if (mMeta && orderedMatchPitchers.length > 0) {
+        const myStructScores =
+          myStructureByMatchId.get(tm.id)?.innings.map((s) => s.runs) || [];
+        const oppStructScores =
+          oppStructureByMatchId.get(tm.id)?.innings.map((s) => s.runs) || [];
+        const effectiveMyScores =
+          mMeta.rawMyInningScores.length > 0
+            ? mMeta.rawMyInningScores
+            : myStructScores;
+        const effectiveOppScores =
+          mMeta.rawOpponentInningScores.length > 0
+            ? mMeta.rawOpponentInningScores
+            : oppStructScores;
 
-          const decisionEval = evaluateMatchPitcherDecisions({
-            isMyTeamBatFirst: mMeta.isMyTeamTop,
-            scheduledInnings: mMeta.scheduledInnings,
-            myFinalScore: tm.myScore,
-            opponentFinalScore: tm.opponentScore,
-            myInningScores: effectiveMyScores,
-            opponentInningScores: effectiveOppScores,
-            pitchers: orderedMatchPitchers.map((mp, idx) => ({
-              pitcherKey: mp.id,
-              order: idx + 1,
-              outsRecorded: mp.outs,
-              runsAllowed: mp.runs,
-              earnedRunsAllowed: mp.earnedRuns,
-              hitsAllowed: mp.hitsAllowed,
-              walksAllowed: mp.walksAllowed,
-              manualDecision: mp.manualDecision ?? undefined,
-            })),
-            defenseInnings: defenseChronology,
-          });
+        const decisionEval = evaluateMatchPitcherDecisions({
+          isMyTeamBatFirst: mMeta.isMyTeamTop,
+          scheduledInnings: mMeta.scheduledInnings,
+          myFinalScore: tm.myScore,
+          opponentFinalScore: tm.opponentScore,
+          myInningScores: effectiveMyScores,
+          opponentInningScores: effectiveOppScores,
+          pitchers: orderedMatchPitchers.map((mp, idx) => ({
+            pitcherKey: mp.id,
+            order: idx + 1,
+            outsRecorded: mp.outs,
+            runsAllowed: mp.runs,
+            earnedRunsAllowed: mp.earnedRuns,
+            hitsAllowed: mp.hitsAllowed,
+            walksAllowed: mp.walksAllowed,
+            manualDecision: mp.manualDecision ?? undefined,
+          })),
+          defenseInnings: defenseChronology,
+        });
 
-          for (const mp of orderedMatchPitchers) {
-            const dec = decisionEval.byPitcherKey.get(mp.id);
-            const seasonTarget = pitcherMap.get(mp.id);
-            if (!dec || !seasonTarget) continue;
+        for (const mp of orderedMatchPitchers) {
+          const dec = decisionEval.byPitcherKey.get(mp.id);
+          if (!dec) continue;
+          for (const bucket of targetBuckets) {
+            const seasonTarget = bucket.pitcherMap.get(mp.id);
+            if (!seasonTarget) continue;
             if (dec.decision === "win") seasonTarget.wins += 1;
             else if (dec.decision === "loss") seasonTarget.losses += 1;
             else if (dec.decision === "save") seasonTarget.saves += 1;
@@ -9046,6 +9097,13 @@ app.get("/stats", async (c) => {
           }
         }
       }
+    }
+
+    const finalizeSection = (
+      acc: SectionAccumulator
+    ): LiffStatsSectionPayload => {
+      const { targetMatches, batterMap, pitcherMap, totalEffectiveTeamEr } = acc;
+      const chronologicalTargetMatches = [...targetMatches].reverse();
 
       const avgScheduledInnings =
         targetMatches.length > 0
@@ -9319,10 +9377,10 @@ app.get("/stats", async (c) => {
     };
 
     const sectionsByFilter: Record<StatsFilterKey, LiffStatsSectionPayload> = {
-      all: buildSectionForFilter("all"),
-      official: buildSectionForFilter("official"),
-      exchange: buildSectionForFilter("exchange"),
-      practice: buildSectionForFilter("practice"),
+      all: finalizeSection(sectionAccs.all),
+      official: finalizeSection(sectionAccs.official),
+      exchange: finalizeSection(sectionAccs.exchange),
+      practice: finalizeSection(sectionAccs.practice),
     };
 
     return c.json({
@@ -9361,7 +9419,7 @@ app.get("/stats", async (c) => {
  * チーム資料一覧取得API (チーム全体共有 + この編成限定)
  */
 app.get("/documents", async (c) => {
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const teamId = c.req.query("teamId");
 
   const DEMO_DOCUMENTS = [
@@ -9527,7 +9585,7 @@ app.get("/documents", async (c) => {
       categoryLabel: categoryLabels[d.category] || "その他",
       fileType: d.fileType || "PDF",
       fileSize: d.fileSize || "ファイル",
-      updatedAt: new Date(d.createdAt).toLocaleDateString("ja-JP", { year: "numeric", month: "2-digit", day: "2-digit" }),
+      updatedAt: formatJaYmdSlash(new Date(d.createdAt)),
       description: d.description || "",
       fileUrl: d.fileUrl,
       scope: d.scope,
@@ -9843,7 +9901,7 @@ app.post("/documents/upload", async (c) => {
  * 資料登録API
  */
 app.post("/documents", async (c) => {
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   try {
     const body = await c.req.json();
     const { teamId, title, category, fileUrl, fileType, fileSize, description, scope, userId } = body;
@@ -9928,7 +9986,7 @@ app.post("/documents", async (c) => {
  * ❓ チーム・編成Q&A (FAQ) 一覧取得API
  */
 app.get("/faqs", async (c) => {
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const teamId = c.req.query("teamId");
 
   const DEMO_FAQS = [
@@ -10079,7 +10137,7 @@ app.get("/faqs", async (c) => {
  * ❓ Q&A (FAQ) 新規登録API
  */
 app.post("/faqs", async (c) => {
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   try {
     const body = await c.req.json();
     const { teamId, question, answer, category, scope, userId } = body;
@@ -10143,7 +10201,7 @@ app.post("/faqs", async (c) => {
  * 📄 資料更新API (PUT /documents/:id)
  */
 app.put("/documents/:id", async (c) => {
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const id = c.req.param("id");
   try {
     const body = await c.req.json();
@@ -10276,7 +10334,7 @@ app.put("/documents/:id", async (c) => {
  * 📄 資料削除API (DELETE /documents/:id)
  */
 app.delete("/documents/:id", async (c) => {
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const id = c.req.param("id");
   try {
     if (id.startsWith("demo-")) {
@@ -10319,7 +10377,7 @@ app.delete("/documents/:id", async (c) => {
  * ❓ Q&A更新API (PUT /faqs/:id)
  */
 app.put("/faqs/:id", async (c) => {
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const id = c.req.param("id");
   try {
     const body = await c.req.json();
@@ -10417,7 +10475,7 @@ app.put("/faqs/:id", async (c) => {
  * ❓ Q&A削除API (DELETE /faqs/:id)
  */
 app.delete("/faqs/:id", async (c) => {
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const id = c.req.param("id");
   try {
     if (id.startsWith("demo-")) {
@@ -10696,7 +10754,7 @@ app.post("/rules/upload", async (c) => {
  */
 app.get("/rules", async (c) => {
   await ensureRulesTable(c.env.DB);
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const teamId = c.req.query("teamId");
 
   try {
@@ -10799,7 +10857,7 @@ app.get("/rules", async (c) => {
  */
 app.post("/rules", async (c) => {
   await ensureRulesTable(c.env.DB);
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   try {
     const body = await c.req.json();
     const { teamId, title, content, category, scope, userId, priority, isImportant, imageUrl, pdfUrl, pdfName } = body;
@@ -10893,7 +10951,7 @@ app.post("/rules", async (c) => {
  */
 app.put("/rules/:id", async (c) => {
   await ensureRulesTable(c.env.DB);
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const id = c.req.param("id");
   try {
     const body = await c.req.json();
@@ -11040,7 +11098,7 @@ app.put("/rules/:id", async (c) => {
  */
 app.delete("/rules/:id", async (c) => {
   await ensureRulesTable(c.env.DB);
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const id = c.req.param("id");
   try {
     if (id.startsWith("demo-")) {
@@ -11330,7 +11388,7 @@ app.post("/links/upload", async (c) => {
  */
 app.get("/links", async (c) => {
   await ensureLinksTable(c.env.DB);
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const teamId = c.req.query("teamId");
 
   try {
@@ -11432,7 +11490,7 @@ app.get("/links", async (c) => {
  */
 app.post("/links", async (c) => {
   await ensureLinksTable(c.env.DB);
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   try {
     const body = await c.req.json();
     const {
@@ -11545,7 +11603,7 @@ app.post("/links", async (c) => {
  */
 app.put("/links/:id", async (c) => {
   await ensureLinksTable(c.env.DB);
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const id = c.req.param("id");
   try {
     const body = await c.req.json();
@@ -11715,7 +11773,7 @@ app.put("/links/:id", async (c) => {
  */
 app.delete("/links/:id", async (c) => {
   await ensureLinksTable(c.env.DB);
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const id = c.req.param("id");
   try {
     if (id.startsWith("demo-")) {
@@ -11765,7 +11823,7 @@ app.delete("/links/:id", async (c) => {
  * 🛡️ IT管理者ダッシュボード情報取得API (GET /admin/dashboard)
  */
 app.get("/admin/dashboard", async (c) => {
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const teamId = c.req.query("teamId");
   const userId = c.req.query("userId");
   const envMapsKey =
@@ -12468,9 +12526,7 @@ app.get("/admin/dashboard", async (c) => {
           linkedMemberName: linkedMem?.name || null,
         };
       })
-      .sort((a, b) =>
-        a.uniformNumber.localeCompare(b.uniformNumber, "ja", { numeric: true })
-      );
+      .sort((a, b) => compareJaNumeric(a.uniformNumber, b.uniformNumber));
 
     const childrenByParentId = new Map<
       string,
@@ -12486,9 +12542,7 @@ app.get("/admin/dashboard", async (c) => {
       childrenByParentId.set(rel.parentId, list);
     }
     for (const [, list] of childrenByParentId) {
-      list.sort((a, b) =>
-        a.uniformNumber.localeCompare(b.uniformNumber, "ja", { numeric: true })
-      );
+      list.sort((a, b) => compareJaNumeric(a.uniformNumber, b.uniformNumber));
     }
 
     const parseMemberSubRoles = (
@@ -12562,7 +12616,7 @@ app.get("/admin/dashboard", async (c) => {
         const pa = rolePriority[a.role] ?? 99;
         const pb = rolePriority[b.role] ?? 99;
         if (pa !== pb) return pa - pb;
-        return a.name.localeCompare(b.name, "ja");
+        return compareJa(a.name, b.name);
       });
 
     return c.json({
@@ -12616,7 +12670,7 @@ app.get("/admin/dashboard", async (c) => {
  * 🛡️ 参加申請の承認・却下実行API (POST /admin/requests/action)
  */
 app.post("/admin/requests/action", async (c) => {
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   try {
     const body = (await c.req.json()) as {
       teamId?: string;
@@ -12812,7 +12866,7 @@ app.post("/admin/requests/action", async (c) => {
  * 🛡️ メンバーの役割・班更新API (POST /admin/members/update)
  */
 app.post("/admin/members/update", async (c) => {
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   try {
     const body = (await c.req.json()) as {
       teamId?: string;
@@ -12897,7 +12951,7 @@ app.post("/admin/members/update", async (c) => {
  * 手動登録メンバーとLINE等で参加承認されたアカウントを1つに合流・統合
  */
 app.post("/admin/members/merge", async (c) => {
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   try {
     const body = (await c.req.json()) as {
       teamId?: string;
@@ -13537,7 +13591,7 @@ async function resolveProfileMember(
  */
 app.get("/profile", async (c) => {
   await ensureMemberSubLabelsColumn(c.env.DB);
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const teamId = c.req.query("teamId") || "demo-team";
   const memberId = c.req.query("memberId");
   const userId = c.req.query("userId");
@@ -13606,22 +13660,8 @@ app.get("/profile", async (c) => {
       }
     } catch {}
 
-    let sessionUserId: string | undefined;
-    try {
-      if (c.req.raw.headers.get("cookie")) {
-        const auth = getAuth(c.env.DB, c.env);
-        const session = await auth.api
-          .getSession({ headers: c.req.raw.headers as unknown as Headers })
-          .catch(() => null);
-        sessionUserId = session?.user?.id;
-      }
-    } catch {}
-
-    const callerCandidateIds = await expandCandidateUserIds(db, [
-      userId,
-      extractHeaderUserId(c),
-      sessionUserId,
-    ]);
+    const profileAccess = await resolveCallerTeamAccess(c);
+    const callerCandidateIds = profileAccess.candidateUserIds;
 
     const member = await resolveProfileMember(c, db, {
       teamId,
@@ -13781,7 +13821,7 @@ app.get("/profile", async (c) => {
  */
 app.post("/profile", async (c) => {
   await ensureMemberSubLabelsColumn(c.env.DB);
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
 
   try {
     const body = (await c.req.json()) as {
@@ -13903,7 +13943,7 @@ app.post("/profile", async (c) => {
  * 🔗 お子様（選手）との親子紐付け追加 (POST /api/liff/profile/family)
  */
 app.post("/profile/family", async (c) => {
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   try {
     const body = (await c.req.json()) as {
       teamId?: string;
@@ -14012,7 +14052,7 @@ app.delete("/profile/family/:relationId", async (c) => {
     return c.json({ success: true, isDemo: true });
   }
 
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   try {
     const existingRel = await db
       .select()
@@ -14068,7 +14108,7 @@ app.delete("/profile/family/:relationId", async (c) => {
  */
 app.post("/profile/self-player", async (c) => {
   await ensurePlayerProfileColumns(c.env.DB);
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
 
   try {
     const body = (await c.req.json()) as {
@@ -14229,7 +14269,7 @@ app.post("/profile/self-player", async (c) => {
  */
 app.delete("/profile/self-player", async (c) => {
   await ensurePlayerProfileColumns(c.env.DB);
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
 
   try {
     const teamId = (c.req.query("teamId") || "demo-team").trim();
@@ -14293,7 +14333,7 @@ app.delete("/profile/self-player", async (c) => {
  * 🚗 マイカー情報の登録・更新 (POST /api/liff/profile/cars)
  */
 app.post("/profile/cars", async (c) => {
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   try {
     const body = (await c.req.json()) as {
       id?: string;
@@ -14430,7 +14470,7 @@ app.delete("/profile/cars/:carId", async (c) => {
     return c.json({ success: true, isDemo: true });
   }
 
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   try {
     const existingCar = await db
       .select()
@@ -14635,7 +14675,7 @@ async function resolveCanManageTeamPlayers(
 
 app.get("/players", async (c) => {
   await ensurePlayerProfileColumns(c.env.DB);
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const teamId = c.req.query("teamId") || "demo-team";
   const userId = c.req.query("userId");
   const userName = c.req.query("userName");
@@ -15792,7 +15832,7 @@ app.get("/players", async (c) => {
  */
 app.post("/players/create", async (c) => {
   await ensurePlayerProfileColumns(c.env.DB);
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
 
   interface PlayerCreateInputItem {
     name?: string;
@@ -16015,7 +16055,7 @@ app.post("/players/create", async (c) => {
  */
 app.post("/players/:playerId/archive", async (c) => {
   await ensurePlayerProfileColumns(c.env.DB);
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const playerId = c.req.param("playerId");
 
   try {
@@ -16117,7 +16157,7 @@ app.post("/players/:playerId/archive", async (c) => {
  */
 app.delete("/players/:playerId", async (c) => {
   await ensurePlayerProfileColumns(c.env.DB);
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const playerId = c.req.param("playerId");
 
   try {
@@ -16300,7 +16340,7 @@ app.delete("/players/:playerId", async (c) => {
  */
 app.post("/players/:playerId/profile", async (c) => {
   await ensurePlayerProfileColumns(c.env.DB);
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const playerId = c.req.param("playerId");
 
   try {
@@ -16638,7 +16678,7 @@ app.post("/players/:playerId/profile", async (c) => {
  */
 app.post("/players/:playerId/condition", async (c) => {
   await ensurePlayerConditionPeriodsTable(c.env.DB);
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const playerId = c.req.param("playerId");
 
   try {
@@ -16947,7 +16987,7 @@ app.post("/players/:playerId/condition", async (c) => {
  */
 app.post("/players/:playerId/photo", async (c) => {
   await ensurePlayerProfileColumns(c.env.DB);
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const playerId = c.req.param("playerId");
 
   try {
@@ -17036,18 +17076,8 @@ app.post("/players/:playerId/photo", async (c) => {
       safeExt === "png" ? "image/png" : safeExt === "webp" ? "image/webp" : "image/jpeg";
     const arrayBuffer = await file.arrayBuffer();
 
-    const toDataUrl = (): string => {
-      const bytes = new Uint8Array(arrayBuffer);
-      let binary = "";
-      const chunkSize = 8192;
-      for (let i = 0; i < bytes.length; i += chunkSize) {
-        const sub = bytes.subarray(i, i + chunkSize);
-        for (let j = 0; j < sub.length; j++) {
-          binary += String.fromCharCode(sub[j]);
-        }
-      }
-      return `data:${mimeType};base64,${btoa(binary)}`;
-    };
+    const toDataUrl = (): string =>
+      bytesToDataUrlFast(new Uint8Array(arrayBuffer), mimeType);
 
     // デモモードではDBを更新せずプレビュー用DataURLを即時返却
     if (!teamId || teamId === "demo-team" || playerId.startsWith("demo-")) {
@@ -17192,7 +17222,7 @@ app.post("/players/:playerId/photo", async (c) => {
  */
 app.delete("/players/:playerId/photo", async (c) => {
   await ensurePlayerProfileColumns(c.env.DB);
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const playerId = c.req.param("playerId");
   const teamId = c.req.query("teamId") || "";
   const photoKind: "portrait" | "action" =
@@ -17321,7 +17351,7 @@ app.delete("/players/:playerId/photo", async (c) => {
  * LIFF内の試合基本情報編集画面などからセッションCookie不要で登録済み大会候補を取得
  */
 app.get("/tournaments", async (c) => {
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const teamId = c.req.query("teamId");
 
   try {
@@ -17433,7 +17463,7 @@ app.get("/tournaments", async (c) => {
  * LIFF内のチーム設定画面からセッションCookie不要で `organizations.logoImageUrl` + R2 を安全に更新する
  */
 app.post("/teams/:teamId/logo", async (c) => {
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const teamId = (c.req.param("teamId") || "").trim();
 
   try {
@@ -17543,11 +17573,7 @@ app.post("/teams/:teamId/logo", async (c) => {
     const cleanBase64 = rawBase64.includes(",")
       ? (rawBase64.split(",")[1] || "").trim()
       : rawBase64;
-    const binaryStr = atob(cleanBase64);
-    const bytes = new Uint8Array(binaryStr.length);
-    for (let i = 0; i < binaryStr.length; i++) {
-      bytes[i] = binaryStr.charCodeAt(i);
-    }
+    const bytes = base64ToUint8ArrayFast(cleanBase64);
 
     if (bytes.byteLength === 0 || bytes.byteLength > 2_400_000) {
       return c.json(
@@ -17627,7 +17653,7 @@ app.post("/teams/:teamId/logo", async (c) => {
  * 🗑️ チームロゴ画像の削除API (DELETE /teams/:teamId/logo)
  */
 app.delete("/teams/:teamId/logo", async (c) => {
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const teamId = (c.req.param("teamId") || "").trim();
 
   try {
@@ -17705,7 +17731,7 @@ app.delete("/teams/:teamId/logo", async (c) => {
  */
 app.post("/teams/:teamId/cover", async (c) => {
   await ensureAllSchemasOnce(c.env.DB);
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const teamId = (c.req.param("teamId") || "").trim();
 
   try {
@@ -17754,17 +17780,7 @@ app.post("/teams/:teamId/cover", async (c) => {
       }
     }
 
-    const bytesToDataUrl = (bytes: Uint8Array, mime: string): string => {
-      let binary = "";
-      const chunkSize = 8192;
-      for (let i = 0; i < bytes.length; i += chunkSize) {
-        const sub = bytes.subarray(i, i + chunkSize);
-        for (let j = 0; j < sub.length; j++) {
-          binary += String.fromCharCode(sub[j]);
-        }
-      }
-      return `data:${mime};base64,${btoa(binary)}`;
-    };
+    const bytesToDataUrl = bytesToDataUrlFast;
 
     if (!teamId || teamId === "demo-team") {
       if (clearFlag) {
@@ -17886,11 +17902,7 @@ app.post("/teams/:teamId/cover", async (c) => {
       const cleanBase64 = jsonImageBase64.includes(",")
         ? (jsonImageBase64.split(",")[1] || "").trim()
         : jsonImageBase64;
-      const binaryStr = atob(cleanBase64);
-      bytes = new Uint8Array(binaryStr.length);
-      for (let i = 0; i < binaryStr.length; i++) {
-        bytes[i] = binaryStr.charCodeAt(i);
-      }
+      bytes = base64ToUint8ArrayFast(cleanBase64);
       rawMime = jsonMimeType.toLowerCase();
     } else {
       return c.json({ success: false, error: "背景画像ファイルが選択されていません" }, 400);
@@ -17968,7 +17980,7 @@ app.post("/teams/:teamId/cover", async (c) => {
  */
 app.delete("/teams/:teamId/cover", async (c) => {
   await ensureAllSchemasOnce(c.env.DB);
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const teamId = (c.req.param("teamId") || "").trim();
   const userId = c.req.query("userId") || null;
   const userName = c.req.query("userName") || null;

@@ -13,6 +13,7 @@
 
 import { drizzle } from "drizzle-orm/d1";
 import { and, asc, desc, eq, gte, inArray, or } from "drizzle-orm";
+import { formatJaNumber, getJstDateKeyFast } from "@/lib/intl-fast";
 import * as schema from "@/db/schema";
 import {
   classifyAtBatResultToken,
@@ -2395,7 +2396,7 @@ export function buildFeesFlexMessage(params: {
           },
           {
             type: "text",
-            text: `¥${item.amount.toLocaleString("ja-JP")}`,
+            text: `¥${formatJaNumber(item.amount)}`,
             size: "xs",
             weight: "bold",
             color: COLOR_TEXT,
@@ -3121,15 +3122,7 @@ export async function loadAndBuildSpecialEventsMessage(
     .orderBy(asc(teamSpecialEvents.eventDate), desc(teamSpecialEvents.createdAt))
     .all();
 
-  const todayJstParts = new Intl.DateTimeFormat("ja-JP", {
-    timeZone: "Asia/Tokyo",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).formatToParts(new Date());
-  const todayJstKey = `${todayJstParts.find((p) => p.type === "year")?.value || "2026"}-${
-    todayJstParts.find((p) => p.type === "month")?.value || "01"
-  }-${todayJstParts.find((p) => p.type === "day")?.value || "01"}`;
+  const todayJstKey = getJstDateKeyFast();
 
   const openEvents = rawOpenEvents
     .filter((ev) => !ev.publishDate || ev.publishDate <= todayJstKey)

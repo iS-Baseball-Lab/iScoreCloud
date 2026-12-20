@@ -39,6 +39,11 @@ import {
   type RolePermissions,
   type TeamRoleDefinition,
 } from "@/lib/roles";
+import {
+  base64ToUint8ArrayFast,
+  getCachedDrizzle,
+  uint8ArrayToBase64Fast,
+} from "@/lib/worker-perf";
 import type { WorkerEnv } from "@/types/api";
 
 export const IGNORED_MOCK_USER_IDS = new Set([
@@ -129,6 +134,10 @@ const requestAccessCache = new WeakMap<Request, Promise<CallerTeamAccess>>();
 const verifiedIdentityCache = new WeakMap<
   Request,
   Promise<VerifiedRequestIdentity>
+>();
+const parsedJsonBodyCache = new WeakMap<
+  Request,
+  Record<string, unknown> | null
 >();
 const hmacKeyCache = new Map<string, Promise<CryptoKey>>();
 const lineAccessTokenCache = new Map<string, CachedLineTokenEntry>();
@@ -232,23 +241,17 @@ function hasProductionAuthSecrets(env: WorkerEnv): boolean {
 }
 
 function toBase64Url(bytes: Uint8Array): string {
-  let binary = "";
-  for (let i = 0; i < bytes.length; i++) {
-    binary += String.fromCharCode(bytes[i]);
-  }
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+  return uint8ArrayToBase64Fast(bytes)
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/g, "");
 }
 
 function fromBase64Url(input: string): Uint8Array | null {
   try {
     const b64 = input.replace(/-/g, "+").replace(/_/g, "/");
     const padded = b64 + "===".slice((b64.length + 3) % 4);
-    const binary = atob(padded);
-    const out = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) {
-      out[i] = binary.charCodeAt(i);
-    }
-    return out;
+    return base64ToUint8ArrayFast(padded);
   } catch {
     return null;
   }
@@ -750,6 +753,44 @@ export function buildClearLiffSessionCookieHeader(isSecure: boolean): string {
  *   クライアント申告の未検証 `X-Liff-User-Id` / `X-Liff-User-Name` / `?userId=` / `?userName=` および
  *   `/api/liff/*` の JSON `body.userId` を、暗号学的に検証済みの本人IDで上書き（未認証時は完全除去）する。
  */
+const NON_MEMBERSHIP_WRITE_PREFIXES = [
+  "/api/liff/news-generator/",
+  "/api/liff/carpool-convoy/",
+  "/api/liff/carpool-simple/",
+  "/api/liff/baseball-board/",
+  "/api/liff/attendance",
+  "/api/liff/scorebook/",
+  "/api/liff/special-events",
+  "/api/liff/notices",
+  "/api/liff/fees",
+  "/api/liff/gallery/",
+  "/api/liff/umpire",
+  "/api/liff/grounds",
+  "/api/liff/rules",
+  "/api/liff/links",
+  "/api/liff/faqs",
+  "/api/liff/documents",
+  "/api/liff/related-teams",
+  "/api/liff/cheer-songs",
+  "/api/liff/hub-ticker",
+  "/api/attendance",
+  "/api/events",
+  "/api/matches",
+  "/api/carpools",
+  "/api/equipments",
+  "/api/venues",
+  "/api/tournaments",
+];
+
+function shouldInvalidateGlobalAccessBurstCacheOnWrite(
+  pathname: string
+): boolean {
+  for (const prefix of NON_MEMBERSHIP_WRITE_PREFIXES) {
+    if (pathname.startsWith(prefix)) return false;
+  }
+  return true;
+}
+
 export async function sanitizeIncomingApiRequest(
   request: Request,
   env: WorkerEnv
@@ -758,16 +799,17 @@ export async function sanitizeIncomingApiRequest(
   issuedSessionToken: string | null;
   clearInvalidSessionProof: boolean;
 }> {
+  const url = new URL(request.url);
   const reqMethod = request.method.toUpperCase();
   if (
     reqMethod !== "GET" &&
     reqMethod !== "HEAD" &&
-    reqMethod !== "OPTIONS"
+    reqMethod !== "OPTIONS" &&
+    shouldInvalidateGlobalAccessBurstCacheOnWrite(url.pathname)
   ) {
     userGetAccessBurstCache.clear();
   }
 
-  const url = new URL(request.url);
   if (
     !url.pathname.startsWith("/api/") ||
     url.pathname.startsWith("/api/auth/") ||
@@ -853,6 +895,8 @@ export async function sanitizeIncomingApiRequest(
 
   let cachedBodyText: string | null = null;
   let rewrittenJsonBody: string | null = null;
+  let hasParsedJsonCache = false;
+  let parsedJsonObject: Record<string, unknown> | null = null;
   if (
     url.pathname.startsWith("/api/liff/") &&
     method !== "GET" &&
@@ -870,6 +914,8 @@ export async function sanitizeIncomingApiRequest(
         const parsed: unknown = JSON.parse(trimmed);
         if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
           const obj = parsed as Record<string, unknown>;
+          parsedJsonObject = obj;
+          hasParsedJsonCache = true;
           if (Object.prototype.hasOwnProperty.call(obj, "userId")) {
             const desiredUid = identity.userId || "";
             if (obj.userId !== desiredUid) {
@@ -879,7 +925,11 @@ export async function sanitizeIncomingApiRequest(
               mutated = true;
             }
           }
+        } else {
+          hasParsedJsonCache = true;
         }
+      } else if (trimmed.length <= 262_144) {
+        hasParsedJsonCache = true;
       }
     } catch {
       // malformed JSON will be handled by downstream route handler
@@ -887,6 +937,9 @@ export async function sanitizeIncomingApiRequest(
   }
 
   if (!mutated) {
+    if (hasParsedJsonCache) {
+      parsedJsonBodyCache.set(request, parsedJsonObject);
+    }
     return {
       sanitizedRequest: request,
       issuedSessionToken: identity.issuedSessionToken,
@@ -911,6 +964,9 @@ export async function sanitizeIncomingApiRequest(
       : new Request(new Request(url.toString(), request), { headers });
 
   verifiedIdentityCache.set(baseRewritten, Promise.resolve(identity));
+  if (hasParsedJsonCache) {
+    parsedJsonBodyCache.set(baseRewritten, parsedJsonObject);
+  }
   return {
     sanitizedRequest: baseRewritten,
     issuedSessionToken: identity.issuedSessionToken,
@@ -1064,7 +1120,7 @@ export async function linkVerifiedLiffLineUserToCaller(
 async function computeCallerTeamAccess(
   c: Context<{ Bindings: WorkerEnv }>
 ): Promise<CallerTeamAccess> {
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const identity = await resolveVerifiedRequestIdentity(c.req.raw, c.env);
   const sessionUser = identity.sessionUser;
   const primaryUserId = identity.userId;
@@ -1402,7 +1458,7 @@ async function computeCallerTeamAccess(
   };
 }
 
-const USER_GET_ACCESS_BURST_TTL_MS = 2_500;
+const USER_GET_ACCESS_BURST_TTL_MS = 5_000;
 const USER_GET_ACCESS_BURST_MAX = 256;
 const userGetAccessBurstCache = new Map<
   string,
@@ -1425,7 +1481,12 @@ export async function resolveCallerTeamAccess(
   const bypassBurstCache = c.req.header("X-iScore-Bypass-Cache") === "1";
 
   if (!isReadOnlyGet || bypassBurstCache) {
-    userGetAccessBurstCache.clear();
+    if (
+      bypassBurstCache ||
+      shouldInvalidateGlobalAccessBurstCacheOnWrite(new URL(c.req.url).pathname)
+    ) {
+      userGetAccessBurstCache.clear();
+    }
     const freshPromise = computeCallerTeamAccess(c);
     requestAccessCache.set(c.req.raw, freshPromise);
     return freshPromise;
@@ -1679,6 +1740,9 @@ export async function peekJsonBodyFields(
   if (method === "GET" || method === "HEAD" || method === "OPTIONS") {
     return null;
   }
+  if (parsedJsonBodyCache.has(c.req.raw)) {
+    return parsedJsonBodyCache.get(c.req.raw) ?? null;
+  }
   const ct = (c.req.header("content-type") || "").toLowerCase();
   const pathname = new URL(c.req.url).pathname;
   if (
@@ -1690,25 +1754,35 @@ export async function peekJsonBodyFields(
         ct.includes("application/pdf") ||
         ct.includes("application/zip")))
   ) {
+    parsedJsonBodyCache.set(c.req.raw, null);
     return null;
   }
   const contentLength = Number(c.req.header("content-length") || "0");
   if (contentLength > 1_048_576) {
+    parsedJsonBodyCache.set(c.req.raw, null);
     return null;
   }
   try {
     const rawText = await c.req.raw.clone().text();
+    if (rawText.length > 1_048_576) {
+      parsedJsonBodyCache.set(c.req.raw, null);
+      return null;
+    }
     const trimmed = rawText.trim();
     if (!trimmed.startsWith("{")) {
+      parsedJsonBodyCache.set(c.req.raw, null);
       return null;
     }
     const parsed: unknown = JSON.parse(trimmed);
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      return parsed as Record<string, unknown>;
+      const obj = parsed as Record<string, unknown>;
+      parsedJsonBodyCache.set(c.req.raw, obj);
+      return obj;
     }
   } catch {
     // ignore malformed json here; route handler will return 400
   }
+  parsedJsonBodyCache.set(c.req.raw, null);
   return null;
 }
 
@@ -1760,7 +1834,7 @@ export function createLiffTeamIsolationMiddleware(options?: {
 
     const bodyFields = await peekJsonBodyFields(c);
     const access = await resolveCallerTeamAccess(c);
-    const db = drizzle(c.env.DB);
+    const db = getCachedDrizzle(c.env.DB);
 
     // /api/liff/teams/:teamId/logo or /cover
     const pathTeamId = segs[2] === "teams" && segs[3] ? segs[3] : "";
@@ -2330,7 +2404,7 @@ export function createSharedApiTeamIsolationMiddleware(): MiddlewareHandler<{
 
     const bodyFields = await peekJsonBodyFields(c);
     const access = await resolveCallerTeamAccess(c);
-    const db = drizzle(c.env.DB);
+    const db = getCachedDrizzle(c.env.DB);
     const queryTeamId = (c.req.query("teamId") || "").trim();
     const bodyTeamId = pickStringField(bodyFields, "teamId");
     if (queryTeamId && bodyTeamId && queryTeamId !== bodyTeamId) {

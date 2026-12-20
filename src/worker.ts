@@ -131,31 +131,29 @@ app.onError((err, c) => {
   )
 })
 
-// 🌟 CORSを全APIルートに適用（信頼済みオリジンのみに厳格制限）
-app.use('*', async (c, next) => {
-  const reqUrl = new URL(c.req.url)
-  const corsMiddleware = cors({
-    origin: (origin) => resolveAllowedCorsOrigin(origin, reqUrl, c.env),
-    credentials: true,
-    allowHeaders: [
-      'Content-Type',
-      'Authorization',
-      'X-Liff-Access-Token',
-      'X-Liff-Session-Token',
-      'X-Liff-User-Id',
-      'X-Liff-User-Name',
-      'X-iScore-Bypass-Cache',
-    ],
-    allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    exposeHeaders: [
-      'Content-Length',
-      'X-Liff-Session-Token',
-      'X-Liff-Auth-Invalid',
-    ],
-    maxAge: 86400,
-  })
-  return corsMiddleware(c, next)
+// 🌟 CORSを全APIルートに適用（信頼済みオリジンのみに厳格制限・ミドルウェアはトップレベルで1回のみ生成）
+const apiCorsMiddleware = cors({
+  origin: (origin, c) =>
+    resolveAllowedCorsOrigin(origin, new URL(c.req.url), c.env as WorkerEnv),
+  credentials: true,
+  allowHeaders: [
+    'Content-Type',
+    'Authorization',
+    'X-Liff-Access-Token',
+    'X-Liff-Session-Token',
+    'X-Liff-User-Id',
+    'X-Liff-User-Name',
+    'X-iScore-Bypass-Cache',
+  ],
+  allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  exposeHeaders: [
+    'Content-Length',
+    'X-Liff-Session-Token',
+    'X-Liff-Auth-Invalid',
+  ],
+  maxAge: 86400,
 })
+app.use('*', apiCorsMiddleware)
 
 // 🛡️ チーム所属・招待承認ステータスによる厳格なアクセス隔離ガード
 app.use(
@@ -260,6 +258,23 @@ export default {
           return new Response(cfgRes.body, {
             status: cfgRes.status,
             headers: cfgHeaders,
+          })
+        }
+
+        // ⚡ 読取専用 R2 メディア・資料ファイル配信（ランダムトークン/エッジキャッシュ配信、個人セッション照合不要）の高速パス
+        if (
+          (request.method === 'GET' || request.method === 'HEAD') &&
+          (url.pathname.startsWith('/api/images/') ||
+            url.pathname.startsWith('/api/liff/gallery/media/') ||
+            url.pathname.startsWith('/api/documents/files/'))
+        ) {
+          const mediaRes = await app.fetch(request, env, ctx)
+          const mediaHeaders = new Headers(mediaRes.headers)
+          applySecurityHeaders(mediaHeaders, isHttps)
+          return new Response(mediaRes.body, {
+            status: mediaRes.status,
+            statusText: mediaRes.statusText,
+            headers: mediaHeaders,
           })
         }
 

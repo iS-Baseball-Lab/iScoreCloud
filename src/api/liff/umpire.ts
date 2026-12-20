@@ -3,6 +3,11 @@ import { Hono } from "hono";
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import {
+  compareJa,
+  getCachedDrizzle,
+  getJstDateKeyFast,
+} from "@/lib/worker-perf";
+import {
   matches,
   matchUmpirePlans,
   parentChildRelations,
@@ -60,16 +65,7 @@ const CATEGORY_SORT_ORDER: Record<UmpireMemberCategoryKey, number> = {
 };
 
 function getTodayJstDateKey(): string {
-  const parts = new Intl.DateTimeFormat("ja-JP", {
-    timeZone: "Asia/Tokyo",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).formatToParts(new Date());
-  const y = parts.find((p) => p.type === "year")?.value || "2026";
-  const m = parts.find((p) => p.type === "month")?.value || "01";
-  const d = parts.find((p) => p.type === "day")?.value || "01";
-  return `${y}-${m}-${d}`;
+  return getJstDateKeyFast();
 }
 
 function normalizeNameToken(raw: string | null | undefined): string {
@@ -199,7 +195,7 @@ liffUmpireRouter.get("/", async (c) => {
       );
     }
 
-    const db = drizzle(c.env.DB);
+    const db = getCachedDrizzle(c.env.DB);
     const [
       teamRows,
       memberRows,
@@ -472,10 +468,7 @@ liffUmpireRouter.get("/", async (c) => {
         const orderA = CATEGORY_SORT_ORDER[a.primaryCategory || "other"] ?? 9;
         const orderB = CATEGORY_SORT_ORDER[b.primaryCategory || "other"] ?? 9;
         if (orderA !== orderB) return orderA - orderB;
-        return (a.nameKana || a.name).localeCompare(
-          b.nameKana || b.name,
-          "ja"
-        );
+        return compareJa(a.nameKana || a.name, b.nameKana || b.name);
       }
     );
 
@@ -643,7 +636,7 @@ liffUmpireRouter.put("/settings", async (c) => {
       );
     }
 
-    const db = drizzle(c.env.DB);
+    const db = getCachedDrizzle(c.env.DB);
     await db
       .update(teams)
       .set({
@@ -697,7 +690,7 @@ liffUmpireRouter.put("/skills", async (c) => {
       );
     }
 
-    const db = drizzle(c.env.DB);
+    const db = getCachedDrizzle(c.env.DB);
     const memberRows = await db
       .select()
       .from(teamMembers)
@@ -909,7 +902,7 @@ liffUmpireRouter.put("/match-plan/:matchId", async (c) => {
       );
     }
 
-    const db = drizzle(c.env.DB);
+    const db = getCachedDrizzle(c.env.DB);
     const matchRow = await db
       .select()
       .from(matches)
@@ -1040,7 +1033,7 @@ liffUmpireRouter.post("/dispatches", async (c) => {
       );
     }
 
-    const db = drizzle(c.env.DB);
+    const db = getCachedDrizzle(c.env.DB);
     const newId = `udisp_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
     const nowDate = new Date();
     const assignments = normalizeDispatchAssignments(body.assignments);
@@ -1129,7 +1122,7 @@ liffUmpireRouter.put("/dispatches/:id", async (c) => {
       );
     }
 
-    const db = drizzle(c.env.DB);
+    const db = getCachedDrizzle(c.env.DB);
     const existing = await db
       .select()
       .from(umpireDispatchRecords)
@@ -1336,7 +1329,7 @@ liffUmpireRouter.delete("/dispatches/:id", async (c) => {
       );
     }
 
-    const db = drizzle(c.env.DB);
+    const db = getCachedDrizzle(c.env.DB);
     const existing = await db
       .select()
       .from(umpireDispatchRecords)

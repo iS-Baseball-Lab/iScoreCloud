@@ -1,4 +1,5 @@
 // filepath: src/lib/liff/squad-sort.ts
+import { compareJaBaseNumeric } from "@/lib/intl-fast";
 /**
  * 🔀 チーム編成一覧 共通ソートエンジン（Single Source of Truth）
  *
@@ -103,10 +104,7 @@ function normalizeSortOrder(value?: number | null): number | null {
 }
 
 function compareNamesJa(a: string, b: string): number {
-  return (a || "").localeCompare(b || "", "ja", {
-    numeric: true,
-    sensitivity: "base",
-  });
+  return compareJaBaseNumeric(a, b);
 }
 
 /**

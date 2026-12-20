@@ -2,6 +2,7 @@
 import { Hono } from "hono";
 import type { Context } from "hono";
 import { drizzle } from "drizzle-orm/d1";
+import { compareJa, getCachedDrizzle } from "@/lib/worker-perf";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/sqlite-core";
 import {
@@ -556,7 +557,7 @@ liffAdminMgmtRouter.get("/teams", async (c) => {
     return c.json(payload);
   }
 
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const currentRow = await db
     .select({
       id: teams.id,
@@ -759,7 +760,7 @@ liffAdminMgmtRouter.patch("/teams/current", async (c) => {
     return c.json({ success: false, error: "管理者権限がありません" }, 403);
   }
 
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const currentTeam = await db
     .select({ id: teams.id, organizationId: teams.organizationId, name: teams.name })
     .from(teams)
@@ -885,7 +886,7 @@ liffAdminMgmtRouter.post("/teams/squad", async (c) => {
     return c.json({ success: false, error: "管理者権限がありません" }, 403);
   }
 
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const baseTeam = await db
     .select()
     .from(teams)
@@ -1088,7 +1089,7 @@ liffAdminMgmtRouter.put("/teams/sort-order", async (c) => {
     );
   }
 
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const currentTeamRow = await db
     .select({
       id: teams.id,
@@ -1195,7 +1196,7 @@ liffAdminMgmtRouter.delete("/teams/squad/:squadId", async (c) => {
     return c.json({ success: false, error: "この編成を削除する権限がありません" }, 403);
   }
 
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const targetSquad = await db
     .select()
     .from(teams)
@@ -1556,7 +1557,7 @@ liffAdminMgmtRouter.post("/create-club", async (c) => {
     );
   }
 
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const orgId = crypto.randomUUID();
   const newTeamId = crypto.randomUUID();
   const yearVal =
@@ -1713,7 +1714,7 @@ liffAdminMgmtRouter.get("/cars", async (c) => {
     return c.json(payload);
   }
 
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const owner2Alias = alias(teamMembers, "owner2");
 
   const [carRows, memberRows] = await Promise.all([
@@ -1787,7 +1788,7 @@ liffAdminMgmtRouter.get("/cars", async (c) => {
       const aShared = !a.ownerId;
       const bShared = !b.ownerId;
       if (aShared !== bShared) return aShared ? -1 : 1;
-      return (a.ownerName || a.name).localeCompare(b.ownerName || b.name, "ja");
+      return compareJa(a.ownerName || a.name, b.ownerName || b.name);
     });
 
   const adultMembers = memberRows
@@ -1803,7 +1804,7 @@ liffAdminMgmtRouter.get("/cars", async (c) => {
       role: m.role,
       memberType: m.memberType,
     }))
-    .sort((a, b) => a.name.localeCompare(b.name, "ja"));
+    .sort((a, b) => compareJa(a.name, b.name));
 
   const summary = {
     totalCars: cars.length,
@@ -1890,7 +1891,7 @@ liffAdminMgmtRouter.post("/cars", async (c) => {
   );
   const fuelEfficiency = Math.min(50, Math.max(1, Number(body.fuelEfficiency) || 10));
 
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const ownersToCheck = [rawOwner1, rawOwner2].filter(Boolean);
   if (ownersToCheck.length > 0) {
     const validOwners = await db
@@ -1959,7 +1960,7 @@ liffAdminMgmtRouter.delete("/cars/:carId", async (c) => {
     return c.json({ success: false, error: "管理者権限がありません" }, 403);
   }
 
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const existingCar = await db
     .select({ id: memberCars.id })
     .from(memberCars)
@@ -2100,7 +2101,7 @@ liffAdminMgmtRouter.get("/roles", async (c) => {
     return c.json(payload);
   }
 
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const [teamRow, memberRows, roleRows] = await Promise.all([
     db
       .select({
@@ -2174,7 +2175,7 @@ liffAdminMgmtRouter.get("/roles", async (c) => {
       const pa = rolePriority[a.role] ?? 99;
       const pb = rolePriority[b.role] ?? 99;
       if (pa !== pb) return pa - pb;
-      return a.name.localeCompare(b.name, "ja");
+      return compareJa(a.name, b.name);
     });
 
   const payload: AdminRolesResponse = {
@@ -2239,7 +2240,7 @@ liffAdminMgmtRouter.post("/roles/member", async (c) => {
     return c.json({ success: false, error: "管理者権限がありません" }, 403);
   }
 
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const [teamRow, roleRows] = await Promise.all([
     db
       .select({
@@ -2585,7 +2586,7 @@ liffAdminMgmtRouter.delete("/roles/member/:memberId", async (c) => {
     return c.json({ success: false, error: "管理者権限がありません" }, 403);
   }
 
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const [teamRow, target] = await Promise.all([
     db
       .select({
@@ -2681,7 +2682,7 @@ liffAdminMgmtRouter.put("/roles/titles", async (c) => {
     return c.json({ success: false, error: "管理者権限がありません" }, 403);
   }
 
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const [teamRow, existingRoleRows, allActive] = await Promise.all([
     db
       .select({ rolePermissionsJson: teams.rolePermissionsJson })
@@ -2901,7 +2902,7 @@ liffAdminMgmtRouter.get("/family", async (c) => {
     return c.json(payload);
   }
 
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const [teamRow, playerRows, memberRows, relationRows] = await Promise.all([
     db
       .select({ memberSubLabels: teams.memberSubLabels })
@@ -2961,7 +2962,7 @@ liffAdminMgmtRouter.get("/family", async (c) => {
       const na = parseInt(a.uniformNumber, 10);
       const nb = parseInt(b.uniformNumber, 10);
       if (!Number.isNaN(na) && !Number.isNaN(nb) && na !== nb) return na - nb;
-      return a.name.localeCompare(b.name, "ja");
+      return compareJa(a.name, b.name);
     });
 
   const adultMembers = memberRows
@@ -2978,7 +2979,7 @@ liffAdminMgmtRouter.get("/family", async (c) => {
       role: m.role || "parent",
       subLabel: subLabelsMap[m.memberId] || "",
     }))
-    .sort((a, b) => a.name.localeCompare(b.name, "ja"));
+    .sort((a, b) => compareJa(a.name, b.name));
 
   const relations: AdminFamilyRelationItem[] = relationRows.map((r) => ({
     id: r.id,
@@ -3045,7 +3046,7 @@ liffAdminMgmtRouter.post("/family/relation", async (c) => {
     return c.json({ success: false, error: "管理者権限がありません" }, 403);
   }
 
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const existing = await db
     .select({ childId: parentChildRelations.childId })
     .from(parentChildRelations)
@@ -3099,7 +3100,7 @@ liffAdminMgmtRouter.delete("/family/relation/:relationId", async (c) => {
     return c.json({ success: false, error: "管理者権限がありません" }, 403);
   }
 
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   await db
     .delete(parentChildRelations)
     .where(
@@ -3138,7 +3139,7 @@ liffAdminMgmtRouter.post("/family/duty-batch", async (c) => {
     return c.json({ success: false, error: "管理者権限がありません" }, 403);
   }
 
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const tRow = await db
     .select({ memberSubLabels: teams.memberSubLabels })
     .from(teams)
@@ -3224,7 +3225,7 @@ liffAdminMgmtRouter.get("/tournaments", async (c) => {
     return c.json(payload);
   }
 
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const [teamOrgRow, allTournaments] = await Promise.all([
     db
       .select({ orgCategory: organizations.category })
@@ -3354,7 +3355,7 @@ liffAdminMgmtRouter.post("/tournaments", async (c) => {
     return c.json({ success: false, error: "管理者権限がありません" }, 403);
   }
 
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const tenant = await resolveTeamTenantIds(db, ctx.teamId);
   const values = {
     name: trnName,
@@ -3422,7 +3423,7 @@ liffAdminMgmtRouter.delete("/tournaments/:tournamentId", async (c) => {
     return c.json({ success: false, error: "管理者権限がありません" }, 403);
   }
 
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const existing = await db
     .select()
     .from(tournaments)
@@ -3623,7 +3624,7 @@ liffAdminMgmtRouter.get("/equipments", async (c) => {
     return c.json(payload);
   }
 
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const [rows, teamRow, carRows, memberRows] = await Promise.all([
     db
       .select()
@@ -3678,7 +3679,7 @@ liffAdminMgmtRouter.get("/equipments", async (c) => {
     if (a.roleLabel !== b.roleLabel) {
       return a.roleLabel === "指導者" ? -1 : 1;
     }
-    return a.name.localeCompare(b.name, "ja");
+    return compareJa(a.name, b.name);
   });
 
   const carLabelById = new Map<string, string>();
@@ -3711,7 +3712,7 @@ liffAdminMgmtRouter.get("/equipments", async (c) => {
   carOptions.sort((a, b) => {
     if (a.isCargo !== b.isCargo) return a.isCargo ? -1 : 1;
     if (a.isShared !== b.isShared) return a.isShared ? -1 : 1;
-    return a.label.localeCompare(b.label, "ja");
+    return compareJa(a.label, b.label);
   });
 
   const validEquipmentIds = new Set(rows.map((r) => r.id));
@@ -3794,7 +3795,7 @@ liffAdminMgmtRouter.post("/equipments/sets", async (c) => {
     return c.json({ success: false, error: "管理者権限がありません" }, 403);
   }
 
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const [eqRows, teamRow] = await Promise.all([
     db
       .select({ id: teamEquipments.id })
@@ -3879,7 +3880,7 @@ liffAdminMgmtRouter.delete("/equipments/sets/:setId", async (c) => {
     return c.json({ success: false, error: "管理者権限がありません" }, 403);
   }
 
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const teamRow = await db
     .select({ equipmentSetsJson: teams.equipmentSetsJson })
     .from(teams)
@@ -3938,7 +3939,7 @@ liffAdminMgmtRouter.post("/equipments", async (c) => {
   const qty = Math.min(999, Math.max(1, Number(body.quantity) || 1));
   const descText = body.description ? body.description.trim() || null : null;
   const isHeavy = Boolean(body.isHeavy);
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
 
   // クロステナント防止：同一チーム内の車両ID・メンバーIDのみ許可
   let safeDefaultCarId: string | null = null;
@@ -4018,7 +4019,7 @@ liffAdminMgmtRouter.delete("/equipments/:equipmentId", async (c) => {
     return c.json({ success: false, error: "管理者権限がありません" }, 403);
   }
 
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const teamRow = await db
     .select({ equipmentSetsJson: teams.equipmentSetsJson })
     .from(teams)

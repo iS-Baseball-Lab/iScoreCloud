@@ -4,6 +4,7 @@ import { drizzle } from "drizzle-orm/d1";
 import { eq, asc } from "drizzle-orm";
 import { MatchService } from "@/services/match.service";
 import { isGemini4GenerationModel } from "@/lib/gemini-models";
+import { getCachedDrizzleWithSchema } from "@/lib/worker-perf";
 import * as schema from "@/db/schema";
 import type { WorkerEnv, AtBatEvent, ValidationMessage } from "@/types/api";
 
@@ -13,7 +14,7 @@ const { matches, teams } = schema;
 
 // 1. スコアブック画像のAI解析エンドポイント
 scorebookRouter.post("/:id/scorebook/import", async (c) => {
-  const db = drizzle(c.env.DB, { schema });
+  const db = getCachedDrizzleWithSchema(c.env.DB);
   const matchId = c.req.param("id") as string;
   const apiKey = c.env.GEMINI_API_KEY;
 
@@ -452,7 +453,7 @@ ${legendPromptAdd}${playerRosterPrompt}${lineupPrompt}${opponentLineupPrompt}${t
 });
 
 scorebookRouter.post("/:id/scorebook/save", async (c) => {
-  const db = drizzle(c.env.DB, { schema });
+  const db = getCachedDrizzleWithSchema(c.env.DB);
   const matchId = c.req.param("id") as string;
 
   try {

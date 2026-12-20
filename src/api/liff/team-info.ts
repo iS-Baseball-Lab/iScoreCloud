@@ -1,6 +1,7 @@
 // filepath: src/api/liff/team-info.ts
 import { Hono } from "hono";
 import { drizzle } from "drizzle-orm/d1";
+import { compareJa, getCachedDrizzle } from "@/lib/worker-perf";
 import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import {
   matches,
@@ -92,7 +93,7 @@ function compareUniformNumbers(a: string, b: string): number {
   if (!Number.isNaN(na) && !Number.isNaN(nb) && na !== nb) {
     return na - nb;
   }
-  return ta.localeCompare(tb, "ja");
+  return compareJa(ta, tb);
 }
 
 function buildDemoTeamInfoResponse(): TeamInfoResponse {
@@ -343,7 +344,7 @@ liffTeamInfoRouter.get("/", async (c) => {
       );
     }
 
-    const db = drizzle(c.env.DB);
+    const db = getCachedDrizzle(c.env.DB);
 
     const currentRow = await db
       .select({
@@ -619,7 +620,7 @@ liffTeamInfoRouter.get("/", async (c) => {
         const ra = getGradeSortRank(a.label);
         const rb = getGradeSortRank(b.label);
         if (ra !== rb) return ra - rb;
-        return a.label.localeCompare(b.label, "ja");
+        return compareJa(a.label, b.label);
       });
 
     const playerOptions: TeamPlayerSelectOption[] = [...activePlayers]
@@ -719,7 +720,7 @@ liffTeamInfoRouter.get("/", async (c) => {
       const pa = rolePriorityMap[a.primaryRoleKey] ?? 99;
       const pb = rolePriorityMap[b.primaryRoleKey] ?? 99;
       if (pa !== pb) return pa - pb;
-      return a.name.localeCompare(b.name, "ja");
+      return compareJa(a.name, b.name);
     });
 
     const squads: TeamSquadSummaryItem[] = siblingRows.map((s) => ({
@@ -763,7 +764,7 @@ liffTeamInfoRouter.get("/", async (c) => {
         if (a.isPrimaryHome !== b.isPrimaryHome) {
           return a.isPrimaryHome ? -1 : 1;
         }
-        return a.name.localeCompare(b.name, "ja");
+        return compareJa(a.name, b.name);
       })
       .slice(0, 4);
 
@@ -945,7 +946,7 @@ liffTeamInfoRouter.put("/", async (c) => {
         ? body.homeGround.trim().slice(0, 80)
         : "";
 
-    const db = drizzle(c.env.DB);
+    const db = getCachedDrizzle(c.env.DB);
     const currentTeamRow = await db
       .select({
         id: teams.id,

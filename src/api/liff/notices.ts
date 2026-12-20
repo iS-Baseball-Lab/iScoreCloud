@@ -2,6 +2,7 @@
 import { Hono } from "hono";
 import { and, desc, eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
+import { getCachedDrizzle, getJstDateKeyFast } from "@/lib/worker-perf";
 import {
   parentChildRelations,
   playerConditionPeriods,
@@ -43,16 +44,7 @@ const liffNoticesRouter = new Hono<{ Bindings: WorkerEnv }>();
 const SAFE_TEAM_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
 
 function getTodayJstDateKey(): string {
-  const parts = new Intl.DateTimeFormat("ja-JP", {
-    timeZone: "Asia/Tokyo",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).formatToParts(new Date());
-  const y = parts.find((p) => p.type === "year")?.value || "2026";
-  const m = parts.find((p) => p.type === "month")?.value || "01";
-  const d = parts.find((p) => p.type === "day")?.value || "01";
-  return `${y}-${m}-${d}`;
+  return getJstDateKeyFast();
 }
 
 export function canPostTeamNotices(
@@ -191,7 +183,7 @@ liffNoticesRouter.get("/", async (c) => {
       );
     }
 
-    const db = drizzle(c.env.DB);
+    const db = getCachedDrizzle(c.env.DB);
     const [
       noticeRows,
       readRows,
@@ -499,7 +491,7 @@ liffNoticesRouter.delete("/upload", async (c) => {
       return c.json({ success: true });
     }
 
-    const db = drizzle(c.env.DB);
+    const db = getCachedDrizzle(c.env.DB);
     const existingRows = await db
       .select({
         imageUrl: teamNotices.imageUrl,
@@ -609,7 +601,7 @@ liffNoticesRouter.post("/", async (c) => {
       );
     }
 
-    const db = drizzle(c.env.DB);
+    const db = getCachedDrizzle(c.env.DB);
     const nowDate = new Date();
     const noticeId = `ntc_${crypto.randomUUID().replace(/-/g, "").slice(0, 20)}`;
     const authorName =
@@ -710,7 +702,7 @@ liffNoticesRouter.put("/:id", async (c) => {
 
     await ensureAllSchemasOnce(c.env.DB);
     const access = await resolveCallerTeamAccess(c);
-    const db = drizzle(c.env.DB);
+    const db = getCachedDrizzle(c.env.DB);
 
     const existing = await db
       .select()
@@ -855,7 +847,7 @@ liffNoticesRouter.delete("/:id", async (c) => {
 
     await ensureAllSchemasOnce(c.env.DB);
     const access = await resolveCallerTeamAccess(c);
-    const db = drizzle(c.env.DB);
+    const db = getCachedDrizzle(c.env.DB);
 
     const existing = await db
       .select()
@@ -924,7 +916,7 @@ liffNoticesRouter.post("/:id/ack", async (c) => {
 
     await ensureAllSchemasOnce(c.env.DB);
     const access = await resolveCallerTeamAccess(c);
-    const db = drizzle(c.env.DB);
+    const db = getCachedDrizzle(c.env.DB);
 
     const existing = await db
       .select({ id: teamNotices.id, teamId: teamNotices.teamId })

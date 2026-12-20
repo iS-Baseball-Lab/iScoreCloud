@@ -3,6 +3,11 @@ import { Hono } from "hono";
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import {
+  compareJa,
+  getCachedDrizzle,
+  getJstDateKeyFast,
+} from "@/lib/worker-perf";
+import {
   parentChildRelations,
   playerConditionPeriods,
   players,
@@ -230,9 +235,9 @@ function buildViewerCandidatesFromTeamMembers(
     });
   }
   candidates.sort((a, b) => {
-    const k = a.sortKey.localeCompare(b.sortKey, "ja");
+    const k = compareJa(a.sortKey, b.sortKey);
     if (k !== 0) return k;
-    return a.name.localeCompare(b.name, "ja");
+    return compareJa(a.name, b.name);
   });
   return candidates.map(({ sortKey: _ignored, ...rest }) => rest);
 }
@@ -274,16 +279,7 @@ function resolveCallerMemberIdsFromAccess(
 }
 
 function getTodayJstDateKey(): string {
-  const parts = new Intl.DateTimeFormat("ja-JP", {
-    timeZone: "Asia/Tokyo",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).formatToParts(new Date());
-  const y = parts.find((p) => p.type === "year")?.value || "2026";
-  const m = parts.find((p) => p.type === "month")?.value || "01";
-  const d = parts.find((p) => p.type === "day")?.value || "01";
-  return `${y}-${m}-${d}`;
+  return getJstDateKeyFast();
 }
 
 function sanitizeOptionalDateStr(raw: unknown): string | null {
@@ -353,7 +349,7 @@ function sortSpecialEventItems(
     if (aDate !== bDate) {
       return bDate.localeCompare(aDate);
     }
-    return a.title.localeCompare(b.title, "ja");
+    return compareJa(a.title, b.title);
   });
 }
 
@@ -803,7 +799,7 @@ liffSpecialEventsRouter.get("/", async (c) => {
       );
     }
 
-    const db = drizzle(c.env.DB);
+    const db = getCachedDrizzle(c.env.DB);
     const [
       eventRows,
       responseRows,
@@ -1111,7 +1107,7 @@ liffSpecialEventsRouter.delete("/upload-qr", async (c) => {
       );
     }
 
-    const db = drizzle(c.env.DB);
+    const db = getCachedDrizzle(c.env.DB);
     await cleanupUnreferencedSpecialEventQrUrls(
       db,
       c.env.BUCKET,
@@ -1172,7 +1168,7 @@ liffSpecialEventsRouter.patch("/group-rename", async (c) => {
       );
     }
 
-    const db = drizzle(c.env.DB);
+    const db = getCachedDrizzle(c.env.DB);
     await db
       .update(teamSpecialEvents)
       .set({
@@ -1356,7 +1352,7 @@ liffSpecialEventsRouter.post("/", async (c) => {
       );
     }
 
-    const db = drizzle(c.env.DB);
+    const db = getCachedDrizzle(c.env.DB);
     let validatedViewerIds: string[] = [];
     if (resultsVisibility === "selected_members" && requestedViewerIds.length > 0) {
       const teamMemberRows = await db
@@ -1476,7 +1472,7 @@ liffSpecialEventsRouter.put("/:specialEventId", async (c) => {
     }
 
     await ensureAllSchemasOnce(c.env.DB);
-    const db = drizzle(c.env.DB);
+    const db = getCachedDrizzle(c.env.DB);
     const existing = await db
       .select()
       .from(teamSpecialEvents)
@@ -1818,7 +1814,7 @@ liffSpecialEventsRouter.delete("/:specialEventId", async (c) => {
     }
 
     await ensureAllSchemasOnce(c.env.DB);
-    const db = drizzle(c.env.DB);
+    const db = getCachedDrizzle(c.env.DB);
     const existing = await db
       .select()
       .from(teamSpecialEvents)
@@ -1952,7 +1948,7 @@ liffSpecialEventsRouter.post("/:specialEventId/respond", async (c) => {
     }
 
     await ensureAllSchemasOnce(c.env.DB);
-    const db = drizzle(c.env.DB);
+    const db = getCachedDrizzle(c.env.DB);
     const existingEvent = await db
       .select()
       .from(teamSpecialEvents)
@@ -2304,7 +2300,7 @@ liffSpecialEventsRouter.post("/:specialEventId/report-payment", async (c) => {
     }
 
     await ensureAllSchemasOnce(c.env.DB);
-    const db = drizzle(c.env.DB);
+    const db = getCachedDrizzle(c.env.DB);
     const existingEvent = await db
       .select()
       .from(teamSpecialEvents)
@@ -2729,7 +2725,7 @@ liffSpecialEventsRouter.patch("/:specialEventId/fee-paid", async (c) => {
     }
 
     await ensureAllSchemasOnce(c.env.DB);
-    const db = drizzle(c.env.DB);
+    const db = getCachedDrizzle(c.env.DB);
     const existingEvent = await db
       .select()
       .from(teamSpecialEvents)

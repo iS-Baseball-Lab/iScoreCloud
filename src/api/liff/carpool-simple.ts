@@ -1,6 +1,7 @@
 // filepath: src/api/liff/carpool-simple.ts
 import { Hono } from "hono";
 import { drizzle } from "drizzle-orm/d1";
+import { compareJa, getCachedDrizzle } from "@/lib/worker-perf";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import * as schema from "@/db/schema";
 import { ensureAllSchemasOnce } from "@/lib/db-helper";
@@ -580,7 +581,7 @@ liffCarpoolSimpleRouter.get("/context", async (c) => {
 
   try {
     await ensureAllSchemasOnce(c.env.DB);
-    const db = drizzle(c.env.DB);
+    const db = getCachedDrizzle(c.env.DB);
 
     const [
       teamRow,
@@ -999,7 +1000,7 @@ liffCarpoolSimpleRouter.get("/context", async (c) => {
         if (aHasCar !== bHasCar) {
           return aHasCar ? -1 : 1;
         }
-        return a.name.localeCompare(b.name, "ja");
+        return compareJa(a.name, b.name);
       });
 
     // 対象イベント日時点で休部中(on_leave)の選手のみを除外して一覧を構築
@@ -1083,7 +1084,7 @@ liffCarpoolSimpleRouter.get("/context", async (c) => {
         }))
         .sort((a, b) => {
           if (a.isHeavy !== b.isHeavy) return a.isHeavy ? -1 : 1;
-          return a.name.localeCompare(b.name, "ja");
+          return compareJa(a.name, b.name);
         });
 
     const equipmentSets = parseEquipmentSetsJson(
@@ -1308,7 +1309,7 @@ liffCarpoolSimpleRouter.post("/save", async (c) => {
       );
     }
 
-    const db = drizzle(c.env.DB);
+    const db = getCachedDrizzle(c.env.DB);
 
     const teamRow = await db
       .select({ id: teams.id })
@@ -1901,7 +1902,7 @@ liffCarpoolSimpleRouter.put("/route", async (c) => {
       );
     }
 
-    const db = drizzle(c.env.DB);
+    const db = getCachedDrizzle(c.env.DB);
     const evCheck = await db
       .select({
         id: events.id,
@@ -2023,7 +2024,7 @@ liffCarpoolSimpleRouter.post("/equipment-status", async (c) => {
       return c.json({ success: false, error: "アクセス権限がありません" }, 403);
     }
 
-    const db = drizzle(c.env.DB);
+    const db = getCachedDrizzle(c.env.DB);
     const cleanCarpoolId =
       typeof body.carpoolId === "string" && body.carpoolId.trim()
         ? body.carpoolId.trim()
@@ -2252,7 +2253,7 @@ liffCarpoolSimpleRouter.post("/save-equipment-set", async (c) => {
       );
     }
 
-    const db = drizzle(c.env.DB);
+    const db = getCachedDrizzle(c.env.DB);
     const [eqRows, teamRow] = await Promise.all([
       db
         .select({ id: teamEquipments.id })
@@ -2356,7 +2357,7 @@ liffCarpoolSimpleRouter.delete("/:eventId", async (c) => {
       );
     }
 
-    const db = drizzle(c.env.DB);
+    const db = getCachedDrizzle(c.env.DB);
     const evRow = await db
       .select({ id: events.id, title: events.title })
       .from(events)

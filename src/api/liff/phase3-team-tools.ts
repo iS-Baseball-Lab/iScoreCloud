@@ -4,6 +4,11 @@ import { drizzle } from "drizzle-orm/d1";
 import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import * as schema from "@/db/schema";
 import { ensureAllSchemasOnce } from "@/lib/db-helper";
+import {
+  compareJaNumeric,
+  getCachedDrizzle,
+  getCachedDrizzleWithSchema,
+} from "@/lib/worker-perf";
 import { buildParentToChildrenMap } from "@/lib/liff/group-attendance";
 import {
   comparePlayersByConditionAndUniform,
@@ -311,7 +316,7 @@ liffPhase3TeamToolsRouter.get("/team-schedule-settings", async (c) => {
         }
         if (discovered.size > 0) {
           settings.dutyGroups = Array.from(discovered).sort((a, b) =>
-            a.localeCompare(b, "ja", { numeric: true })
+            compareJaNumeric(a, b)
           );
           settings.useDutyGroups = true;
         }
@@ -378,7 +383,7 @@ liffPhase3TeamToolsRouter.post("/team-schedule-settings", async (c) => {
       );
     }
 
-    const db = drizzle(c.env.DB);
+    const db = getCachedDrizzle(c.env.DB);
     if (body.weatherArea === undefined) {
       const existingRow = await db
         .select({ scheduleSettings: teams.scheduleSettings })
@@ -437,7 +442,7 @@ liffPhase3TeamToolsRouter.get("/score-settings", async (c) => {
       return c.json({ success: false, error: "アクセス権限がありません" }, 403);
     }
 
-    const db = drizzle(c.env.DB);
+    const db = getCachedDrizzle(c.env.DB);
     const row = await db
       .select({
         id: teams.id,
@@ -512,7 +517,7 @@ liffPhase3TeamToolsRouter.post("/score-settings", async (c) => {
       );
     }
 
-    const db = drizzle(c.env.DB);
+    const db = getCachedDrizzle(c.env.DB);
     await db
       .update(teams)
       .set({ scoreSettings: JSON.stringify(sanitized) })
@@ -659,7 +664,7 @@ liffPhase3TeamToolsRouter.get("/cheer-songs", async (c) => {
       return c.json({ success: false, error: "アクセス権限がありません" }, 403);
     }
 
-    const db = drizzle(c.env.DB);
+    const db = getCachedDrizzle(c.env.DB);
     const [
       teamRow,
       playerRows,
@@ -1002,7 +1007,7 @@ liffPhase3TeamToolsRouter.post("/cheer-songs/team", async (c) => {
       );
     }
 
-    const db = drizzle(c.env.DB);
+    const db = getCachedDrizzle(c.env.DB);
     await db
       .update(teams)
       .set({ cheerSongsJson: JSON.stringify(sanitizedChants) })
@@ -1056,7 +1061,7 @@ liffPhase3TeamToolsRouter.post("/cheer-songs/player", async (c) => {
       return c.json({ success: false, error: "アクセス権限がありません" }, 403);
     }
 
-    const db = drizzle(c.env.DB);
+    const db = getCachedDrizzle(c.env.DB);
     const playerRow = await db
       .select()
       .from(players)
@@ -1307,7 +1312,7 @@ liffPhase3TeamToolsRouter.get("/line-reminder-settings", async (c) => {
       );
     }
 
-    const db = drizzle(c.env.DB, { schema });
+    const db = getCachedDrizzleWithSchema(c.env.DB);
     const teamRow = await db
       .select({
         id: teams.id,
@@ -1399,7 +1404,7 @@ liffPhase3TeamToolsRouter.post("/line-reminder-settings", async (c) => {
       );
     }
 
-    const db = drizzle(c.env.DB, { schema });
+    const db = getCachedDrizzleWithSchema(c.env.DB);
     const teamRow = await db
       .select({
         id: teams.id,
@@ -1614,7 +1619,7 @@ liffPhase3TeamToolsRouter.post("/line-reminder-test-push", async (c) => {
       );
     }
 
-    const db = drizzle(c.env.DB, { schema });
+    const db = getCachedDrizzleWithSchema(c.env.DB);
     const teamRow = await db
       .select({
         id: teams.id,
@@ -1726,7 +1731,7 @@ liffPhase3TeamToolsRouter.get("/hub-ticker", async (c) => {
       );
     }
 
-    const db = drizzle(c.env.DB, { schema });
+    const db = getCachedDrizzleWithSchema(c.env.DB);
     const teamRow = await db
       .select({
         id: teams.id,
@@ -1798,7 +1803,7 @@ liffPhase3TeamToolsRouter.post("/hub-ticker", async (c) => {
       );
     }
 
-    const db = drizzle(c.env.DB, { schema });
+    const db = getCachedDrizzleWithSchema(c.env.DB);
     const teamRow = await db
       .select({ id: teams.id })
       .from(teams)

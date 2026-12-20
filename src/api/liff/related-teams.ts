@@ -2,6 +2,7 @@
 import { Hono } from "hono";
 import { and, eq, inArray, or } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
+import { compareJa, getCachedDrizzle } from "@/lib/worker-perf";
 import {
   matches,
   organizations,
@@ -1771,7 +1772,7 @@ liffRelatedTeamsRouter.get("/", async (c) => {
     });
   }
 
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
 
   const [teamRow, matchRows] = await Promise.all([
     db
@@ -2017,12 +2018,12 @@ liffRelatedTeamsRouter.get("/", async (c) => {
       const matchDiff =
         (b.matchStats?.totalFinished || 0) - (a.matchStats?.totalFinished || 0);
       if (matchDiff !== 0) return matchDiff;
-      const leagueCmp = (a.leagueName || "ん").localeCompare(
-        b.leagueName || "ん",
-        "ja"
+      const leagueCmp = compareJa(
+        a.leagueName || "ん",
+        b.leagueName || "ん"
       );
       if (leagueCmp !== 0) return leagueCmp;
-      return a.name.localeCompare(b.name, "ja");
+      return compareJa(a.name, b.name);
     });
 
   const unregisteredOpponents = Array.from(unregisteredMap.values())
@@ -2132,7 +2133,7 @@ liffRelatedTeamsRouter.post("/", async (c) => {
     return c.json({ success: false, error: "変更権限がありません" }, 403);
   }
 
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const teamRow = await db
     .select({ id: teams.id, organizationId: teams.organizationId })
     .from(teams)
@@ -2237,7 +2238,7 @@ liffRelatedTeamsRouter.post("/bulk", async (c) => {
     return c.json({ success: false, error: "変更権限がありません" }, 403);
   }
 
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const teamRow = await db
     .select({ id: teams.id, organizationId: teams.organizationId })
     .from(teams)
@@ -2533,7 +2534,7 @@ liffRelatedTeamsRouter.post("/bulk-delete", async (c) => {
     return c.json({ success: false, error: "削除権限がありません" }, 403);
   }
 
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const teamRow = await db
     .select({ id: teams.id, organizationId: teams.organizationId })
     .from(teams)
@@ -2591,7 +2592,7 @@ liffRelatedTeamsRouter.put("/:id", async (c) => {
   }
 
   const access = await resolveCallerTeamAccess(c);
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
 
   const [canOwn, existing] = await Promise.all([
     verifyScopedRecordOwnership(
@@ -2736,7 +2737,7 @@ liffRelatedTeamsRouter.delete("/:id", async (c) => {
   }
 
   const access = await resolveCallerTeamAccess(c);
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
 
   const [canOwn, existing] = await Promise.all([
     verifyScopedRecordOwnership(
@@ -2837,7 +2838,7 @@ liffRelatedTeamsRouter.post("/ai-discover", async (c) => {
     );
   }
 
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const teamRow = await db
     .select({
       id: teams.id,
@@ -3268,7 +3269,7 @@ liffRelatedTeamsRouter.post("/ai-lookup", async (c) => {
     );
   }
 
-  const db = drizzle(c.env.DB);
+  const db = getCachedDrizzle(c.env.DB);
   const teamRow = await db
     .select({
       organizationId: teams.organizationId,

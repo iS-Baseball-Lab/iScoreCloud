@@ -7,6 +7,7 @@ import { ensureMatchLineupColumns, ensurePlayerProfileColumns } from "@/lib/db-h
 import { isGemini4GenerationModel } from "@/lib/gemini-models";
 import { resolveCallerTeamAccess } from "@/lib/team-access";
 import { buildTeamTenantWhere } from "@/lib/tenant-scope";
+import { getCachedDrizzleWithSchema } from "@/lib/worker-perf";
 import {
   comparePlayersByConditionAndUniform,
   getTodayJstDateKey,
@@ -1144,7 +1145,7 @@ const PITCH_DISPLAY_JA: Record<CanonicalPitchResult, string> = {
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 liffScorebookRouter.get("/context", async (c) => {
   await ensureMatchLineupColumns(c.env.DB);
-  const db = drizzle(c.env.DB, { schema });
+  const db = getCachedDrizzleWithSchema(c.env.DB);
   const requestedTeamId = (c.req.query("teamId") || "").trim();
 
   try {
@@ -1428,7 +1429,7 @@ liffScorebookRouter.get("/context", async (c) => {
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 liffScorebookRouter.get("/match-init", async (c) => {
   await ensureMatchLineupColumns(c.env.DB);
-  const db = drizzle(c.env.DB, { schema });
+  const db = getCachedDrizzleWithSchema(c.env.DB);
 
   try {
     const requestedTeamId = (c.req.query("teamId") || "").trim();
@@ -1661,7 +1662,7 @@ interface UpdateTeamLegendPayload {
 
 liffScorebookRouter.post("/legend", async (c) => {
   await ensureMatchLineupColumns(c.env.DB);
-  const db = drizzle(c.env.DB, { schema });
+  const db = getCachedDrizzleWithSchema(c.env.DB);
 
   try {
     const body = (await c.req.json()) as UpdateTeamLegendPayload;
@@ -1812,7 +1813,7 @@ interface UpdateTeamSymbolRulesPayload {
 
 liffScorebookRouter.post("/symbol-rules", async (c) => {
   await ensureMatchLineupColumns(c.env.DB);
-  const db = drizzle(c.env.DB, { schema });
+  const db = getCachedDrizzleWithSchema(c.env.DB);
 
   try {
     const body = (await c.req.json()) as UpdateTeamSymbolRulesPayload;
@@ -1978,7 +1979,7 @@ liffScorebookRouter.post("/extract-symbol-rules", async (c) => {
   }
 
   await ensureMatchLineupColumns(c.env.DB);
-  const db = drizzle(c.env.DB, { schema });
+  const db = getCachedDrizzleWithSchema(c.env.DB);
 
   try {
     const body = (await c.req.json()) as ExtractTeamSymbolRulesPayload;
@@ -2136,7 +2137,7 @@ interface QuickCreateMatchPayload {
 
 liffScorebookRouter.post("/create-match", async (c) => {
   await ensureMatchLineupColumns(c.env.DB);
-  const db = drizzle(c.env.DB, { schema });
+  const db = getCachedDrizzleWithSchema(c.env.DB);
 
   try {
     const body = (await c.req.json()) as QuickCreateMatchPayload;
@@ -2309,7 +2310,7 @@ liffScorebookRouter.post("/analyze-structure", async (c) => {
   }
 
   await ensureMatchLineupColumns(c.env.DB);
-  const db = drizzle(c.env.DB, { schema });
+  const db = getCachedDrizzleWithSchema(c.env.DB);
   const cooledModels: string[] = [];
 
   try {
@@ -3013,7 +3014,7 @@ liffScorebookRouter.post("/analyze-inning-ranges", async (c) => {
     );
   }
 
-  const db = drizzle(c.env.DB, { schema });
+  const db = getCachedDrizzleWithSchema(c.env.DB);
   const cooledModels: string[] = [];
 
   try {
@@ -3211,7 +3212,7 @@ liffScorebookRouter.post("/analyze-inning-chunk", async (c) => {
     return c.json({ success: false, error: "GEMINI_API_KEY が設定されていません" }, 500);
   }
 
-  const db = drizzle(c.env.DB, { schema });
+  const db = getCachedDrizzleWithSchema(c.env.DB);
   const reqStartMs = Date.now();
   const cooledModels: string[] = [];
 
@@ -4244,7 +4245,7 @@ liffScorebookRouter.post("/reconcile-missing-atbats", async (c) => {
     );
   }
 
-  const db = drizzle(c.env.DB, { schema });
+  const db = getCachedDrizzleWithSchema(c.env.DB);
   const cooledModels: string[] = [];
 
   try {
@@ -4756,7 +4757,7 @@ liffScorebookRouter.post("/reconcile-inning-outs", async (c) => {
     );
   }
 
-  const db = drizzle(c.env.DB, { schema });
+  const db = getCachedDrizzleWithSchema(c.env.DB);
   const cooledModels: string[] = [];
 
   try {
@@ -5449,7 +5450,7 @@ liffScorebookRouter.post("/reconcile-flagged-atbats", async (c) => {
     );
   }
 
-  const db = drizzle(c.env.DB, { schema });
+  const db = getCachedDrizzleWithSchema(c.env.DB);
   const cooledModels: string[] = [];
 
   try {
@@ -5975,7 +5976,7 @@ interface SaveScorebookV2Payload {
 
 liffScorebookRouter.post("/save", async (c) => {
   await ensureMatchLineupColumns(c.env.DB);
-  const db = drizzle(c.env.DB, { schema });
+  const db = getCachedDrizzleWithSchema(c.env.DB);
 
   try {
     const body = (await c.req.json()) as SaveScorebookV2Payload;
@@ -6853,7 +6854,7 @@ function mapDisplayPitchLineToCanonical(rawLine: string): CanonicalPitchResult |
 
 liffScorebookRouter.get("/saved", async (c) => {
   await ensureMatchLineupColumns(c.env.DB);
-  const db = drizzle(c.env.DB, { schema });
+  const db = getCachedDrizzleWithSchema(c.env.DB);
   const matchId = (c.req.query("matchId") || "").trim();
 
   if (!matchId) {
@@ -7699,7 +7700,7 @@ interface DeleteSavedScorebookPayload {
 
 liffScorebookRouter.delete("/saved", async (c) => {
   await ensureMatchLineupColumns(c.env.DB);
-  const db = drizzle(c.env.DB, { schema });
+  const db = getCachedDrizzleWithSchema(c.env.DB);
 
   let bodyPayload: DeleteSavedScorebookPayload = {};
   try {
