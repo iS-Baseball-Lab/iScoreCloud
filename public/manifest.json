@@ -1,10 +1,12 @@
 {
+  "id": "/liff",
   "name": "iScoreCloud",
   "short_name": "iScoreCloud",
-  "description": "LINEで完結する野球スコアブック＆チーム運営アプリ",
-  "start_url": "/",
+  "description": "LINEミニアプリでもホーム画面アプリでも使える野球スコアブック＆チーム運営アプリ",
+  "start_url": "/liff",
+  "scope": "/",
   "display": "standalone",
-  "background_color": "#ffffff",
+  "background_color": "#eef2f6",
   "theme_color": "#0f172a",
   "icons": [
     {

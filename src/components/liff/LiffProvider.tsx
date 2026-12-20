@@ -12,13 +12,16 @@ import {
   resolveActiveLiffUserNameFromSdk,
 } from "@/lib/liff/liff-client";
 import { LIFF_THEME_CHANGE_EVENT, syncLiffThemeClasses } from "@/lib/liff/theme-settings";
+import { toast } from "sonner";
 import {
   buildLiffHubUrl,
+  clearStoredLiffSessionProof,
   fetchLiffJsonSWR,
   hasStoredLiffSessionProof,
   installLiffFastFetchCache,
   invalidateLiffApiCache,
   prefetchLiffCoreEndpoints,
+  saveStoredLiffSessionProof,
 } from "@/lib/liff/api-cache";
 import {
   getLiffHistoryDepth,
@@ -32,8 +35,19 @@ import {
   installLiffRuntimeRecovery,
   releaseOrphanedBodyLocks,
 } from "@/lib/liff/runtime-recovery";
-import { installGlobalExternalLinkInterceptor } from "@/lib/liff/external-link";
+import {
+  installGlobalExternalLinkInterceptor,
+  openExternalUrlInDefaultBrowser,
+} from "@/lib/liff/external-link";
 import { installGlobalModalScrollLock } from "@/lib/liff/modal-scroll-lock";
+import {
+  extractHandoffTokenFromSearch,
+  normalizeSixDigitPairingCode,
+  redeemUrlHandoffTokenOnce,
+  sanitizeBrowserHandoffTargetPath,
+  stripHandoffParamFromUrl,
+  type RedeemedBrowserHandoffPayload,
+} from "@/lib/liff/browser-handoff";
 import {
   LIFF_SCORE_SETTINGS_CHANGE_EVENT,
   loadTeamPracticeMatchLabel,
@@ -44,7 +58,10 @@ import {
   type ScoreTeamNameDisplayMode,
 } from "@/lib/liff/score-settings";
 import { DEFAULT_PRACTICE_MATCH_LABEL } from "@/lib/liff/scorebook-symbol-rules";
-import { syncLineMiniAppConfigCache } from "@/lib/line-miniapp";
+import {
+  detectIsStandalonePwa,
+  syncLineMiniAppConfigCache,
+} from "@/lib/line-miniapp";
 import { resolvePreferredTeamForClient } from "@/lib/user-active-team-logic";
 
 export const DEMO_TEAM_DEFAULT_LOGO_URL = "/demo-team-logo.svg";
@@ -397,6 +414,8 @@ interface LiffContextType {
   liff: Liff | null;
   isReady: boolean;
   isInClient: boolean;
+  isStandalonePwa: boolean;
+  isHandoffRedeeming: boolean;
   isLoggedIn: boolean;
   isSystemAdmin: boolean;
   isMock: boolean;
@@ -404,6 +423,9 @@ interface LiffContextType {
   profile: LiffUserProfile | null;
   error: string | null;
   login: () => void;
+  openCurrentPageInExternalBrowser: () => Promise<void>;
+  redeemBrowserHandoffCode: (rawCode: string) => Promise<{ ok: boolean; error?: string }>;
+  logoutExternalBrowser: () => Promise<void>;
   // チーム状態管理 (LocalStorage & Provider で完全維持)
   teams: LiffTeamItem[];
   currentTeam: LiffTeamItem | null;
@@ -426,12 +448,17 @@ const LiffContext = createContext<LiffContextType>({
   liff: null,
   isReady: false,
   isInClient: false,
+  isStandalonePwa: false,
+  isHandoffRedeeming: false,
   isLoggedIn: false,
   isSystemAdmin: false,
   isMock: false,
   profile: null,
   error: null,
   login: () => {},
+  openCurrentPageInExternalBrowser: async () => {},
+  redeemBrowserHandoffCode: async () => ({ ok: false, error: "初期化中です" }),
+  logoutExternalBrowser: async () => {},
   teams: [],
   currentTeam: null,
   selectTeam: () => {},
@@ -467,6 +494,15 @@ export function LiffProvider({
   const [liff, setLiff] = useState<Liff | null>(null);
   const [isReady, setIsReady] = useState(false);
   const [isInClient, setIsInClient] = useState(false);
+  const [isStandalonePwa, setIsStandalonePwa] = useState(false);
+  const [pendingUrlHandoffToken] = useState<string | null>(() => {
+    if (typeof window === "undefined") return null;
+    return extractHandoffTokenFromSearch(window.location.search);
+  });
+  const [isHandoffRedeeming, setIsHandoffRedeeming] = useState<boolean>(() =>
+    Boolean(pendingUrlHandoffToken)
+  );
+  const handoffRedeemActiveRef = useRef<boolean>(Boolean(pendingUrlHandoffToken));
   const [isLoggedIn, setIsLoggedIn] = useState(() => {
     if (typeof window !== "undefined") {
       const uid = localStorage.getItem("iscore_user_id");
@@ -1205,12 +1241,101 @@ export function LiffProvider({
     };
   }, []);
 
+  const applyRedeemedBrowserSession = useCallback(
+    async (payload: RedeemedBrowserHandoffPayload) => {
+      const user = payload.user;
+      const sessionToken = payload.sessionToken;
+      if (!user?.userId || !sessionToken) return;
+
+      saveStoredLiffSessionProof(user.userId, sessionToken);
+      if (typeof window !== "undefined") {
+        localStorage.setItem("iscore_user_id", user.userId);
+        localStorage.setItem("iscore_user_name", user.displayName || "メンバー");
+        if (user.pictureUrl) {
+          localStorage.setItem("iscore_user_avatar", user.pictureUrl);
+        } else {
+          localStorage.removeItem("iscore_user_avatar");
+        }
+        if (payload.teamId && payload.teamId !== "demo-team") {
+          localStorage.setItem("iscore_selectedTeamId", payload.teamId);
+          localStorage.setItem("iscore_isDemo", "false");
+          localStorage.removeItem(EXPLICIT_DEMO_STORAGE_KEY);
+          hasExplicitTeamSelectionRef.current = false;
+        }
+      }
+      invalidateLiffApiCache(undefined, { clearLastKnownGood: true });
+      lastLoadedUserIdRef.current = "";
+      setProfile({
+        userId: user.userId,
+        displayName: user.displayName || "メンバー",
+        pictureUrl: user.pictureUrl,
+      });
+      setIsLoggedIn(true);
+      setIsDemo(false);
+      await loadTeams(true);
+    },
+    [loadTeams]
+  );
+
+  // スタンドアロンPWA判定（iOS / Android ホーム画面アプリ）
   useEffect(() => {
+    if (typeof window === "undefined") return;
+    const syncStandalone = () => setIsStandalonePwa(detectIsStandalonePwa());
+    syncStandalone();
+    const mql = window.matchMedia?.("(display-mode: standalone)");
+    if (!mql) return;
+    const onChange = () => syncStandalone();
+    mql.addEventListener?.("change", onChange);
+    return () => mql.removeEventListener?.("change", onChange);
+  }, []);
+
+  // ワンタイムURL引き継ぎ（?handoff=...）の即時消費＋URLからの即時除去
+  useEffect(() => {
+    if (!pendingUrlHandoffToken || typeof window === "undefined") return;
+    try {
+      const cleanedUrl = stripHandoffParamFromUrl(window.location.href);
+      window.history.replaceState(null, "", cleanedUrl);
+    } catch {
+      // ignore history errors
+    }
+
+    let active = true;
+    handoffRedeemActiveRef.current = true;
+    setIsHandoffRedeeming(true);
+
+    void redeemUrlHandoffTokenOnce(pendingUrlHandoffToken)
+      .then(async (result) => {
+        if (!active) return;
+        handoffRedeemActiveRef.current = false;
+        if (result.success && result.user?.userId && result.sessionToken) {
+          await applyRedeemedBrowserSession(result);
+          toast.success("ブラウザへログインを引き継ぎました（LINEと同時閲覧できます）");
+        } else {
+          toast.error(
+            result.error ||
+              "引き継ぎリンクの有効期限が切れているか使用済みです。もう一度お試しください"
+          );
+          await loadTeams(false);
+        }
+      })
+      .finally(() => {
+        handoffRedeemActiveRef.current = false;
+        if (active) setIsHandoffRedeeming(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [applyRedeemedBrowserSession, loadTeams, pendingUrlHandoffToken]);
+
+  useEffect(() => {
+    if (handoffRedeemActiveRef.current) return;
     void loadTeams(false);
   }, [loadTeams]);
 
   // LIFF SDK や認証セッションから初回とは異なる本物の userId が新しく確定した時のみ再同期（無駄な二重フェッチを防止）
   useEffect(() => {
+    if (handoffRedeemActiveRef.current) return;
     if (
       profile?.userId &&
       profile.userId !== "cached-user" &&
@@ -1298,6 +1423,130 @@ export function LiffProvider({
       }
     }
   }, [isInClient, liff, pendingJoinCode]);
+
+  const openCurrentPageInExternalBrowser = useCallback(async () => {
+    if (typeof window === "undefined") return;
+    const rawRelative = `${window.location.pathname || "/liff"}${window.location.search || ""}`;
+    const targetPath = sanitizeBrowserHandoffTargetPath(rawRelative);
+    const origin = window.location.origin || "https://iscorecloud.com";
+    let destinationUrl = `${origin}${targetPath}`;
+
+    const hasRealUser = Boolean(
+      isLoggedIn && profile?.userId && profile.userId !== "cached-user"
+    );
+
+    if (hasRealUser) {
+      try {
+        const res = await fetch("/api/liff/browser-handoff/issue", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            kind: "url_token",
+            teamId: currentTeam && !currentTeam.isDemo ? currentTeam.id : undefined,
+            targetPath,
+            pictureUrl: profile?.pictureUrl,
+          }),
+          cache: "no-store",
+        });
+        if (res.ok) {
+          const json = (await res.json()) as {
+            success?: boolean;
+            handoffUrl?: string;
+          };
+          if (json.success && json.handoffUrl) {
+            destinationUrl = json.handoffUrl;
+          }
+        }
+      } catch {
+        // 発行失敗時はそのままURLのみをブラウザで開く
+      }
+    }
+
+    openExternalUrlInDefaultBrowser(destinationUrl, {
+      liff,
+      preserveExactQuery: true,
+    });
+  }, [currentTeam, isLoggedIn, liff, profile?.pictureUrl, profile?.userId]);
+
+  const redeemBrowserHandoffCode = useCallback(
+    async (rawCode: string): Promise<{ ok: boolean; error?: string }> => {
+      const normalized = normalizeSixDigitPairingCode(rawCode);
+      if (!normalized) {
+        return { ok: false, error: "6桁の数字を入力してください" };
+      }
+      try {
+        const res = await fetch("/api/liff/browser-handoff/redeem", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ code: normalized }),
+          cache: "no-store",
+        });
+        const json = (await res.json().catch(() => null)) as RedeemedBrowserHandoffPayload | null;
+        if (!res.ok || !json?.success || !json.user?.userId || !json.sessionToken) {
+          return {
+            ok: false,
+            error:
+              json?.error ||
+              "コードを確認できませんでした。LINEミニアプリで再発行してお試しください",
+          };
+        }
+        await applyRedeemedBrowserSession(json);
+        toast.success("ログインが完了しました（180日間維持されます）");
+        return { ok: true };
+      } catch {
+        return {
+          ok: false,
+          error: "通信エラーが発生しました。電波の良い場所でもう一度お試しください",
+        };
+      }
+    },
+    [applyRedeemedBrowserSession]
+  );
+
+  const logoutExternalBrowser = useCallback(async () => {
+    try {
+      await fetch("/api/liff/browser-handoff/logout", {
+        method: "POST",
+        cache: "no-store",
+      }).catch(() => {});
+      if (typeof document !== "undefined" && document.cookie.includes("better-auth")) {
+        const { authClient } = await import("@/lib/auth-client");
+        await authClient.signOut().catch(() => {});
+      }
+      if (!isInClient && liff && liff.isLoggedIn()) {
+        try {
+          liff.logout();
+        } catch {
+          // ignore sdk logout errors
+        }
+      }
+    } finally {
+      clearStoredLiffSessionProof();
+      if (typeof window !== "undefined") {
+        localStorage.removeItem("iscore_user_id");
+        localStorage.removeItem("iscore_userId");
+        localStorage.removeItem("iscore_user_name");
+        localStorage.removeItem("iscore_user_avatar");
+        localStorage.removeItem(TEAMS_STORAGE_KEY);
+        localStorage.removeItem(CURRENT_TEAM_STORAGE_KEY);
+        localStorage.removeItem(PENDING_TEAMS_STORAGE_KEY);
+        localStorage.removeItem("iscore_selectedTeamId");
+        localStorage.removeItem("iscore_selectedTeamName");
+        localStorage.removeItem(EXPLICIT_DEMO_STORAGE_KEY);
+      }
+      invalidateLiffApiCache(undefined, { clearLastKnownGood: true });
+      lastLoadedUserIdRef.current = "";
+      hasExplicitTeamSelectionRef.current = false;
+      setProfile(null);
+      setIsLoggedIn(false);
+      setIsSystemAdmin(false);
+      setTeams([]);
+      setPendingTeams([]);
+      setCurrentTeam(null);
+      await loadTeams(true);
+      toast.success("ブラウザからログアウトしました");
+    }
+  }, [isInClient, liff, loadTeams]);
 
   const realProfileUserId =
     profile?.userId && profile.userId !== "cached-user" ? profile.userId : "";
@@ -1513,6 +1762,7 @@ export function LiffProvider({
       }
 
       // 2. 直前のチーム情報同期が通信失敗していた、または未取得の場合は自動で再同期
+      if (handoffRedeemActiveRef.current) return;
       if (teamsLoadFailedRef.current || !currentTeam) {
         void loadTeams(true);
         return;
@@ -1593,6 +1843,8 @@ export function LiffProvider({
       liff,
       isReady,
       isInClient,
+      isStandalonePwa,
+      isHandoffRedeeming,
       isLoggedIn,
       isSystemAdmin,
       isMock,
@@ -1600,6 +1852,9 @@ export function LiffProvider({
       profile,
       error,
       login: handleLogin,
+      openCurrentPageInExternalBrowser,
+      redeemBrowserHandoffCode,
+      logoutExternalBrowser,
       teams,
       currentTeam,
       selectTeam,
@@ -1619,6 +1874,8 @@ export function LiffProvider({
       liff,
       isReady,
       isInClient,
+      isStandalonePwa,
+      isHandoffRedeeming,
       isLoggedIn,
       isSystemAdmin,
       isMock,
@@ -1626,6 +1883,9 @@ export function LiffProvider({
       profile,
       error,
       handleLogin,
+      openCurrentPageInExternalBrowser,
+      redeemBrowserHandoffCode,
+      logoutExternalBrowser,
       teams,
       currentTeam,
       selectTeam,

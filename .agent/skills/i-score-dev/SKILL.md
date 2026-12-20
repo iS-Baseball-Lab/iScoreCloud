@@ -8,7 +8,7 @@ description: 草野球・アマチュア野球向けの本格的スコアブッ�
 ## 【プロジェクト概要】
 ・アプリ名：iScoreCloud (ソースコード: https://github.com/iS-Baseball-Lab/iScoreCloud)
 ・目的：スマホで現場で簡単に入力でき、最終的には「成美堂出版の野球スコアブック（豪華版・早稲田式）」のような伝統的で美しいフォーマットでの出力（PDF/画像化）を目標とする。
-・プロダクト戦略（LIFF完全完結・旧Web版は退避廃止済み）：Web版はサービス紹介＆LINEミニアプリ起動導線のメインページ（`/`：`src/app/page.tsx`）、公開法務ページ（`/terms`：`src/app/terms/page.tsx`、`/privacy`：`src/app/privacy/page.tsx` — 共通Webヘッダー/フッター `PublicWebShell` と法務本文 `LegalDocumentContents` を共有）、および404案内（`src/app/not-found.tsx`）のみを残し、その他の旧Web版画面・専用UIはすべて `archive/legacy-web/` へ退避（`tsconfig.json` / `eslint.config.mjs` でビルド・型チェック対象外化）して廃止済みである。すべての新機能開発・改修はLINEミニアプリ（LIFF：`/liff` 配下）単体で完全完結させること。
+・プロダクト戦略（LIFF完全完結・旧Web版は退避廃止済み／外部ブラウザ＆スタンドアロンPWA併用対応）：Web版はサービス紹介＆起動導線のメインページ（`/`：`src/app/page.tsx`）、公開法務ページ（`/terms`：`src/app/terms/page.tsx`、`/privacy`：`src/app/privacy/page.tsx` — 共通Webヘッダー/フッター `PublicWebShell` と法務本文 `LegalDocumentContents` を共有）、および404案内（`src/app/not-found.tsx`）のみを残し、その他の旧Web版画面・専用UIはすべて `archive/legacy-web/` へ退避（`tsconfig.json` / `eslint.config.mjs` でビルド・型チェック対象外化）して廃止済みである。すべての新機能開発・改修は `/liff` 配下単体で完全完結させ、LINEミニアプリ内からの1タップ自動ログイン引き継ぎ（`?handoff=` ワンタイムURLトークン）およびホーム画面アプリ（スタンドアロンPWA）向けの6桁引き継ぎコード（`/api/liff/browser-handoff/*`）により、UIを二重管理することなくLINEトークと並行閲覧できる環境を提供する。
 
 ## 【技術スタック】
 ・フロントエンド：Next.js (App Router), React, Tailwind CSS, shadcn/ui, TypeScript

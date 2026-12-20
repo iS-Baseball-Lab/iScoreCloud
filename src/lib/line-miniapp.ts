@@ -146,6 +146,22 @@ export function detectIsMobileBrowser(): boolean {
 }
 
 /**
+ * ホーム画面に追加されたスタンドアロンPWA（iOS Safari / Android Chrome の独立アプリウィンドウ）かどうかを判定する
+ */
+export function detectIsStandalonePwa(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    if (window.matchMedia?.("(display-mode: standalone)")?.matches) {
+      return true;
+    }
+  } catch {
+    // ignore matchMedia errors
+  }
+  const nav = navigator as Navigator & { standalone?: boolean };
+  return Boolean(nav.standalone);
+}
+
+/**
  * Web版でログイン中・選択中のチームとユーザー情報を localStorage へ同期し、
  * `/liff` 起動時に 0ms で同一チーム・同一アカウントを引き継げるようにする
  */

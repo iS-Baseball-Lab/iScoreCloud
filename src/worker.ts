@@ -44,6 +44,7 @@ import liffUmpireRoute from './api/liff/umpire'
 import liffNoticesRoute from './api/liff/notices'
 import liffFeesRoute from './api/liff/fees'
 import liffWeatherRoute from './api/liff/weather'
+import liffBrowserHandoffRoute from './api/liff/browser-handoff'
 import documentsRoute from './api/documents'
 import { ensureAllSchemasOnce } from './lib/db-helper'
 import {
@@ -168,6 +169,9 @@ app.use(
       '/api/liff/active-team',
       '/api/liff/official-account-friendship',
       '/api/liff/admin/mgmt/create-club',
+      '/api/liff/browser-handoff/issue',
+      '/api/liff/browser-handoff/redeem',
+      '/api/liff/browser-handoff/logout',
     ],
   })
 )
@@ -214,6 +218,7 @@ app.route('/api/liff/umpire', liffUmpireRoute)
 app.route('/api/liff/notices', liffNoticesRoute)
 app.route('/api/liff/fees', liffFeesRoute)
 app.route('/api/liff/weather', liffWeatherRoute)
+app.route('/api/liff/browser-handoff', liffBrowserHandoffRoute)
 app.route('/api/liff', liffPhase3TeamToolsRoute)
 app.route('/api/liff', liffRoute)
 app.route('/api/documents', documentsRoute)
@@ -288,7 +293,7 @@ export default {
             'Set-Cookie',
             buildLiffSessionSetCookieHeader(issuedSessionToken, isHttps)
           )
-        } else if (clearInvalidSessionProof) {
+        } else if (clearInvalidSessionProof && !headers.has('X-Liff-Session-Token')) {
           headers.set('X-Liff-Auth-Invalid', '1')
           headers.append(
             'Set-Cookie',

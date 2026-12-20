@@ -92,3 +92,27 @@ export const userActiveTeams = sqliteTable(
   },
   (table) => [index("idx_user_active_teams_team_id").on(table.teamId)]
 );
+
+// ==========================================
+// 📲 外部ブラウザ / ホーム画面アプリ（PWA）ワンタイム引き継ぎトークン & 6桁コード
+// ==========================================
+export const browserHandoffTokens = sqliteTable(
+  "browser_handoff_tokens",
+  {
+    id: text("id").primaryKey(),
+    kind: text("kind").notNull(), // 'url_token' | 'pair_code'
+    secretHash: text("secret_hash").notNull().unique(),
+    userId: text("user_id").notNull(),
+    userName: text("user_name").notNull(),
+    pictureUrl: text("picture_url"),
+    teamId: text("team_id"),
+    targetPath: text("target_path"),
+    expiresAt: integer("expires_at").notNull(), // epoch ms
+    consumedAt: integer("consumed_at"), // epoch ms
+    createdAt: integer("created_at").notNull(), // epoch ms
+  },
+  (table) => [
+    index("idx_browser_handoff_expires_at").on(table.expiresAt),
+    index("idx_browser_handoff_user_id").on(table.userId),
+  ]
+);

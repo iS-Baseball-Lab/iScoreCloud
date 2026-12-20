@@ -56,6 +56,11 @@ export const metadata: Metadata = {
       "LINEで出欠回答・配車表・予定確認・試合動画がサクサク確認できる草野球・学童野球チーム向けミニアプリ",
     images: ["/channel-icon-640x640.png?v=3"],
   },
+  appleWebApp: {
+    capable: true,
+    title: "iScoreCloud",
+    statusBarStyle: "default",
+  },
 };
 
 export const viewport: Viewport = {

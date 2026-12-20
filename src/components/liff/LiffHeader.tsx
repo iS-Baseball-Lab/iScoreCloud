@@ -20,6 +20,11 @@ import {
   UserCircle,
   Settings,
   ShieldCheck,
+  ExternalLink,
+  KeyRound,
+  Loader2,
+  LogOut,
+  Smartphone,
 } from "lucide-react";
 import { canManageCurrentTeam, useLiff } from "./LiffProvider";
 import { warmupLiffEndpointForHref } from "@/lib/liff/api-cache";
@@ -39,6 +44,11 @@ import { JoinTeamModal } from "./JoinTeamModal";
 const LineTextShareModal = dynamic(
   () =>
     import("./LineTextShareModal").then((m) => m.LineTextShareModal),
+  { ssr: false }
+);
+const BrowserPwaGuideModal = dynamic(
+  () =>
+    import("./BrowserPwaGuideModal").then((m) => m.BrowserPwaGuideModal),
   { ssr: false }
 );
 import {
@@ -146,7 +156,11 @@ export function LiffHeader({ shareData, compact = false }: LiffHeaderProps) {
     liff,
     profile,
     isLoggedIn,
+    isInClient,
+    isStandalonePwa,
     login,
+    openCurrentPageInExternalBrowser,
+    logoutExternalBrowser,
     teams,
     currentTeam,
     selectTeam,
@@ -159,6 +173,18 @@ export function LiffHeader({ shareData, compact = false }: LiffHeaderProps) {
   const { theme, setTheme } = useTheme();
   const [isJoinModalOpen, setIsJoinModalOpen] = useState(false);
   const [isShareModalOpen, setIsShareModalOpen] = useState(false);
+  const [isPwaModalOpen, setIsPwaModalOpen] = useState(false);
+  const [pwaModalTab, setPwaModalTab] = useState<"guide" | "redeem">("guide");
+  const [isOpeningBrowser, setIsOpeningBrowser] = useState(false);
+
+  const handleOpenExternalBrowser = async () => {
+    setIsOpeningBrowser(true);
+    try {
+      await openCurrentPageInExternalBrowser();
+    } finally {
+      setIsOpeningBrowser(false);
+    }
+  };
 
   // 保存されているアクセントカラー & デザインスタイルを全LIFF画面で自動復元
   useEffect(() => {
@@ -201,11 +227,23 @@ export function LiffHeader({ shareData, compact = false }: LiffHeaderProps) {
   const visibleTeams = teams.filter((t) =>
     Boolean(t.id === "demo-team" || t.isDemo || t.isMember)
   );
+  const appSubtitleLabel = isInClient
+    ? "LINEミニアプリ"
+    : isStandalonePwa
+      ? "ホーム画面アプリ"
+      : "ブラウザ版";
+  const authStatusLabel = isLoggedIn
+    ? isInClient
+      ? "LINEミニアプリ連携中"
+      : isStandalonePwa
+        ? "ホーム画面アプリ（ログイン中）"
+        : "ブラウザ版（LINEログイン中）"
+    : "未ログイン（体験デモ）";
 
   return (
     <header
       className={cn(
-        "sticky top-0 z-40 w-full shrink-0 bg-card border-b border-border shadow-xs transition-colors duration-200"
+        "sticky top-0 z-40 w-full shrink-0 bg-card border-b border-border shadow-xs transition-colors duration-200 pt-[env(safe-area-inset-top)]"
       )}
     >
       <div
@@ -239,7 +277,7 @@ export function LiffHeader({ shareData, compact = false }: LiffHeaderProps) {
             </h1>
             {!compact && (
               <span className="text-[10.5px] sm:text-[11px] font-bold text-muted-foreground tracking-tight leading-none -mt-px select-none whitespace-nowrap">
-                LINEミニアプリ
+                {appSubtitleLabel}
               </span>
             )}
           </div>
@@ -388,6 +426,24 @@ export function LiffHeader({ shareData, compact = false }: LiffHeaderProps) {
             </DropdownMenuContent>
           </DropdownMenu>
 
+          {/* 🌐 LINEミニアプリ内のみ：1タップでブラウザへ自動引き継ぎ起動 */}
+          {isInClient && (
+            <button
+              type="button"
+              onClick={() => void handleOpenExternalBrowser()}
+              disabled={isOpeningBrowser}
+              aria-label="ブラウザで開く（LINEと同時閲覧）"
+              title="ブラウザで開く（LINEと同時閲覧）"
+              className="h-8 w-8 sm:h-9 sm:w-9 rounded-full border border-border bg-muted hover:bg-muted/80 text-foreground flex items-center justify-center shrink-0 active:scale-95 transition-all cursor-pointer disabled:opacity-60"
+            >
+              {isOpeningBrowser ? (
+                <Loader2 className="w-3.5 h-3.5 sm:w-4 sm:h-4 animate-spin text-primary" />
+              ) : (
+                <ExternalLink className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-primary" />
+              )}
+            </button>
+          )}
+
           {/* 🌟 ユーザープロフィールメニュー（スリム化版） */}
           <DropdownMenu modal={false}>
             <DropdownMenuTrigger asChild>
@@ -441,21 +497,35 @@ export function LiffHeader({ shareData, compact = false }: LiffHeaderProps) {
                         isLoggedIn ? "bg-[#06C755]" : "bg-amber-500"
                       }`}
                     />
-                    <span className="text-[10px] font-bold text-muted-foreground">
-                      {isLoggedIn ? "LINEミニアプリ連携中" : "LINE未連携"}
+                    <span className="text-[10px] font-bold text-muted-foreground truncate">
+                      {authStatusLabel}
                     </span>
                   </div>
                 </div>
               </div>
 
               {!isLoggedIn && (
-                <DropdownMenuItem
-                  onClick={login}
-                  className="flex items-center gap-2 p-2.5 cursor-pointer font-black text-xs text-white bg-[#06C755] hover:bg-[#05b34c] focus:bg-[#05b34c] focus:text-white rounded-xl"
-                >
-                  <User className="w-4 h-4" />
-                  <span>LINEでログインして名前を表示</span>
-                </DropdownMenuItem>
+                <div className="space-y-1">
+                  <DropdownMenuItem
+                    onClick={login}
+                    className="flex items-center gap-2 p-2.5 cursor-pointer font-black text-xs text-white bg-[#06C755] hover:bg-[#05b34c] focus:bg-[#05b34c] focus:text-white rounded-xl"
+                  >
+                    <User className="w-4 h-4" />
+                    <span>LINEでログインして名前を表示</span>
+                  </DropdownMenuItem>
+                  {!isInClient && (
+                    <DropdownMenuItem
+                      onSelect={() => {
+                        setPwaModalTab("redeem");
+                        setIsPwaModalOpen(true);
+                      }}
+                      className="flex items-center gap-2 p-2 cursor-pointer font-black text-xs text-primary hover:bg-primary/10 rounded-xl"
+                    >
+                      <KeyRound className="w-4 h-4" />
+                      <span>6桁引き継ぎコードでログイン</span>
+                    </DropdownMenuItem>
+                  )}
+                </div>
               )}
 
               <DropdownMenuSeparator className="bg-border" />
@@ -535,6 +605,53 @@ export function LiffHeader({ shareData, compact = false }: LiffHeaderProps) {
                     </Link>
                   </DropdownMenuItem>
                 )}
+
+                {isInClient && (
+                  <DropdownMenuItem
+                    onSelect={() => {
+                      void handleOpenExternalBrowser();
+                    }}
+                    className="flex items-center justify-between p-2 cursor-pointer rounded-xl hover:bg-muted transition-colors"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span className="w-8 h-8 rounded-lg bg-primary/12 text-primary flex items-center justify-center shrink-0">
+                        <ExternalLink className="w-4 h-4" />
+                      </span>
+                      <div className="flex flex-col min-w-0">
+                        <span className="text-xs font-black text-foreground">
+                          ブラウザで開く（LINEと同時閲覧）
+                        </span>
+                        <span className="text-[10px] font-bold text-muted-foreground truncate">
+                          自動ログインで Safari / Chrome 起動
+                        </span>
+                      </div>
+                    </div>
+                    <ChevronRight className="w-4 h-4 text-muted-foreground shrink-0" />
+                  </DropdownMenuItem>
+                )}
+
+                <DropdownMenuItem
+                  onSelect={() => {
+                    setPwaModalTab("guide");
+                    setIsPwaModalOpen(true);
+                  }}
+                  className="flex items-center justify-between p-2 cursor-pointer rounded-xl hover:bg-muted transition-colors"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span className="w-8 h-8 rounded-lg bg-teal-500/12 text-teal-700 dark:text-teal-300 flex items-center justify-center shrink-0">
+                      <Smartphone className="w-4 h-4" />
+                    </span>
+                    <div className="flex flex-col min-w-0">
+                      <span className="text-xs font-black text-foreground">
+                        ホーム画面アプリ・6桁コード
+                      </span>
+                      <span className="text-[10px] font-bold text-muted-foreground truncate">
+                        独立アプリ追加手順と引き継ぎ発行
+                      </span>
+                    </div>
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-muted-foreground shrink-0" />
+                </DropdownMenuItem>
               </div>
 
               <DropdownMenuSeparator className="bg-border" />
@@ -588,6 +705,22 @@ export function LiffHeader({ shareData, compact = false }: LiffHeaderProps) {
                   </DropdownMenuItem>
                 </>
               )}
+
+              {/* 外部ブラウザ・ホーム画面アプリからのログアウト */}
+              {!isInClient && isLoggedIn && (
+                <>
+                  <DropdownMenuSeparator className="bg-border" />
+                  <DropdownMenuItem
+                    onSelect={() => {
+                      void logoutExternalBrowser();
+                    }}
+                    className="flex items-center gap-2 p-2 cursor-pointer font-bold text-xs text-rose-600 dark:text-rose-400 focus:text-rose-600 rounded-xl"
+                  >
+                    <LogOut className="w-4 h-4" />
+                    <span>ブラウザからログアウト</span>
+                  </DropdownMenuItem>
+                </>
+              )}
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
@@ -612,6 +745,14 @@ export function LiffHeader({ shareData, compact = false }: LiffHeaderProps) {
           }
         }}
       />
+
+      {isPwaModalOpen && (
+        <BrowserPwaGuideModal
+          isOpen={isPwaModalOpen}
+          onClose={() => setIsPwaModalOpen(false)}
+          initialTab={pwaModalTab}
+        />
+      )}
 
       {shareData && isShareModalOpen && (
         <LineTextShareModal

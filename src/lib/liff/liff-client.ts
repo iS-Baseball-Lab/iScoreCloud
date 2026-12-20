@@ -148,18 +148,19 @@ export async function initLiff(
         urlParams.has("code") ||
         urlParams.has("liff.state") ||
         urlParams.has("liffClientId");
-      const hasWebHandoffUser = Boolean(localStorage.getItem("iscore_user_id"));
-      // iPad版LINEアプリ内ブラウザはLINEミニアプリ非対応のため、初回ロード時の強制OAuthリダイレクトを抑止して案内を表示可能にする
-      const shouldAutoLoginExternal =
-        isIPadDevice && isLineClientUa
+      const hasHandoffParam = urlParams.has("handoff");
+      // 外部ブラウザ・ホーム画面PWAでは初回ロード時の強制LINE OAuthリダイレクトを抑止し、
+      // `?handoff=` 引き継ぎトークン消費や6桁コードログインを阻害しないようにする
+      const shouldAutoLoginExternal = hasHandoffParam
+        ? false
+        : isIPadDevice && isLineClientUa
           ? hasLiffOAuthParams
-          : isLineClientUa || hasLiffOAuthParams || !hasWebHandoffUser;
+          : isLineClientUa || hasLiffOAuthParams;
 
       await withTimeout(
         (async () => {
           await liff.init({
             liffId: targetLiffId,
-            // Web版セッション（Google / LINE / Microsoft）から引き継いだ外部ブラウザ閲覧時は強制OAuthリダイレクトを抑止
             withLoginOnExternalBrowser: shouldAutoLoginExternal,
           });
           // 🌟 LIFF SDKの内部初期化・セッション準備を確実に待機
@@ -381,6 +382,7 @@ const TRANSIENT_LIFF_QUERY_KEYS = new Set([
   "liff.state",
   "join",
   "invite",
+  "handoff",
   "error",
   "error_description",
 ]);

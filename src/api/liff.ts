@@ -1903,7 +1903,13 @@ app.get("/hub", async (c) => {
           displayName: sessionUser.name || "メンバー",
           pictureUrl: sessionUser.image || undefined,
         }
-      : null;
+      : access.isAuthenticated && access.primaryUserId
+        ? {
+            userId: access.primaryUserId,
+            displayName: access.primaryUserName || "メンバー",
+            pictureUrl: access.primaryUserPicture || undefined,
+          }
+        : null;
 
     // 本人アカウントで申請中（status = 'pending'）のチーム名・ロゴのみを取得（resolveCallerTeamAccess 取得済みの pendingTeamIds を再利用して D1 往復 0 回化）
     const allTeamsById = new Map(allTeams.map((t) => [t.id, t]));

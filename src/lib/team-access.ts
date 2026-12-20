@@ -71,6 +71,7 @@ export interface CallerTeamAccess {
   sessionUser: ResolvedSessionUser | null;
   primaryUserId: string;
   primaryUserName: string;
+  primaryUserPicture?: string;
   headerUserId: string;
   headerUserName: string;
   candidateUserIds: string[];
@@ -104,6 +105,7 @@ interface VerifiedRequestIdentity {
   sessionUser: ResolvedSessionUser | null;
   userId: string;
   userName: string;
+  userPicture?: string;
   issuedSessionToken: string | null;
   clearInvalidSessionProof: boolean;
 }
@@ -111,6 +113,7 @@ interface VerifiedRequestIdentity {
 interface LiffSessionProofPayload {
   uid: string;
   name?: string;
+  pic?: string;
   iat: number;
   exp: number;
 }
@@ -192,7 +195,7 @@ function isLocalDevHost(url: URL): boolean {
   return h === "localhost" || h === "127.0.0.1" || h === "::1";
 }
 
-function resolveSessionSigningSecret(env: WorkerEnv, reqUrl: URL): string {
+export function resolveSessionSigningSecret(env: WorkerEnv, reqUrl: URL): string {
   const procSecret =
     typeof process !== "undefined" && process.env
       ? process.env.BETTER_AUTH_SECRET || ""
@@ -306,16 +309,28 @@ function safeEncodeHeaderUserName(raw: string | null | undefined): string {
   }
 }
 
-async function signLiffSessionProof(
+function sanitizeSessionProofPictureUrl(raw: string | null | undefined): string | undefined {
+  if (!raw || typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 512) return undefined;
+  if (trimmed.startsWith("https://") || trimmed.startsWith("/api/")) {
+    return trimmed;
+  }
+  return undefined;
+}
+
+export async function signLiffSessionProof(
   secret: string,
-  params: { uid: string; name?: string; ttlSeconds?: number }
+  params: { uid: string; name?: string; pic?: string; ttlSeconds?: number }
 ): Promise<string | null> {
   if (!secret || !params.uid) return null;
   try {
     const nowSec = Math.floor(Date.now() / 1000);
+    const safePic = sanitizeSessionProofPictureUrl(params.pic);
     const payload: LiffSessionProofPayload = {
       uid: params.uid,
       name: sanitizeSafeUtf16String(params.name, 80) || undefined,
+      ...(safePic ? { pic: safePic } : {}),
       iat: nowSec,
       exp: nowSec + (params.ttlSeconds ?? LIFF_SESSION_TTL_SECONDS),
     };
@@ -339,7 +354,7 @@ async function signLiffSessionProof(
 async function verifyLiffSessionProof(
   secret: string,
   token: string
-): Promise<{ uid: string; name: string } | null> {
+): Promise<{ uid: string; name: string; pic?: string } | null> {
   if (!secret || !token) return null;
   const parts = token.trim().split(".");
   if (parts.length !== 3 || parts[0] !== "v1") return null;
@@ -375,6 +390,9 @@ async function verifyLiffSessionProof(
     return {
       uid,
       name: typeof decoded.name === "string" ? decoded.name.trim() : "",
+      pic: sanitizeSessionProofPictureUrl(
+        typeof decoded.pic === "string" ? decoded.pic : undefined
+      ),
     };
   } catch {
     return null;
@@ -575,12 +593,14 @@ async function computeVerifiedRequestIdentity(
       issuedSessionToken = await signLiffSessionProof(signingSecret, {
         uid: sessionUser.id,
         name: sessionUser.name,
+        pic: sessionUser.image,
       });
     }
     return {
       sessionUser,
       userId: sessionUser.id,
       userName: sessionUser.name,
+      userPicture: sessionUser.image,
       issuedSessionToken,
       clearInvalidSessionProof: false,
     };
@@ -599,6 +619,7 @@ async function computeVerifiedRequestIdentity(
         sessionUser: null,
         userId: verifiedProof.uid,
         userName: verifiedProof.name,
+        userPicture: verifiedProof.pic,
         issuedSessionToken: null,
         clearInvalidSessionProof: false,
       };
@@ -617,12 +638,14 @@ async function computeVerifiedRequestIdentity(
         ? await signLiffSessionProof(signingSecret, {
             uid: verifiedLine.uid,
             name: verifiedLine.name,
+            pic: verifiedLine.picture,
           })
         : null;
       return {
         sessionUser: null,
         userId: verifiedLine.uid,
         userName: verifiedLine.name,
+        userPicture: verifiedLine.picture,
         issuedSessionToken,
         clearInvalidSessionProof: false,
       };
@@ -640,6 +663,7 @@ async function computeVerifiedRequestIdentity(
         sessionUser: null,
         userId: verifiedCookie.uid,
         userName: verifiedCookie.name,
+        userPicture: verifiedCookie.pic,
         issuedSessionToken: null,
         clearInvalidSessionProof: false,
       };
@@ -1347,6 +1371,7 @@ async function computeCallerTeamAccess(
     sessionUser,
     primaryUserId,
     primaryUserName,
+    primaryUserPicture: sessionUser?.image || identity.userPicture || undefined,
     headerUserId: primaryUserId,
     headerUserName: primaryUserName,
     candidateUserIds,

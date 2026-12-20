@@ -43,6 +43,7 @@ import {
   ArrowLeftRight,
   WifiOff,
   BookOpen,
+  ExternalLink,
   X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -666,7 +667,15 @@ function LiffNewsGeneratorContent() {
   const queryMatchId =
     searchParams.get("matchId") || searchParams.get("id") || "";
 
-  const { currentTeam, isDemo, profile, liff } = useLiff();
+  const {
+    currentTeam,
+    isDemo,
+    profile,
+    liff,
+    isInClient,
+    openCurrentPageInExternalBrowser,
+  } = useLiff();
+  const [isOpeningExternalBrowser, setIsOpeningExternalBrowser] = useState(false);
   const { canMutate, canEditScore, isDemoMode } = useLiffPermissions();
   const { scoreTeamName } = useScoreTeamDisplayName("自チーム");
   const practiceMatchLabel = usePracticeMatchLabel();
@@ -4329,6 +4338,30 @@ function LiffNewsGeneratorContent() {
                   <Trash2 className="w-3.5 h-3.5" />
                 </button>
               </div>
+            )}
+
+            {isInClient && (
+              <button
+                type="button"
+                disabled={isOpeningExternalBrowser}
+                onClick={async () => {
+                  setIsOpeningExternalBrowser(true);
+                  try {
+                    await openCurrentPageInExternalBrowser();
+                  } finally {
+                    setIsOpeningExternalBrowser(false);
+                  }
+                }}
+                className="w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sky-300 flex items-center justify-center shrink-0 cursor-pointer active:scale-95 disabled:opacity-60"
+                aria-label="ブラウザで開く（LINEと同時閲覧）"
+                title="ブラウザで開く（LINEと同時閲覧）"
+              >
+                {isOpeningExternalBrowser ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <ExternalLink className="w-3.5 h-3.5" />
+                )}
+              </button>
             )}
           </div>
 

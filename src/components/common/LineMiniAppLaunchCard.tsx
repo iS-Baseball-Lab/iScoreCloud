@@ -2,7 +2,8 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { ArrowUpRight, Check, Copy } from "lucide-react";
+import Link from "next/link";
+import { ArrowUpRight, Check, Copy, Globe } from "lucide-react";
 import { toast } from "sonner";
 import {
   buildLineMiniAppTargets,
@@ -65,7 +66,7 @@ export function LineMiniAppLaunchCard() {
 
       <div className="p-6 sm:p-7 flex flex-col items-center text-center space-y-6">
         {/* 1. LINEリンクボタン */}
-        <div className="w-full space-y-2">
+        <div className="w-full space-y-2.5">
           <a
             href={lineLaunchUrl}
             id="launch-line-miniapp-btn"
@@ -76,6 +77,18 @@ export function LineMiniAppLaunchCard() {
           </a>
           <p className="text-[11px] font-bold text-muted-foreground">
             スマートフォンからはボタンタップでそのままLINEが起動します
+          </p>
+
+          <Link
+            href="/liff"
+            id="launch-browser-pwa-btn"
+            className="w-full h-11 px-4 rounded-xl border border-border bg-muted hover:bg-muted/80 text-foreground font-black text-xs flex items-center justify-center gap-2 transition-colors active:scale-[0.98]"
+          >
+            <Globe className="w-4 h-4 text-primary shrink-0" />
+            <span>ブラウザで開く（LINEトークと同時閲覧・PC/iPad）</span>
+          </Link>
+          <p className="text-[10.5px] font-bold text-muted-foreground leading-relaxed">
+            Safari・Chromeからホーム画面に追加すると、LINEトークを見ながらも閉じずに使えます
           </p>
         </div>
 

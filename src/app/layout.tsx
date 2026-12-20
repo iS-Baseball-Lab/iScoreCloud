@@ -78,6 +78,11 @@ export const metadata: Metadata = {
     images: [OG_IMAGE_PATH],
   },
   manifest: "/manifest.json",
+  appleWebApp: {
+    capable: true,
+    title: "iScoreCloud",
+    statusBarStyle: "default",
+  },
 };
 
 export const viewport: Viewport = {

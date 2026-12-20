@@ -629,9 +629,27 @@ const REQUIRED_TABLES: Array<{ name: string; ddl: string }> = [
       updated_at integer NOT NULL
     )`,
   },
+  {
+    name: "browser_handoff_tokens",
+    ddl: `CREATE TABLE IF NOT EXISTS browser_handoff_tokens (
+      id text PRIMARY KEY NOT NULL,
+      kind text NOT NULL,
+      secret_hash text NOT NULL UNIQUE,
+      user_id text NOT NULL,
+      user_name text NOT NULL,
+      picture_url text,
+      team_id text,
+      target_path text,
+      expires_at integer NOT NULL,
+      consumed_at integer,
+      created_at integer NOT NULL
+    )`,
+  },
 ];
 
 const REQUIRED_INDEXES: Array<{ name: string; ddl: string }> = [
+  { name: "idx_browser_handoff_expires_at", ddl: "CREATE INDEX IF NOT EXISTS idx_browser_handoff_expires_at ON browser_handoff_tokens (expires_at)" },
+  { name: "idx_browser_handoff_user_id", ddl: "CREATE INDEX IF NOT EXISTS idx_browser_handoff_user_id ON browser_handoff_tokens (user_id)" },
   { name: "idx_gallery_albums_team_date", ddl: "CREATE INDEX IF NOT EXISTS idx_gallery_albums_team_date ON gallery_albums (team_id, album_date)" },
   { name: "idx_gallery_albums_team_match", ddl: "CREATE INDEX IF NOT EXISTS idx_gallery_albums_team_match ON gallery_albums (team_id, match_id)" },
   { name: "idx_gallery_photos_album_sort", ddl: "CREATE INDEX IF NOT EXISTS idx_gallery_photos_album_sort ON gallery_photos (album_id, sort_order, created_at)" },
