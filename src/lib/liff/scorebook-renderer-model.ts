@@ -3511,3 +3511,40 @@ export function buildDemoScorebookSavedBundle(params: {
         bottomAtBats: myAtBats,
       };
 }
+
+/**
+ * コンパイル済みシートモデルから、打席ID（優先）または `(inning, battingOrder, columnIndex)` で
+ * 該当する1マス（打者一巡の2列目やタイブレーク配置走者マスを含む）を取得する純粋ヘルパー
+ */
+export function findCompiledScorebookCell(
+  model: CompiledScorebookSheetModel | null | undefined,
+  target: {
+    atBatId?: string | null;
+    inning: number;
+    battingOrder: number;
+    columnIndex?: number;
+  }
+): CompiledScorebookCell | null {
+  if (!model) return null;
+  const cells = Object.values(model.cellsByKey);
+  if (target.atBatId) {
+    const byId = cells.find((c) => c.atBat?.id === target.atBatId);
+    if (byId) return byId;
+  }
+  const targetCol =
+    target.columnIndex && target.columnIndex >= 1 ? target.columnIndex : 1;
+  const byExactSlot = cells.find(
+    (c) =>
+      c.inning === target.inning &&
+      c.battingOrder === target.battingOrder &&
+      c.columnIndex === targetCol
+  );
+  if (byExactSlot) return byExactSlot;
+  return (
+    cells.find(
+      (c) =>
+        c.inning === target.inning && c.battingOrder === target.battingOrder
+    ) ?? null
+  );
+}
+

@@ -50,6 +50,12 @@ import {
   LiffSelect,
   type LiffSelectOption,
 } from "@/components/liff/LiffSelect";
+import { ScorebookSingleCellThumbnail } from "@/components/liff/ScorebookCellGuideModal";
+import type { CompiledScorebookCell } from "@/lib/liff/scorebook-renderer-model";
+import {
+  DEFAULT_TEAM_SCOREBOOK_SYMBOL_RULES,
+  type ScorebookSymbolRules,
+} from "@/lib/liff/scorebook-symbol-rules";
 
 function sanitizeThrowChainDraft(raw: string): string {
   return raw
@@ -689,6 +695,8 @@ interface AtBatModalRunnerEditorProps {
   isLeadOffOfHalfInning?: boolean;
   roster?: ScorebookRosterPlayer[];
   runnerCellCrops?: Partial<Record<OccupiedBaseKey, PrecedingRunnerCellCrop>>;
+  runnerCompiledCells?: Partial<Record<OccupiedBaseKey, CompiledScorebookCell>>;
+  symbolRules?: ScorebookSymbolRules;
   onJumpToRunnerAtBat?: (atBatId: string) => void;
   onApplyPinchRunner?: (params: PinchRunnerApplyParams) => void;
   onRemovePinchRunner?: (startBase: OccupiedBaseKey, battingOrder: number) => void;
@@ -785,6 +793,8 @@ export function AtBatModalRunnerEditor({
   isLeadOffOfHalfInning = false,
   roster = [],
   runnerCellCrops,
+  runnerCompiledCells,
+  symbolRules = DEFAULT_TEAM_SCOREBOOK_SYMBOL_RULES,
   onJumpToRunnerAtBat,
   onApplyPinchRunner,
   onRemovePinchRunner,
@@ -2099,41 +2109,99 @@ export function AtBatModalRunnerEditor({
                   </div>
                 )}
 
-                {/* 先行走者の手書き原本マス切り抜き（進塁線・本塁●・アウトⅠⅡⅢをその場で確認） */}
+                {/* 先行走者の手書き原本マス切り抜き ＆ リアルタイム清書プレビュー（進塁線・本塁●・アウトⅠⅡⅢを即比較） */}
                 {(() => {
                   const rCrop = runnerCellCrops?.[pr.startBase];
-                  if (!rCrop?.cropUrl) return null;
+                  const rCompiled = runnerCompiledCells?.[pr.startBase];
+                  if (!rCrop?.cropUrl && !rCompiled) return null;
+                  const runnerOrder =
+                    rCrop?.battingOrder ?? pr.runner.battingOrder;
+                  const runnerTitleName =
+                    rCrop?.runnerName || pr.runner.name || "走者";
+                  const runnerColSuffix =
+                    rCrop && rCrop.columnIndex >= 2
+                      ? `・${rCrop.columnIndex}列目`
+                      : "";
+                  const jumpAtBatId = rCrop?.atBatId ?? null;
+                  const headerLabel =
+                    rCrop?.cropUrl && rCompiled
+                      ? `原本マス ＆ 清書（${
+                          runnerOrder > 0 ? `${runnerOrder}番 ` : ""
+                        }${runnerTitleName}${runnerColSuffix}）`
+                      : rCrop?.cropUrl
+                      ? `原本マス（${
+                          runnerOrder > 0 ? `${runnerOrder}番 ` : ""
+                        }${runnerTitleName}${runnerColSuffix}）※進塁線・●・ⅠⅡⅢを確認`
+                      : `清書プレビュー（${
+                          runnerOrder > 0 ? `${runnerOrder}番 ` : ""
+                        }${runnerTitleName}${runnerColSuffix}）`;
                   return (
                     <div className="rounded-xl bg-neutral-950 border border-border overflow-hidden">
                       <div className="px-2.5 py-1 bg-[#0f172a] border-b border-slate-800 flex items-center justify-between gap-2">
                         <span className="text-[10px] font-black text-white truncate">
-                          原本マス（
-                          {rCrop.battingOrder > 0
-                            ? `${rCrop.battingOrder}番 `
-                            : ""}
-                          {rCrop.runnerName || "走者"}
-                          {rCrop.columnIndex >= 2
-                            ? `・${rCrop.columnIndex}列目`
-                            : ""}
-                          ）※進塁線・●・ⅠⅡⅢを確認
+                          {headerLabel}
                         </span>
-                        {rCrop.atBatId && onJumpToRunnerAtBat && (
+                        {jumpAtBatId && onJumpToRunnerAtBat && (
                           <button
                             type="button"
-                            onClick={() => onJumpToRunnerAtBat(rCrop.atBatId!)}
+                            onClick={() => onJumpToRunnerAtBat(jumpAtBatId)}
                             className="px-2 py-0.5 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 hover:text-white text-[9px] font-black shrink-0 cursor-pointer"
                           >
                             この走者の打席へ
                           </button>
                         )}
                       </div>
-                      <div className="p-1.5 flex items-center justify-center">
-                        <img
-                          src={rCrop.cropUrl}
-                          alt={`${formatBaseJa(pr.startBase)}走者の原本マス`}
-                          className="max-h-28 w-full object-contain rounded-md"
-                        />
-                      </div>
+                      {rCrop?.cropUrl && rCompiled ? (
+                        <div className="p-1.5 grid grid-cols-2 gap-1.5 bg-neutral-950">
+                          <div className="rounded-lg border border-slate-800 bg-neutral-900 overflow-hidden flex flex-col">
+                            <div className="px-2 py-0.5 bg-slate-900 border-b border-slate-800 text-[9px] font-black text-slate-200">
+                              原本（手書き）
+                            </div>
+                            <div className="p-1 flex-1 flex items-center justify-center bg-neutral-950">
+                              <img
+                                src={rCrop.cropUrl}
+                                alt={`${formatBaseJa(pr.startBase)}走者の原本マス`}
+                                className="h-28 w-full object-contain rounded"
+                              />
+                            </div>
+                          </div>
+                          <div className="rounded-lg border border-slate-300 bg-[#fffefb] overflow-hidden flex flex-col">
+                            <div className="px-2 py-0.5 bg-slate-100 border-b border-slate-200 flex items-center justify-between gap-1 text-slate-800">
+                              <span className="text-[9px] font-black truncate">
+                                清書（リアルタイム）
+                              </span>
+                              <span className="px-1 py-0 rounded bg-emerald-600 text-white text-[8px] font-black shrink-0">
+                                LIVE
+                              </span>
+                            </div>
+                            <div className="p-1 flex-1 flex items-center justify-center bg-[#fffefb]">
+                              <ScorebookSingleCellThumbnail
+                                cell={rCompiled}
+                                rules={symbolRules}
+                                showLeftOutsideSub
+                                className="h-28 w-auto max-w-full"
+                              />
+                            </div>
+                          </div>
+                        </div>
+                      ) : rCrop?.cropUrl ? (
+                        <div className="p-1.5 flex items-center justify-center">
+                          <img
+                            src={rCrop.cropUrl}
+                            alt={`${formatBaseJa(pr.startBase)}走者の原本マス`}
+                            className="max-h-28 w-full object-contain rounded-md"
+                          />
+                        </div>
+                      ) : rCompiled ? (
+                        <div className="p-1.5 flex items-center justify-center bg-[#fffefb]">
+                          <ScorebookSingleCellThumbnail
+                            cell={rCompiled}
+                            rules={symbolRules}
+                            showLeftOutsideSub
+                            className="h-28 w-auto max-w-full"
+                          />
+                        </div>
+                      ) : null}
                     </div>
                   );
                 })()}

@@ -116,6 +116,16 @@ import {
   AtBatModalRunnerEditor,
   type PrecedingRunnerCellCrop,
 } from "./RunnerSituationPanel";
+import { ScorebookSingleCellThumbnail } from "@/components/liff/ScorebookCellGuideModal";
+import {
+  compileScorebookSheetModel,
+  findCompiledScorebookCell,
+  type CompiledScorebookCell,
+} from "@/lib/liff/scorebook-renderer-model";
+import {
+  DEFAULT_TEAM_SCOREBOOK_SYMBOL_RULES,
+  type ScorebookSymbolRules,
+} from "@/lib/liff/scorebook-symbol-rules";
 import {
   AtBatPlayerSubstitutionPanel,
   Step3QuickSubstitutionModal,
@@ -162,6 +172,7 @@ interface Step3PinpointReviewProps {
   confirmedLiveDiffIds?: string[];
   onConfirmLiveDiffId?: (issueId: string) => void;
   timingSummary?: ScorebookAnalysisTimingSummary | null;
+  symbolRules?: ScorebookSymbolRules;
   errorMessage?: string | null;
   onDismissError?: () => void;
 }
@@ -193,6 +204,7 @@ export function Step3PinpointReview({
   confirmedLiveDiffIds,
   onConfirmLiveDiffId,
   timingSummary = null,
+  symbolRules = DEFAULT_TEAM_SCOREBOOK_SYMBOL_RULES,
   errorMessage,
   onDismissError,
 }: Step3PinpointReviewProps) {
@@ -494,6 +506,82 @@ export function Step3PinpointReview({
     }
     return map;
   }, [precedingRunnerCrops]);
+
+  // モーダル表示中のみ現在シートを軽量コンパイルし、原本マス横に本番同一の清書1マスをリアルタイム連動表示する
+  const liveCompiledSheetModel = useMemo(() => {
+    if (!editingAtBat || !currentStructure) return null;
+    const isTopSide = activeSide === "top";
+    const oppStructure = isTopSide ? bottomStructure : topStructure;
+    const oppAtBats = isTopSide ? bottomAtBats : topAtBats;
+    return compileScorebookSheetModel(
+      currentStructure,
+      currentList,
+      {
+        matchId: "step3-preview",
+        date: "",
+        matchTypeLabel: "",
+        topTeamName: isTopSide
+          ? currentStructure.isMyTeamBatting
+            ? "自チーム"
+            : opponentName || "対戦相手"
+          : opponentName || "対戦相手",
+        bottomTeamName: !isTopSide
+          ? currentStructure.isMyTeamBatting
+            ? "自チーム"
+            : opponentName || "対戦相手"
+          : opponentName || "対戦相手",
+        scheduledInnings: Math.max(7, currentStructure.innings.length || 7),
+        topInningScores: [],
+        bottomInningScores: [],
+        topTotalRuns: 0,
+        bottomTotalRuns: 0,
+        topTotalHits: 0,
+        bottomTotalHits: 0,
+        topTotalErrors: 0,
+        bottomTotalErrors: 0,
+      },
+      oppAtBats.length > 0
+        ? { opponentAtBats: oppAtBats, opponentStructure: oppStructure }
+        : undefined
+    );
+  }, [
+    editingAtBat,
+    currentStructure,
+    currentList,
+    activeSide,
+    opponentName,
+    topStructure,
+    bottomStructure,
+    topAtBats,
+    bottomAtBats,
+  ]);
+
+  const editingCompiledCell = useMemo(() => {
+    if (!editingAtBat || !liveCompiledSheetModel) return null;
+    return findCompiledScorebookCell(liveCompiledSheetModel, {
+      atBatId: editingAtBat.id,
+      inning: editingAtBat.inning,
+      battingOrder: editingAtBat.battingOrder,
+      columnIndex: editingAtBat.columnIndex || 1,
+    });
+  }, [liveCompiledSheetModel, editingAtBat]);
+
+  const runnerCompiledCellMap = useMemo(() => {
+    const map: Partial<Record<OccupiedBaseKey, CompiledScorebookCell>> = {};
+    if (!liveCompiledSheetModel) return map;
+    for (const spec of precedingRunnerCellSpecs) {
+      const found = findCompiledScorebookCell(liveCompiledSheetModel, {
+        atBatId: spec.atBatId,
+        inning: spec.inning,
+        battingOrder: spec.battingOrder,
+        columnIndex: spec.columnIndex,
+      });
+      if (found) {
+        map[spec.startBase] = found;
+      }
+    }
+    return map;
+  }, [liveCompiledSheetModel, precedingRunnerCellSpecs]);
 
   // 打席ごとに直近で指定されていたインプレー野手情報（1〜9）を保持し、四死球・三振へ一旦切り替えて戻した際にも守備位置が空白化しないようにする
   const lastFielderByAtBatIdRef = useRef<Record<string, ParsedFieldingMeta>>(
@@ -2534,8 +2622,8 @@ export function Step3PinpointReview({
 
               {/* スクロール編集ボディ */}
               <div className="p-4 space-y-4 overflow-y-auto flex-1">
-                {/* 1. 元スコアブック画像 該当マス拡大プレビュー（走者がいる場合は前の走者のマスも同時並列表示） */}
-                {currentSheetImage && (
+                {/* 1. 元スコアブック画像 該当マス拡大プレビュー ＋ リアルタイム清書プレビュー（走者がいる場合は前の走者のマスも同時並列表示） */}
+                {currentSheetImage ? (
                   <div className="rounded-2xl bg-neutral-950 border border-border overflow-hidden">
                     <div className="px-3 py-1.5 bg-[#0f172a] border-b border-slate-800 flex items-center justify-between gap-2 text-white">
                       <span className="text-[10px] font-black flex items-center gap-1 min-w-0 truncate">
@@ -2544,8 +2632,8 @@ export function Step3PinpointReview({
                           {showFullSheetInModal
                             ? "シート全体画像"
                             : precedingRunnerCrops.length > 0
-                            ? `原本マス比較（先行走者${precedingRunnerCrops.length}人 ＋ 今回の打者）`
-                            : `手書き原本マス切り抜き${
+                            ? `原本マス ＆ 清書比較（先行走者${precedingRunnerCrops.length}人 ＋ 今回の打者）`
+                            : `原本マス ＆ 清書プレビュー${
                                 (editingAtBat.columnIndex || 1) >= 2
                                   ? `（${editingAtBat.columnIndex}列目）`
                                   : ""
@@ -2667,12 +2755,43 @@ export function Step3PinpointReview({
                         />
                       </div>
                     ) : precedingRunnerCrops.length === 0 ? (
-                      <div className="max-h-44 overflow-auto flex items-center justify-center p-2">
-                        <img
-                          src={croppedCellUrl || currentSheetImage}
-                          alt="Scorebook cell preview"
-                          className="max-h-40 object-contain rounded-lg"
-                        />
+                      <div className="p-2 grid grid-cols-2 gap-2">
+                        <div className="rounded-xl bg-neutral-900 border border-slate-800 overflow-hidden flex flex-col">
+                          <div className="px-2 py-1 bg-slate-900 border-b border-slate-800 text-[9px] font-black text-slate-200">
+                            原本マス（手書き）
+                          </div>
+                          <div className="p-1.5 flex-1 flex items-center justify-center bg-neutral-950">
+                            <img
+                              src={croppedCellUrl || currentSheetImage}
+                              alt="Scorebook cell preview"
+                              className="h-32 sm:h-36 w-full object-contain rounded"
+                            />
+                          </div>
+                        </div>
+                        <div className="rounded-xl bg-[#fffefb] border border-slate-300 overflow-hidden flex flex-col">
+                          <div className="px-2 py-1 bg-[#0f172a] border-b border-slate-800 flex items-center justify-between gap-1 text-white">
+                            <span className="text-[9px] font-black truncate">
+                              清書プレビュー
+                            </span>
+                            <span className="px-1.5 py-0.2 rounded bg-emerald-600 text-white text-[8px] font-black shrink-0">
+                              LIVE
+                            </span>
+                          </div>
+                          <div className="p-1.5 flex-1 flex items-center justify-center bg-[#fffefb]">
+                            {editingCompiledCell ? (
+                              <ScorebookSingleCellThumbnail
+                                cell={editingCompiledCell}
+                                rules={symbolRules}
+                                showLeftOutsideSub
+                                className="h-32 sm:h-36 w-auto max-w-full"
+                              />
+                            ) : (
+                              <span className="text-[10px] font-bold text-slate-400">
+                                プレビュー準備中
+                              </span>
+                            )}
+                          </div>
+                        </div>
                       </div>
                     ) : focusedModalCellKey !== null ? (
                       (() => {
@@ -2685,6 +2804,13 @@ export function Step3PinpointReview({
                         const activeUrl = focusedRunner
                           ? focusedRunner.cropUrl
                           : croppedCellUrl || currentSheetImage;
+                        const focusedCompiledCell =
+                          focusedModalCellKey === "BAT"
+                            ? editingCompiledCell
+                            : focusedRunner
+                            ? runnerCompiledCellMap[focusedRunner.startBase] ??
+                              null
+                            : null;
                         const activeBadge = focusedRunner
                           ? `【${formatBaseJa(focusedRunner.startBase)}走者】${
                               focusedRunner.battingOrder > 0
@@ -2723,19 +2849,50 @@ export function Step3PinpointReview({
                             <button
                               type="button"
                               onClick={() => setFocusedModalCellKey(null)}
-                              className="w-full flex items-center justify-center cursor-pointer"
+                              className="w-full grid grid-cols-2 gap-2 text-left cursor-pointer"
                             >
-                              <img
-                                src={activeUrl}
-                                alt={activeBadge}
-                                className="max-h-48 w-full object-contain rounded-lg"
-                              />
+                              <div className="rounded-xl bg-neutral-900 border border-slate-800 overflow-hidden flex flex-col">
+                                <div className="px-2 py-1 bg-slate-900 border-b border-slate-800 text-[9px] font-black text-slate-200">
+                                  原本マス（手書き）
+                                </div>
+                                <div className="p-1.5 flex-1 flex items-center justify-center bg-neutral-950">
+                                  <img
+                                    src={activeUrl}
+                                    alt={activeBadge}
+                                    className="max-h-40 w-full object-contain rounded"
+                                  />
+                                </div>
+                              </div>
+                              <div className="rounded-xl bg-[#fffefb] border border-slate-300 overflow-hidden flex flex-col">
+                                <div className="px-2 py-1 bg-[#0f172a] border-b border-slate-800 flex items-center justify-between gap-1 text-white">
+                                  <span className="text-[9px] font-black truncate">
+                                    清書プレビュー
+                                  </span>
+                                  <span className="px-1.5 py-0.2 rounded bg-emerald-600 text-white text-[8px] font-black shrink-0">
+                                    LIVE
+                                  </span>
+                                </div>
+                                <div className="p-1.5 flex-1 flex items-center justify-center bg-[#fffefb]">
+                                  {focusedCompiledCell ? (
+                                    <ScorebookSingleCellThumbnail
+                                      cell={focusedCompiledCell}
+                                      rules={symbolRules}
+                                      showLeftOutsideSub
+                                      className="h-36 sm:h-40 w-auto max-w-full"
+                                    />
+                                  ) : (
+                                    <span className="text-[10px] font-bold text-slate-400">
+                                      プレビューなし
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
                             </button>
                           </div>
                         );
                       })()
                     ) : (
-                      <div className="p-2 space-y-1.5 max-h-64 overflow-y-auto">
+                      <div className="p-2 space-y-1.5 max-h-72 overflow-y-auto">
                         <div className="grid grid-cols-2 gap-1.5">
                           {precedingRunnerCrops.map((rc, rcIdx) => {
                             const circled =
@@ -2780,26 +2937,20 @@ export function Step3PinpointReview({
                                   onClick={() =>
                                     setFocusedModalCellKey(rc.startBase)
                                   }
-                                  title="タップしてこの走者のマスを拡大"
+                                  title="タップしてこの走者の原本｜清書を拡大比較"
                                   className="p-1 flex-1 flex items-center justify-center bg-neutral-950 cursor-pointer"
                                 >
                                   <img
                                     src={rc.cropUrl}
                                     alt={`${formatBaseJa(dispBase)}走者マス`}
-                                    className="h-28 w-full object-contain rounded"
+                                    className="h-24 w-full object-contain rounded"
                                   />
                                 </button>
                               </div>
                             );
                           })}
 
-                          <div
-                            className={`rounded-xl bg-neutral-900 border border-primary overflow-hidden flex flex-col ${
-                              precedingRunnerCrops.length === 2
-                                ? "col-span-2"
-                                : "col-span-1"
-                            }`}
-                          >
+                          <div className="col-span-2 rounded-xl bg-neutral-900 border border-primary overflow-hidden flex flex-col">
                             <div className="px-2 py-1 bg-primary text-primary-foreground flex items-center justify-between gap-1">
                               <span className="text-[10px] font-black truncate">
                                 今回の打者: {editingAtBat.battingOrder}番{" "}
@@ -2808,31 +2959,81 @@ export function Step3PinpointReview({
                                   ? `（${editingAtBat.columnIndex}列目）`
                                   : ""}
                               </span>
-                              <span className="text-[9px] font-bold text-primary-foreground/85 shrink-0">
+                              <span className="text-[9px] font-bold text-primary-foreground/90 shrink-0">
                                 タップで拡大
                               </span>
                             </div>
                             <button
                               type="button"
                               onClick={() => setFocusedModalCellKey("BAT")}
-                              title="タップして今回の打者マスを拡大"
-                              className="p-1 flex-1 flex items-center justify-center bg-neutral-950 cursor-pointer"
+                              title="タップして今回の打者の原本｜清書を拡大比較"
+                              className="p-1.5 grid grid-cols-2 gap-1.5 bg-neutral-950 text-left cursor-pointer"
                             >
-                              <img
-                                src={croppedCellUrl || currentSheetImage}
-                                alt="今回の打者マス"
-                                className="h-28 w-full object-contain rounded"
-                              />
+                              <div className="rounded-lg border border-slate-800 bg-neutral-900 overflow-hidden flex flex-col">
+                                <div className="px-2 py-0.5 bg-slate-900 border-b border-slate-800 text-[9px] font-black text-slate-200">
+                                  原本（手書き）
+                                </div>
+                                <div className="p-1 flex-1 flex items-center justify-center bg-neutral-950">
+                                  <img
+                                    src={croppedCellUrl || currentSheetImage}
+                                    alt="今回の打者マス"
+                                    className="h-28 w-full object-contain rounded"
+                                  />
+                                </div>
+                              </div>
+                              <div className="rounded-lg border border-slate-300 bg-[#fffefb] overflow-hidden flex flex-col">
+                                <div className="px-2 py-0.5 bg-[#0f172a] border-b border-slate-800 flex items-center justify-between gap-1 text-white">
+                                  <span className="text-[9px] font-black truncate">
+                                    清書プレビュー
+                                  </span>
+                                  <span className="px-1 py-0 rounded bg-emerald-600 text-white text-[8px] font-black shrink-0">
+                                    LIVE
+                                  </span>
+                                </div>
+                                <div className="p-1 flex-1 flex items-center justify-center bg-[#fffefb]">
+                                  {editingCompiledCell ? (
+                                    <ScorebookSingleCellThumbnail
+                                      cell={editingCompiledCell}
+                                      rules={symbolRules}
+                                      showLeftOutsideSub
+                                      className="h-28 w-auto max-w-full"
+                                    />
+                                  ) : (
+                                    <span className="text-[10px] font-bold text-slate-400">
+                                      プレビュー準備中
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
                             </button>
                           </div>
                         </div>
                         <p className="text-[10px] font-bold text-slate-300 text-center">
-                          ※走者の進塁・得点●・封殺ⅠⅡⅢは「走者マス」、投球・打球は「今回の打者マス」で確認できます（マスタップで拡大）
+                          ※各マスのタップで「原本｜清書」を横並び拡大比較できます（走者カードの清書も操作に即連動）
                         </p>
                       </div>
                     )}
                   </div>
-                )}
+                ) : editingCompiledCell ? (
+                  <div className="rounded-2xl bg-[#fffefb] border border-border overflow-hidden">
+                    <div className="px-3 py-1.5 bg-[#0f172a] border-b-[3px] border-primary flex items-center justify-between gap-2 text-white">
+                      <span className="text-[10px] font-black truncate">
+                        清書プレビュー（1マス確認）
+                      </span>
+                      <span className="px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[8px] font-black shrink-0">
+                        LIVE
+                      </span>
+                    </div>
+                    <div className="p-2 flex items-center justify-center bg-[#fffefb]">
+                      <ScorebookSingleCellThumbnail
+                        cell={editingCompiledCell}
+                        rules={symbolRules}
+                        showLeftOutsideSub
+                        className="h-32 w-auto max-w-full"
+                      />
+                    </div>
+                  </div>
+                ) : null}
 
                 {/* 1.5 イニング移動・打順・並び順の調整（初期折りたたみアコーディオン） */}
                 {(() => {
@@ -5071,6 +5272,8 @@ export function Step3PinpointReview({
                   isLeadOffOfHalfInning={editingIndexWithinInning === 0}
                   roster={roster}
                   runnerCellCrops={runnerCellCropMap}
+                  runnerCompiledCells={runnerCompiledCellMap}
+                  symbolRules={symbolRules}
                   onJumpToRunnerAtBat={(runnerAbId) =>
                     setEditingAtBatId(runnerAbId)
                   }

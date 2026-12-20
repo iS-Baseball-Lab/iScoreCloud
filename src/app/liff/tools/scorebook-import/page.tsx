@@ -23,6 +23,11 @@ import {
 } from "@/lib/liff/scorebook-image";
 import { normalizeStructureInningBatterPlan } from "@/lib/liff/scorebook-inning-plan";
 import {
+  DEFAULT_TEAM_SCOREBOOK_SYMBOL_RULES,
+  sanitizeScorebookSymbolRules,
+  type ScorebookSymbolRules,
+} from "@/lib/liff/scorebook-symbol-rules";
+import {
   applyReconciledFlaggedAtBats,
   applyRecoveredMissingAtBats,
   buildFlaggedAtBatReconcileSpecs,
@@ -108,6 +113,7 @@ interface ContextApiResponse {
     id: string;
     name: string;
     scorebookLegendUrl: string | null;
+    scorebookSymbolRules?: ScorebookSymbolRules | null;
   } | null;
   roster?: ScorebookRosterPlayer[];
   matches?: ScorebookMatchSummary[];
@@ -321,6 +327,9 @@ export default function LiffScorebookImportPage() {
   const effectiveCanEditScore = hasScorePermission && !isEffectiveDemo;
   const effectiveCanImport = canUseAiScan;
   const [teamLegendUrl, setTeamLegendUrl] = useState<string | null>(null);
+  const [teamSymbolRules, setTeamSymbolRules] = useState<ScorebookSymbolRules>(
+    DEFAULT_TEAM_SCOREBOOK_SYMBOL_RULES
+  );
   const [roster, setRoster] = useState<ScorebookRosterPlayer[]>([]);
   const [matches, setMatches] = useState<ScorebookMatchSummary[]>([]);
   const [selectedMatchId, setSelectedMatchId] = useState<string>("");
@@ -494,9 +503,13 @@ export default function LiffScorebookImportPage() {
       if (data.team) {
         setResolvedTeamId(data.team.id);
         setTeamLegendUrl(data.team.scorebookLegendUrl);
+        setTeamSymbolRules(
+          sanitizeScorebookSymbolRules(data.team.scorebookSymbolRules)
+        );
       } else {
         setResolvedTeamId(qTeam);
         setTeamLegendUrl(null);
+        setTeamSymbolRules(DEFAULT_TEAM_SCOREBOOK_SYMBOL_RULES);
       }
       setRoster(data.roster || []);
       const fetchedMatches = data.matches || [];
@@ -973,6 +986,9 @@ export default function LiffScorebookImportPage() {
         const data = (await res.json()) as ContextApiResponse;
         if (data.success && data.team) {
           setTeamLegendUrl(data.team.scorebookLegendUrl);
+          setTeamSymbolRules(
+            sanitizeScorebookSymbolRules(data.team.scorebookSymbolRules)
+          );
         }
       } catch {
         // ignore background sync error
@@ -4225,6 +4241,7 @@ export default function LiffScorebookImportPage() {
                   importScope={importScope}
                   opponentName={selectedMatch?.opponent || "対戦相手"}
                   roster={roster}
+                  symbolRules={teamSymbolRules}
                   topImageDataUrl={effectiveTopImageUrl}
                   bottomImageDataUrl={effectiveBottomImageUrl}
                   topStructure={topStructure}
