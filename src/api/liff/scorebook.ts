@@ -499,6 +499,13 @@ export function formatTeamSymbolRulesForAiPrompt(
           ? "牽制＝矢印『→(1塁) / ↑(2塁) / ←(3塁)』"
           : "牽制＝くさび矢先『＞(1塁) / ∧(2塁) / ＜(3塁)』（底辺が閉じた△ファウルと厳密区別）";
   lines.push(`・バント球＆牽制記号: ${buntPitchDesc} ／ ${pickoffDesc}`);
+  const finalPitchBsoDesc =
+    rules.finalPitchBso === "omit_strikeout_walk"
+      ? "三振の3ストライク目・四球の4ボール目は紙面の左BSO欄に書かれません（2S＋右下SO/K、3B＋右下B）。ただし投手の正式投球数を保つため、p 配列には決定球（\"S\"/\"W\"/\"BF\" または \"B\"）を必ず末尾に1球補完して出力してください。"
+      : rules.finalPitchBso === "omit_strikeout_only"
+        ? "三振の3ストライク目は紙面の左BSO欄に書かれません（2S＋右下SO/K）。四球は4ボール目まで書かれます。ただし投手の正式投球数を保つため、三振時の p 配列には決定球（\"S\"/\"W\"/\"BF\"）を必ず末尾に1球補完して出力してください。"
+        : "三振3ストライク目・四球4ボール目まで左BSO欄に記載されます。";
+  lines.push(`・決定球（三振・四球最終球）の左BSO欄表示: ${finalPitchBsoDesc}`);
 
   // 3. アウト・三振・四死球
   lines.push(
@@ -1917,6 +1924,7 @@ interface GeminiExtractedSymbolRulesResponse {
   rbiMark?: string;
   pitchMark?: string;
   pickoffMark?: string;
+  finalPitchBso?: string;
   flyLiner?: string;
   advanceError?: string;
   positionLabel?: string;
@@ -2017,6 +2025,7 @@ liffScorebookRouter.post("/extract-symbol-rules", async (c) => {
   "rbiMark": "hidden" | "red_dots" | "black_dots", // 打点(RBI)マーク: 打席マス右上に打点ドットを打たない方式なら "hidden"、右上に打点数分の赤点(●・●●)を打つ早稲田式なら "red_dots"、黒点(・/・・)なら "black_dots"
   "pitchMark": "waseda_symbols" | "cross_swing" | "cross_dot_swing" | "slash_swing" | "numbered_bs", // 投球BSO: ○見逃/●空振/ーB/△F なら "waseda_symbols"、○見逃/×空振/ーB(横棒ボール) なら "cross_swing"、○見逃/×空振/・B(点・黒点ボール) なら "cross_dot_swing"、○見逃/／空振 なら "slash_swing"、B/S欄に投球番号1,2,3を書く方式なら "numbered_bs"
   "pickoffMark": "chevron_arrow" | "full_arrow" | "kanji_num" | "hidden", // 牽制球記号: 軸線・中塗り無しの矢先記号（1塁＞・2塁∧・3塁＜）なら "chevron_arrow"、軸線付き矢印（1塁→・2塁↑・3塁←）なら "full_arrow"、1牽・2牽・3牽や丸数字なら "kanji_num"（不明なら "chevron_arrow"）
+  "finalPitchBso": "show_all" | "omit_strikeout_walk" | "omit_strikeout_only", // 決定球の左BSO欄表示: 三振3S目・四球4B目まで左BSO欄に書くなら "show_all"、三振は2S＋右下SO/K・四球は3B＋右下Bで最終球を書かないなら "omit_strikeout_walk"、三振のみ最終球を書かないなら "omit_strikeout_only"（不明なら "show_all"）
   "flyLiner": "umbrella_f_prefix_ground_arc" | "umbrella" | "paren" | "alphabet", // フライ・邪飛・ゴロ・ライナー: フライ︵7・ファールフライ︵F7・ゴロ下弧6⏝・ライナー￣6なら "umbrella_f_prefix_ground_arc"、傘曲線︵8・邪飛︵8F・直線￣8(ゴロ下弧なし)なら "umbrella"、(8)・[8]なら "paren"、8F・8Lなら "alphabet"
   "advanceError": "senior_chart" | "english" | "kanji", // 盗塁・失策・妨害等の略号: 捕球エラーE6/送球エラー6E・野選4FC・打撃妨害2IF・走塁妨害OB6・守備妨害IP・盗塁S′/DSなら "senior_chart"、S/WP/PB/6E/FCなら "english"、盗/暴/捕/6失なら "kanji"
   "positionLabel": "kanji" | "number" | "english", // 守備位置表記: 投・捕・遊なら "kanji"、1〜9なら "number"、P/C/SSなら "english"
@@ -3501,8 +3510,8 @@ ${targetInningMetaLines.join("\n")}
    - obs に書いた左BSO観察記号（例: 左:ー,○,△ や 左:B1,S2,F3）と p の投球配列（例: ["B","S","F","X"]）は必ず1球単位で一致させてください。
    - **ゴロ・フライ・ライナー・犠打・犠飛・失策・野選・併殺**: バットに当たった最終球はBSO欄に書かれません。BSO欄の手書き球を読んだ末尾に **必ず "X" を1つ追加**（BSO欄が完全白紙の初球打ちのときのみ ["X"]）。
    - **安打（単打・二塁打・三塁打・本塁打）**: BSO欄の手書き球を読んだ末尾に **必ず "H" を1つ追加**（BSO欄が完全白紙の初球安打のときのみ ["H"]）。
-   - **三振（rc: "strikeout"）**: BSO欄に3ストライク目まで全て書かれます（"X" は付けない）。最終記号が『○』なら末尾 "S"、『●』や『×』『／』なら末尾 "W"、2S後の『▲』なら末尾 "BF"。
-   - **四球（rc: "walk"）**: ボール "B" が合計4球（"X" は付けない）。死球は手書き球の末尾に "D"。
+   - **三振（rc: "strikeout"）**: チーム記号ルールで最終球を左BSO欄に書かない流儀（2S＋右下SO/K）の場合、BSO欄は2ストライク分のみのため **投手の正式投球数整合として末尾に決定球を1球補完** すること（"X" は付けない）。最終球も記載されている場合や、記載がある最終記号が『○』なら末尾 "S"、『●』や『×』『／』なら末尾 "W"、2S後の『▲』なら末尾 "BF"（右下SO＝空振りは "W"、見逃しKは "S"）。
+   - **四球（rc: "walk"）**: 合計ボール "B" が4球になるよう出力すること（"X" は付けない）。チーム記号ルールで4球目を左BSO欄に書かない流儀（3B＋右下B）の場合も、末尾に "B" を1球補完して4Bに揃えること。死球は手書き球の末尾に "D"。
 
 【🔥最重要 2: 中央ダイヤモンド（出塁実線 b1 ＆ アウトカウント ①②③ / ⅠⅡⅢ のにじみ判別 ＆ 3アウト上限の絶対厳守）】
 - **中央の『Ⅰ・Ⅱ・Ⅲ』（上下横棒付きのローマ数字 1・2・3）および『①・②・③』（丸数字）はイニング累積アウトカウント（eo: 1, 2, 3）**です！ペンのにじみや点線ダイヤモンドとの接触で『Ⅰ』がカタカナの『エ』、『Ⅱ』が『日』、『Ⅲ』が『目』『田』のように見えても、必ずアウトカウント（eo: 1, 2, 3）として読み取り、守備位置番号（1=投, 2=捕, 3=一）と絶対に混同しないでください！

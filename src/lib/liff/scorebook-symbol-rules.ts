@@ -1,11 +1,12 @@
 // filepath: src/lib/liff/scorebook-symbol-rules.ts
 import { classifyDroppedThirdStrikeReach } from "@/lib/liff/baseball-official-rules";
 import { normalizeLegacyForceOutAtBat } from "@/lib/liff/scorebook-fielding";
-import type {
-  AdvanceMethodCode,
-  CanonicalAtBatResult,
-  CanonicalPitchResult,
-  ScorebookV2AtBat,
+import {
+  isNonPitchMoundEvent,
+  type AdvanceMethodCode,
+  type CanonicalAtBatResult,
+  type CanonicalPitchResult,
+  type ScorebookV2AtBat,
 } from "@/types/scorebook-v2";
 
 export type ScorebookNotationMode = "standard" | "team";
@@ -55,6 +56,10 @@ export type PickoffMarkStyle =
   | "full_arrow"
   | "kanji_num"
   | "hidden";
+export type FinalPitchBsoStyle =
+  | "show_all"
+  | "omit_strikeout_walk"
+  | "omit_strikeout_only";
 export type BuntMarkStyle =
   | "square_sac_triangle_sf_bh"
   | "square_all_bh"
@@ -111,6 +116,7 @@ export interface ScorebookSymbolRules {
   pitchMark: PitchMarkStyle;
   buntPitchMark: BuntPitchMarkStyle;
   pickoffMark: PickoffMarkStyle;
+  finalPitchBso: FinalPitchBsoStyle;
   buntMark: BuntMarkStyle;
   pinchHitterMark: PinchHitterMarkStyle;
   doublePlayMark: DoublePlayMarkStyle;
@@ -184,6 +190,7 @@ export const STANDARD_SCOREBOOK_SYMBOL_RULES: ScorebookSymbolRules = {
   pitchMark: "waseda_symbols",
   buntPitchMark: "filled_triangle",
   pickoffMark: "chevron_arrow",
+  finalPitchBso: "show_all",
   buntMark: "diamond_sac",
   pinchHitterMark: "waseda_diamond_pr",
   doublePlayMark: "wavy_link",
@@ -215,6 +222,7 @@ export const SENIOR_CHART_SCOREBOOK_SYMBOL_RULES: ScorebookSymbolRules = {
   pitchMark: "cross_swing",
   buntPitchMark: "v_dot_circle_dot",
   pickoffMark: "chevron_arrow",
+  finalPitchBso: "show_all",
   buntMark: "square_sac_triangle_sf_bh",
   pinchHitterMark: "red_wave_name",
   doublePlayMark: "bracket_dp",
@@ -282,6 +290,7 @@ export const SCOREBOOK_SYMBOL_PRESETS: readonly ScorebookSymbolPreset[] = [
       pitchMark: "cross_swing",
       buntPitchMark: "v_dot_circle_dot",
       pickoffMark: "chevron_arrow",
+      finalPitchBso: "show_all",
       buntMark: "square_all_bh",
       pinchHitterMark: "red_wave_name",
       doublePlayMark: "bracket_dp",
@@ -312,6 +321,7 @@ export const SCOREBOOK_SYMBOL_PRESETS: readonly ScorebookSymbolPreset[] = [
       pitchMark: "numbered_bs",
       buntPitchMark: "inv_triangle_diamond",
       pickoffMark: "kanji_num",
+      finalPitchBso: "show_all",
       buntMark: "b_prefix",
       pinchHitterMark: "cell_badge",
       doublePlayMark: "dp_only",
@@ -342,6 +352,7 @@ export const SCOREBOOK_SYMBOL_PRESETS: readonly ScorebookSymbolPreset[] = [
       pitchMark: "slash_swing",
       buntPitchMark: "filled_triangle",
       pickoffMark: "chevron_arrow",
+      finalPitchBso: "show_all",
       buntMark: "square_sac",
       pinchHitterMark: "left_wave_only",
       doublePlayMark: "bracket_dp",
@@ -663,6 +674,26 @@ export const SYMBOL_RULE_FIELD_CONFIGS = {
       },
     ] satisfies ReadonlyArray<SymbolRuleFieldOption<PickoffMarkStyle>>,
   },
+  finalPitchBso: {
+    title: "決定球（三振・四球の最終球）の左BSO欄表示",
+    options: [
+      {
+        value: "show_all",
+        label: "最終球まで左BSO欄に書く",
+        sample: "三振3球目・四球4球目も左BSO欄に表示",
+      },
+      {
+        value: "omit_strikeout_walk",
+        label: "三振・四球の最終球は左BSO欄に書かない",
+        sample: "三振は2S＋右下SO/K、四球は3B＋右下B（球数は計上）",
+      },
+      {
+        value: "omit_strikeout_only",
+        label: "三振の最終球のみ左BSO欄に書かない",
+        sample: "三振は2S＋右下SO/K、四球は4Bまで左BSO欄に表示",
+      },
+    ] satisfies ReadonlyArray<SymbolRuleFieldOption<FinalPitchBsoStyle>>,
+  },
   buntMark: {
     title: "犠打・犠飛・バント打球表記",
     options: [
@@ -973,6 +1004,11 @@ export function sanitizeScorebookSymbolRules(
       ["chevron_arrow", "full_arrow", "kanji_num", "hidden"],
       fallback.pickoffMark
     ),
+    finalPitchBso: isOneOf(
+      obj.finalPitchBso,
+      ["show_all", "omit_strikeout_walk", "omit_strikeout_only"],
+      fallback.finalPitchBso
+    ),
     buntMark: isOneOf(
       obj.buntMark,
       [
@@ -1244,6 +1280,12 @@ export function summarizeSymbolRulesBadges(
   else if (rules.pickoffMark === "full_arrow") badges.push("→↑←牽制");
   else if (rules.pickoffMark === "kanji_num") badges.push("1牽・2牽");
 
+  if (rules.finalPitchBso === "omit_strikeout_walk") {
+    badges.push("三振・四球最終球省略");
+  } else if (rules.finalPitchBso === "omit_strikeout_only") {
+    badges.push("三振最終球省略");
+  }
+
   if (rules.hitLine === "red_edge_infield_arc") {
     badges.push("赤進塁線＋内野安打赤弧");
   } else if (rules.hitLine === "quadrant_slash_hr_diamond") {
@@ -1312,6 +1354,81 @@ export function summarizeSymbolRulesBadges(
   }
 
   return badges;
+}
+
+/**
+ * チーム設定 `finalPitchBso` に基づき、左BSO欄から描画を省略する最終決定球のインデックスを返す。
+ * （※正式な投球数・B/S集計には一切影響させない表示専用の単一情報源。省略しない場合は -1）
+ */
+export function resolveOmittedFinalBsoPitchIndex(
+  pitches: readonly CanonicalPitchResult[],
+  resultCode: CanonicalAtBatResult | undefined,
+  rules: Pick<ScorebookSymbolRules, "finalPitchBso">
+): number {
+  if (!resultCode || rules.finalPitchBso === "show_all" || pitches.length === 0) {
+    return -1;
+  }
+
+  let lastOfficialIdx = -1;
+  for (let i = pitches.length - 1; i >= 0; i -= 1) {
+    if (!isNonPitchMoundEvent(pitches[i])) {
+      lastOfficialIdx = i;
+      break;
+    }
+  }
+  if (lastOfficialIdx === -1) return -1;
+
+  let ballsBefore = 0;
+  let strikesBefore = 0;
+  for (let i = 0; i < lastOfficialIdx; i += 1) {
+    const p = pitches[i];
+    if (p === "ball") {
+      ballsBefore += 1;
+    } else if (
+      p === "strike" ||
+      p === "swinging_strike" ||
+      p === "bunt_swinging" ||
+      p === "bunt_foul"
+    ) {
+      strikesBefore += 1;
+    } else if (p === "foul" && strikesBefore < 2) {
+      strikesBefore += 1;
+    }
+  }
+
+  const lastPitch = pitches[lastOfficialIdx];
+  const isStrikeoutResult =
+    resultCode === "strikeout" ||
+    resultCode === "dropped_third_strike_out" ||
+    resultCode === "dropped_third_strike";
+  const isStrikeEndingPitch =
+    lastPitch === "strike" ||
+    lastPitch === "swinging_strike" ||
+    lastPitch === "bunt_swinging" ||
+    lastPitch === "bunt_foul";
+
+  if (
+    isStrikeoutResult &&
+    (rules.finalPitchBso === "omit_strikeout_walk" ||
+      rules.finalPitchBso === "omit_strikeout_only") &&
+    isStrikeEndingPitch &&
+    strikesBefore >= 2
+  ) {
+    return lastOfficialIdx;
+  }
+
+  const isWalkResult =
+    resultCode === "walk" || resultCode === "intentional_walk";
+  if (
+    isWalkResult &&
+    rules.finalPitchBso === "omit_strikeout_walk" &&
+    lastPitch === "ball" &&
+    ballsBefore >= 3
+  ) {
+    return lastOfficialIdx;
+  }
+
+  return -1;
 }
 
 export function formatOutOrdinalText(

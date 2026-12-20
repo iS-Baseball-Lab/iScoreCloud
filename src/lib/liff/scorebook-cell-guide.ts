@@ -30,6 +30,7 @@ import {
   formatAtBatPlayNotation,
   formatDrivingBatterOrderByRules,
   formatOutOrdinalText,
+  resolveOmittedFinalBsoPitchIndex,
   type ScorebookSymbolRules,
 } from "@/lib/liff/scorebook-symbol-rules";
 
@@ -561,6 +562,12 @@ function buildPitchSection(
     }
   }
 
+  const omittedFinalIdx = resolveOmittedFinalBsoPitchIndex(
+    ab.pitches,
+    ab.resultCode,
+    rules
+  );
+
   const items: PitchGuideItem[] = [];
   let balls = 0;
   let strikes = 0;
@@ -586,6 +593,7 @@ function buildPitchSection(
     }
 
     const desc = describeSinglePitch(p, rules, officialPitchCount);
+    const isOmittedFinal = idx === omittedFinalIdx;
     const isTerminalInPlay = p === "in_play" || p === "hit" || p === "hbp";
     const matchedPreAdvances = !isMound
       ? ab.advances.filter(
@@ -610,22 +618,31 @@ function buildPitchSection(
       (a) => a.method === "steal" || a.method === "caught_stealing"
     );
 
+    const baseTitle = isOmittedFinal
+      ? `${desc.title}（左BSO欄は省略）`
+      : desc.title;
+    const baseDescription = isOmittedFinal
+      ? `現在の「決定球の左BSO欄表示」設定により、この最終球は左BSO欄には書かず右下の結果記号（SO/K・B等）で示します。ただし投手の正式な投球数には1球として計上されます。`
+      : desc.description;
+
     items.push({
       stepIndex: idx + 1,
       pitchNumber: isMound ? null : officialPitchCount,
       pitchCode: p,
-      numberedToken:
-        desc.numberedToken && hasStealOnThisPitch
-          ? `${desc.numberedToken}′`
-          : desc.numberedToken,
-      numberedLane: desc.numberedLane,
-      symbolHint:
-        hasStealOnThisPitch && rules.pitchMark !== "numbered_bs"
-          ? `${desc.symbolHint}′`
-          : desc.symbolHint,
-      title: preAdvSuffix ? `${desc.title} ${preAdvSuffix}` : desc.title,
+      numberedToken: isOmittedFinal
+        ? undefined
+        : desc.numberedToken && hasStealOnThisPitch
+        ? `${desc.numberedToken}′`
+        : desc.numberedToken,
+      numberedLane: isOmittedFinal ? undefined : desc.numberedLane,
+      symbolHint: isOmittedFinal
+        ? "省略"
+        : hasStealOnThisPitch && rules.pitchMark !== "numbered_bs"
+        ? `${desc.symbolHint}′`
+        : desc.symbolHint,
+      title: preAdvSuffix ? `${baseTitle} ${preAdvSuffix}` : baseTitle,
       description: preAdvSuffix
-        ? `${desc.description} この${officialPitchCount}球目のタイミングで ${matchedPreAdvances
+        ? `${baseDescription} この${officialPitchCount}球目のタイミングで ${matchedPreAdvances
             .map(
               (a) =>
                 `${a.runnerName ? `「${a.runnerName}」が` : "走者が"}${formatBaseJa(
@@ -633,9 +650,9 @@ function buildPitchSection(
                 )}→${formatBaseJa(a.to)}（${ADVANCE_METHOD_LABELS[a.method]}）`
             )
             .join("、")} となりました。`
-        : desc.description,
+        : baseDescription,
       countText: isMound || isTerminalInPlay ? null : `${balls}B-${strikes}S`,
-      isNoBsoMarkEvent: desc.isNoBsoMarkEvent,
+      isNoBsoMarkEvent: isOmittedFinal || desc.isNoBsoMarkEvent,
       tone: desc.tone,
     });
   });
@@ -668,7 +685,8 @@ function buildPitchSection(
   }
 
   const visibleMarksCount = ab.pitches.filter(
-    (p) =>
+    (p, i) =>
+      i !== omittedFinalIdx &&
       p !== "in_play" &&
       p !== "hit" &&
       p !== "hbp" &&

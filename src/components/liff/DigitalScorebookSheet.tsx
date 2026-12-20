@@ -5,6 +5,7 @@ import React from "react";
 import {
   isNonPitchMoundEvent,
   isPickoffPitch,
+  type CanonicalAtBatResult,
   type CanonicalPitchResult,
   type ScorebookBatterSlot,
   type ScorebookSubstitution,
@@ -14,6 +15,7 @@ import {
   formatAtBatPlayNotation,
   formatOutOrdinalText,
   formatPositionByRules,
+  resolveOmittedFinalBsoPitchIndex,
   type FormattedPlayNotation,
   type ScorebookSymbolRules,
 } from "@/lib/liff/scorebook-symbol-rules";
@@ -147,17 +149,26 @@ function renderPitchColumn(
   originX: number,
   originY: number,
   stealPitchIndices?: number[],
-  stealPitchNumbers?: number[]
+  stealPitchNumbers?: number[],
+  resultCode?: CanonicalAtBatResult
 ): React.ReactNode {
+  const omittedFinalIdx = resolveOmittedFinalBsoPitchIndex(
+    pitches,
+    resultCode,
+    rules
+  );
+
   if (rules.pitchMark === "numbered_bs") {
     const strikeTokens: string[] = [];
     const ballTokens: string[] = [];
     let seq = 0;
 
-    for (const p of pitches) {
+    for (let i = 0; i < pitches.length; i += 1) {
+      const p = pitches[i];
       if (isNonPitchMoundEvent(p)) continue;
       if (p === "in_play" || p === "hit" || p === "hbp") continue;
       seq += 1;
+      if (i === omittedFinalIdx) continue;
       const stealPrime = stealPitchNumbers?.includes(seq) ? "′" : "";
       if (p === "ball") {
         ballTokens.push(`${seq}${stealPrime}`);
@@ -240,7 +251,8 @@ function renderPitchColumn(
 
   // 早稲田記号式・×空振り式・斜線空振り式
   const visible = pitches.filter(
-    (p) =>
+    (p, i) =>
+      i !== omittedFinalIdx &&
       p !== "in_play" &&
       p !== "hit" &&
       p !== "hbp" &&
@@ -2015,7 +2027,8 @@ export function renderSingleScorebookCellSvg(
           ox,
           oy,
           cell?.stealPitchIndices,
-          cell?.stealPitchNumbers
+          cell?.stealPitchNumbers,
+          ab.resultCode
         )}
 
       {/* ダイヤモンド進塁線 (1〜4区間) */}

@@ -1251,6 +1251,91 @@ export const ScorebookRuleOptionMiniPreview = React.memo(
           );
         }
 
+        case "finalPitchBso": {
+          const strikeoutCell = makeSampleCell("opt-final-bso-so", {
+            outNumber: 1,
+            atBatSeed: {
+              resultCode: "strikeout",
+              resultLabel: "空振り三振",
+              outsInPlay: 1,
+              pitches: ["ball", "strike", "foul", "swinging_strike"],
+            },
+          });
+          const walkSegs = makeEmptySegments();
+          walkSegs[1] = makeSegment(1, "safe", "walk");
+          const walkCell = makeSampleCell("opt-final-bso-bb", {
+            segments: walkSegs,
+            atBatSeed: {
+              resultCode: "walk",
+              resultLabel: "四球",
+              pitches: ["ball", "strike", "ball", "ball", "ball"],
+            },
+          });
+          const omitSo =
+            previewRules.finalPitchBso === "omit_strikeout_walk" ||
+            previewRules.finalPitchBso === "omit_strikeout_only";
+          const omitBb = previewRules.finalPitchBso === "omit_strikeout_walk";
+          const gap = 8;
+          const captionH = 15;
+          const cellW = SCOREBOOK_CELL_W;
+          const cellH = SCOREBOOK_CELL_H;
+          const totalW = cellW * 2 + gap;
+          const totalH = cellH + captionH;
+          return (
+            <svg
+              viewBox={`0 0 ${totalW} ${totalH}`}
+              className="h-[62px] sm:h-[68px] w-auto max-w-full mx-auto block select-none"
+              style={{ fontFamily: FONT_SANS, backgroundColor: PAPER_BG }}
+              aria-hidden="true"
+            >
+              <g>
+                {renderSingleScorebookCellSvg(strikeoutCell, previewRules, 0, 0)}
+                <rect
+                  x={0.5}
+                  y={0.5}
+                  width={cellW - 1}
+                  height={cellH - 1}
+                  fill="none"
+                  stroke={COLOR_GRID}
+                  strokeWidth={0.9}
+                />
+                <text
+                  x={cellW / 2}
+                  y={cellH + 10.5}
+                  fontSize={8.5}
+                  fontWeight={900}
+                  textAnchor="middle"
+                  fill={omitSo ? "#b91c1c" : COLOR_MUTED}
+                >
+                  {omitSo ? "三振: 3球表記" : "三振: 4球表記"}
+                </text>
+              </g>
+              <g transform={`translate(${cellW + gap} 0)`}>
+                {renderSingleScorebookCellSvg(walkCell, previewRules, 0, 0)}
+                <rect
+                  x={0.5}
+                  y={0.5}
+                  width={cellW - 1}
+                  height={cellH - 1}
+                  fill="none"
+                  stroke={COLOR_GRID}
+                  strokeWidth={0.9}
+                />
+                <text
+                  x={cellW / 2}
+                  y={cellH + 10.5}
+                  fontSize={8.5}
+                  fontWeight={900}
+                  textAnchor="middle"
+                  fill={omitBb ? "#b91c1c" : COLOR_MUTED}
+                >
+                  {omitBb ? "四球: 4球表記" : "四球: 5球表記"}
+                </text>
+              </g>
+            </svg>
+          );
+        }
+
         case "advanceError": {
           const errSegs = makeEmptySegments();
           errSegs[1] = makeSegment(1, "safe", "error");

@@ -421,8 +421,8 @@ export function TeamSymbolRulesSettingsSection({
       id: "bso-pitch",
       stepLabel: "カテゴリ 2",
       title: "配球・カウント・牽制（左BSO欄）",
-      subtitle: "1球ごとのストライク・ボール・バント球・牽制記号",
-      rangeLabel: "05〜07",
+      subtitle: "1球ごとのストライク・ボール・バント球・牽制記号・決定球の省略表示",
+      rangeLabel: "05〜08",
       accentBorderClass: "border-l-teal-400",
       icon: <CircleDot className="w-4 h-4 text-teal-300 shrink-0" />,
       items: [
@@ -444,6 +444,12 @@ export function TeamSymbolRulesSettingsSection({
           title: SYMBOL_RULE_FIELD_CONFIGS.pickoffMark.title,
           options: SYMBOL_RULE_FIELD_CONFIGS.pickoffMark.options,
         },
+        {
+          itemNo: "08",
+          key: "finalPitchBso",
+          title: SYMBOL_RULE_FIELD_CONFIGS.finalPitchBso.title,
+          options: SYMBOL_RULE_FIELD_CONFIGS.finalPitchBso.options,
+        },
       ],
     },
     {
@@ -451,42 +457,42 @@ export function TeamSymbolRulesSettingsSection({
       stepLabel: "カテゴリ 3",
       title: "打撃結果・三振・四死球（マス右下・安打線）",
       subtitle: "三振・四死球・飛球/ゴロ・犠打/犠飛・併殺打・安打赤線",
-      rangeLabel: "08〜13",
+      rangeLabel: "09〜14",
       accentBorderClass: "border-l-amber-400",
       icon: <Swords className="w-4 h-4 text-amber-300 shrink-0" />,
       items: [
         {
-          itemNo: "08",
+          itemNo: "09",
           key: "strikeout",
           title: SYMBOL_RULE_FIELD_CONFIGS.strikeout.title,
           options: SYMBOL_RULE_FIELD_CONFIGS.strikeout.options,
         },
         {
-          itemNo: "09",
+          itemNo: "10",
           key: "walkHbp",
           title: SYMBOL_RULE_FIELD_CONFIGS.walkHbp.title,
           options: SYMBOL_RULE_FIELD_CONFIGS.walkHbp.options,
         },
         {
-          itemNo: "10",
+          itemNo: "11",
           key: "flyLiner",
           title: SYMBOL_RULE_FIELD_CONFIGS.flyLiner.title,
           options: SYMBOL_RULE_FIELD_CONFIGS.flyLiner.options,
         },
         {
-          itemNo: "11",
+          itemNo: "12",
           key: "buntMark",
           title: SYMBOL_RULE_FIELD_CONFIGS.buntMark.title,
           options: SYMBOL_RULE_FIELD_CONFIGS.buntMark.options,
         },
         {
-          itemNo: "12",
+          itemNo: "13",
           key: "doublePlayMark",
           title: SYMBOL_RULE_FIELD_CONFIGS.doublePlayMark.title,
           options: SYMBOL_RULE_FIELD_CONFIGS.doublePlayMark.options,
         },
         {
-          itemNo: "13",
+          itemNo: "14",
           key: "hitLine",
           title: SYMBOL_RULE_FIELD_CONFIGS.hitLine.title,
           options: SYMBOL_RULE_FIELD_CONFIGS.hitLine.options,
@@ -498,30 +504,30 @@ export function TeamSymbolRulesSettingsSection({
       stepLabel: "カテゴリ 4",
       title: "進塁・走塁アウト・失策略号（ダイヤ外周）",
       subtitle: "進塁線・ストップ線・封殺記号・失策/野選/盗塁の略号",
-      rangeLabel: "14〜17",
+      rangeLabel: "15〜18",
       accentBorderClass: "border-l-emerald-400",
       icon: <Diamond className="w-4 h-4 text-emerald-300 shrink-0" />,
       items: [
         {
-          itemNo: "14",
+          itemNo: "15",
           key: "runnerLine",
           title: SYMBOL_RULE_FIELD_CONFIGS.runnerLine.title,
           options: SYMBOL_RULE_FIELD_CONFIGS.runnerLine.options,
         },
         {
-          itemNo: "15",
+          itemNo: "16",
           key: "runnerOutLine",
           title: SYMBOL_RULE_FIELD_CONFIGS.runnerOutLine.title,
           options: SYMBOL_RULE_FIELD_CONFIGS.runnerOutLine.options,
         },
         {
-          itemNo: "16",
+          itemNo: "17",
           key: "forceOutMark",
           title: SYMBOL_RULE_FIELD_CONFIGS.forceOutMark.title,
           options: SYMBOL_RULE_FIELD_CONFIGS.forceOutMark.options,
         },
         {
-          itemNo: "17",
+          itemNo: "18",
           key: "advanceError",
           title: SYMBOL_RULE_FIELD_CONFIGS.advanceError.title,
           options: SYMBOL_RULE_FIELD_CONFIGS.advanceError.options,
@@ -534,36 +540,36 @@ export function TeamSymbolRulesSettingsSection({
       title: "アウト・得点・打点・イニング終了",
       subtitle:
         "アウトカウント数字、自責点/非自責点マーク、生還・進塁時の打順番号((1)/①)、打点ドット、3アウトチェンジ区切り線",
-      rangeLabel: "18〜22",
+      rangeLabel: "19〜23",
       accentBorderClass: "border-l-rose-400",
       icon: <Trophy className="w-4 h-4 text-rose-300 shrink-0" />,
       items: [
         {
-          itemNo: "18",
+          itemNo: "19",
           key: "outMark",
           title: SYMBOL_RULE_FIELD_CONFIGS.outMark.title,
           options: SYMBOL_RULE_FIELD_CONFIGS.outMark.options,
         },
         {
-          itemNo: "19",
+          itemNo: "20",
           key: "runMark",
           title: SYMBOL_RULE_FIELD_CONFIGS.runMark.title,
           options: SYMBOL_RULE_FIELD_CONFIGS.runMark.options,
         },
         {
-          itemNo: "20",
+          itemNo: "21",
           key: "drivingOrderMark",
           title: SYMBOL_RULE_FIELD_CONFIGS.drivingOrderMark.title,
           options: SYMBOL_RULE_FIELD_CONFIGS.drivingOrderMark.options,
         },
         {
-          itemNo: "21",
+          itemNo: "22",
           key: "rbiMark",
           title: SYMBOL_RULE_FIELD_CONFIGS.rbiMark.title,
           options: SYMBOL_RULE_FIELD_CONFIGS.rbiMark.options,
         },
         {
-          itemNo: "22",
+          itemNo: "23",
           key: "inningEndMark",
           title: SYMBOL_RULE_FIELD_CONFIGS.inningEndMark.title,
           options: SYMBOL_RULE_FIELD_CONFIGS.inningEndMark.options,
@@ -719,12 +725,12 @@ export function TeamSymbolRulesSettingsSection({
           </div>
         )}
 
-        {/* 2. カテゴリ別・各記号の詳細カスタマイズ（全22項目・各項目独立カード枠＋見出し帯） */}
+        {/* 2. カテゴリ別・各記号の詳細カスタマイズ（全23項目・各項目独立カード枠＋見出し帯） */}
         <div className="pt-3 border-t-2 border-slate-200 dark:border-border space-y-5">
           <div className="flex items-center justify-between gap-2 px-0.5">
             <div>
               <h3 className="text-xs sm:text-[13px] font-black text-foreground">
-                項目ごとの詳細ルール選択（全22項目）
+                項目ごとの詳細ルール選択（全23項目）
               </h3>
               <p className="text-[10px] font-bold text-muted-foreground mt-0.5">
                 {canEdit
