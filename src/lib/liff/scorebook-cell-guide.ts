@@ -14,7 +14,10 @@ import {
   isMidAtBatStrikeoutChargedToPriorBatter,
   isMidAtBatWalkChargedToPriorPitcher,
 } from "@/lib/liff/baseball-official-rules";
-import { normalizeLegacyForceOutAtBat } from "@/lib/liff/scorebook-fielding";
+import {
+  normalizeLegacyForceOutAtBat,
+  parseErrorThrowChainCredits,
+} from "@/lib/liff/scorebook-fielding";
 import {
   formatBaseJa,
   isPrePlayAdvanceMethod,
@@ -1838,8 +1841,56 @@ function describeAdvanceMethodMeaning(
   }
 
   if (seg.method === "error" || seg.method === "pickoff_error") {
-    const errPosInfo = seg.throwChain ? POSITION_NAME_JA[seg.throwChain] : undefined;
-    const errFielderJa = errPosInfo ? `${errPosInfo.short}(${seg.throwChain})の` : "";
+    const rawChain = (seg.throwChain || "").trim();
+    const errPosInfo = rawChain ? POSITION_NAME_JA[rawChain] : undefined;
+    const isComplexOrPrefixed =
+      Boolean(rawChain) &&
+      (rawChain.includes("-") || /^E[1-9]$/i.test(rawChain));
+    if (isComplexOrPrefixed) {
+      const parsed = parseErrorThrowChainCredits(rawChain, seg.method);
+      const assistLabels = parsed.assists
+        .map((p) =>
+          POSITION_NAME_JA[p] ? `${POSITION_NAME_JA[p]!.short}(${p})` : p
+        )
+        .join("・");
+      const errPos = parsed.errors[0];
+      const errLabel =
+        errPos && POSITION_NAME_JA[errPos]
+          ? `${POSITION_NAME_JA[errPos]!.short}(${errPos})`
+          : errPos || "";
+      const chainDigits = rawChain.match(/[1-9]/g) || [];
+      const targetPos =
+        chainDigits.length >= 2
+          ? chainDigits[chainDigits.length - 1]!
+          : undefined;
+      const targetLabel =
+        targetPos && POSITION_NAME_JA[targetPos]
+          ? `${POSITION_NAME_JA[targetPos]!.short}(${targetPos})`
+          : targetPos || "";
+      let detailJa = "相手守備のエラー";
+      if (parsed.isReceivingError && assistLabels && errLabel) {
+        detailJa = `${assistLabels}の正確な送球を${errLabel}が捕球ミス（${parsed.assists
+          .map((p) => `${POSITION_NAME_JA[p]?.short ?? p}:捕殺1`)
+          .join("・")}・${POSITION_NAME_JA[errPos!]?.short ?? errPos}:失策1）`;
+      } else if (parsed.isThrowingError && errLabel && targetLabel) {
+        detailJa = `${errLabel}から${targetLabel}への悪送球（${
+          POSITION_NAME_JA[errPos!]?.short ?? errPos
+        }:失策1・捕殺なし）`;
+      } else if (/^E[1-9]$/i.test(rawChain) && errLabel) {
+        detailJa = `${errLabel}の捕球ミス（失策1）`;
+      } else if (errLabel) {
+        detailJa = `${errLabel}のエラー（失策1）`;
+      }
+      return {
+        symbolText: advSymbol || "E",
+        tone: "blue",
+        title: `${rangeJa}：相手の失策（エラー）で進塁`,
+        description: `「${advSymbol || "E"}」は${
+          seg.method === "pickoff_error" ? "牽制プレーでの" : ""
+        }${detailJa}によって進塁したことを表します。${dottedNote}`,
+      };
+    }
+    const errFielderJa = errPosInfo ? `${errPosInfo.short}(${rawChain})の` : "";
     return {
       symbolText: advSymbol || "E",
       tone: "blue",

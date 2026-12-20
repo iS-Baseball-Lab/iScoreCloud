@@ -7158,7 +7158,7 @@ liffScorebookRouter.get("/saved", async (c) => {
               const segs = runnerBracketMatch[1].split("、");
               for (const seg of segs) {
                 const rm = seg.match(
-                  /^([^:]+):(打席|本塁|1塁|2塁|3塁)→(1塁|2塁|3塁|本塁)(?:アウト|生還)?(?:\(([1-9](?:-[1-9])*)\))?(?:@(投球外|\d+球目))?/
+                  /^([^:]+):(打席|本塁|1塁|2塁|3塁)→(1塁|2塁|3塁|本塁)(?:アウト|生還)?(?:\(((?:E?[1-9]E?)(?:-(?:E?[1-9]E?))*)\))?(?:@(投球外|\d+球目))?/i
                 );
                 if (rm) {
                   const baseCode =

@@ -181,7 +181,7 @@ export function normalizeThrowChainToken(
   raw: string | undefined | null
 ): string | undefined {
   if (!raw) return undefined;
-  let cleaned = raw
+  const asciiTrimmed = raw
     .replace(/[０-９]/g, (ch) =>
       String.fromCharCode(ch.charCodeAt(0) - 0xfee0)
     )
@@ -189,7 +189,27 @@ export function normalizeThrowChainToken(
       String.fromCharCode(ch.charCodeAt(0) - 0xfee0)
     )
     .trim()
-    .replace(/^[()（）[\]]+|[()（）[\]]+$/g, "")
+    .replace(/^[()（）[\]]+|[()（）[\]]+$/g, "");
+
+  // Explicit error-position chain check BEFORE stripping "E":
+  // preserves 6-E4, 6E-4, 6-4E, 6-4-E3, 6-4E-3, 5E-3, and solo E4.
+  const errNormalized = asciiTrimmed
+    .replace(/\s*[－ー―‐=＝→⇒➡・-]\s*/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .trim();
+  if (errNormalized) {
+    const errTokens = errNormalized.split("-");
+    if (errTokens.every((tok) => /^(?:E[1-9]|[1-9]E|[1-9])$/i.test(tok))) {
+      if (errTokens.length >= 2 && errTokens.some((tok) => /E/i.test(tok))) {
+        return errTokens.map((tok) => tok.toUpperCase()).join("-");
+      }
+      if (errTokens.length === 1 && /^E[1-9]$/i.test(errTokens[0]!)) {
+        return errTokens[0]!.toUpperCase();
+      }
+    }
+  }
+
+  let cleaned = asciiTrimmed
     .replace(/^(?:OB|OBS|POE|PO|CS|TO|T\.O\.?|E|FC)\s*/i, "")
     .replace(/\s*(?:T\.O\.?|TO|CS|POE|PO|OB|OBS|AP|E|[ABCH])$/i, "")
     .replace(/\s*[－ー―‐=＝→⇒➡・-]\s*/g, "-")
@@ -202,6 +222,136 @@ export function normalizeThrowChainToken(
     return cleaned;
   }
   return undefined;
+}
+
+export interface ParsedErrorThrowChainCredits {
+  assists: string[];
+  errors: string[];
+  isThrowingError: boolean;
+  isReceivingError: boolean;
+}
+
+/**
+ * 失策・牽制悪送球の送球経路（例: "6-E4", "6E-4", "6-4E", "6-4-E3", "6-4E-3", "E4", "6-4", "6"）から
+ * 公認野球規則 9.10(a)(1)・9.12(a) に準拠した捕殺（assists）・失策（errors）および悪送球/捕球エラー区分を算出する。
+ */
+export function parseErrorThrowChainCredits(
+  chain: string | undefined | null,
+  method?: "error" | "pickoff_error"
+): ParsedErrorThrowChainCredits {
+  const norm = normalizeThrowChainToken(chain);
+  if (!norm) {
+    return {
+      assists: [],
+      errors: [],
+      isThrowingError: false,
+      isReceivingError: false,
+    };
+  }
+
+  const parsed = norm
+    .split("-")
+    .map((tok) => {
+      const m = tok.match(/([1-9])/);
+      if (!m) return null;
+      return {
+        pos: m[1]!,
+        hasPrefixE: /^E[1-9]$/i.test(tok),
+        hasSuffixE: /^[1-9]E$/i.test(tok),
+        isErr: /E/i.test(tok),
+      };
+    })
+    .filter(
+      (
+        t
+      ): t is {
+        pos: string;
+        hasPrefixE: boolean;
+        hasSuffixE: boolean;
+        isErr: boolean;
+      } => t !== null
+    );
+
+  if (parsed.length === 0) {
+    return {
+      assists: [],
+      errors: [],
+      isThrowingError: false,
+      isReceivingError: false,
+    };
+  }
+
+  // Case A: 明示的な E 位置あり（6-E4, 6-4E, 6E-4, 6-4-E3, 6-4E-3, E4）
+  if (parsed.some((t) => t.isErr)) {
+    const errors: string[] = [];
+    let firstErrIdx = -1;
+    parsed.forEach((pt, idx) => {
+      if (pt.isErr) {
+        errors.push(pt.pos);
+        if (firstErrIdx < 0) firstErrIdx = idx;
+      }
+    });
+
+    const assists: string[] = [];
+    if (firstErrIdx > 0) {
+      const seen = new Set<string>();
+      for (let i = 0; i < firstErrIdx; i++) {
+        const p = parsed[i]!.pos;
+        if (!seen.has(p)) {
+          seen.add(p);
+          assists.push(p);
+        }
+      }
+    }
+
+    const isReceivingError =
+      firstErrIdx > 0 && firstErrIdx === parsed.length - 1;
+    const isThrowingError =
+      Boolean(parsed[firstErrIdx]?.hasSuffixE) &&
+      firstErrIdx < parsed.length - 1;
+
+    return {
+      assists,
+      errors,
+      isThrowingError,
+      isReceivingError,
+    };
+  }
+
+  // Case B: E なしの数字列（6-4, 6-4-3, 6）
+  if (parsed.length === 1) {
+    return {
+      assists: [],
+      errors: [parsed[0]!.pos],
+      isThrowingError: false,
+      isReceivingError: false,
+    };
+  }
+
+  if (method === "pickoff_error") {
+    return {
+      assists: [],
+      errors: [parsed[0]!.pos],
+      isThrowingError: true,
+      isReceivingError: false,
+    };
+  }
+
+  const seen = new Set<string>();
+  const assists: string[] = [];
+  for (let i = 0; i < parsed.length - 1; i++) {
+    const p = parsed[i]!.pos;
+    if (!seen.has(p)) {
+      seen.add(p);
+      assists.push(p);
+    }
+  }
+  return {
+    assists,
+    errors: [parsed[parsed.length - 1]!.pos],
+    isThrowingError: false,
+    isReceivingError: true,
+  };
 }
 
 /**
@@ -232,7 +382,7 @@ export function extractRelayChainFromHitDirection(
     .replace(/[⌒︵︶∩^~〜￣¯⏝]/g, "")
     .trim();
   const chain = normalizeThrowChainToken(ascii);
-  if (!chain || !chain.includes("-")) return undefined;
+  if (!chain || !chain.includes("-") || /E/i.test(chain)) return undefined;
   if (chain === "7-8" || chain === "8-9") return undefined;
   // 最終捕球者が内野手（1〜6: 投・捕・一・二・三・遊）である中継のみ走塁アウト送球経路とみなす
   if (!/[1-6]$/.test(chain)) return undefined;

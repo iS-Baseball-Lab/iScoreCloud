@@ -69,11 +69,20 @@ function baseKeyToSegmentLevel(
   return 4;
 }
 
-function sanitizeThrowChainDraft(raw: string): string {
-  return raw
+function sanitizeThrowChainDraft(
+  raw: string,
+  allowErrorMarker = false
+): string {
+  const normalized = raw
     .replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
-    .replace(/[－ー―‐=＝→⇒・\s]+/g, "-")
-    .replace(/[^1-9-]/g, "")
+    .replace(/[Ａ-Ｚａ-ｚ]/g, (c) =>
+      String.fromCharCode(c.charCodeAt(0) - 0xfee0)
+    )
+    .replace(/[－ー―‐=＝→⇒・\s]+/g, "-");
+  const filtered = allowErrorMarker
+    ? normalized.toUpperCase().replace(/[^1-9E-]/g, "")
+    : normalized.replace(/[^1-9-]/g, "");
+  return filtered
     .replace(/-{2,}/g, "-")
     .replace(/^-/, "")
     .slice(0, 11);
@@ -107,7 +116,12 @@ function buildSuggestedThrowChains(params: {
     const norm = normalizeThrowChainToken(token);
     if (!norm) return;
     const parts = norm.split("-");
-    if (parts.length === 2 && parts[0] === parts[1]) return;
+    if (
+      parts.length === 2 &&
+      parts[0]!.replace(/E/gi, "") === parts[1]!.replace(/E/gi, "")
+    ) {
+      return;
+    }
     if (!list.includes(norm)) list.push(norm);
   };
 
@@ -129,7 +143,22 @@ function buildSuggestedThrowChains(params: {
       return out;
     }
     if (method === "error") {
+      const coverPos =
+        targetBase === "1B"
+          ? "3"
+          : targetBase === "2B"
+          ? primaryFielder === "4"
+            ? "6"
+            : "4"
+          : targetBase === "3B"
+          ? "5"
+          : "2";
+      if (primaryFielder && primaryFielder !== coverPos) {
+        pushUnique(out, `${primaryFielder}-E${coverPos}`);
+        pushUnique(out, `${primaryFielder}E-${coverPos}`);
+      }
       if (primaryFielder) pushUnique(out, primaryFielder);
+      if (coverPos) pushUnique(out, coverPos);
       if (secondaryGapFielder) pushUnique(out, secondaryGapFielder);
       for (const d of ["8", "7", "9", "6", "4", "5", "3", "2", "1"]) {
         pushUnique(out, d);
@@ -269,10 +298,12 @@ function ThrowChainSelectorRow({
     ? "妨害野手番号（OB）:"
     : "失策野手番号（E）:";
 
+  const allowErrorMarker =
+    !isOut && (method === "error" || method === "pickoff_error");
   const formatChipDisplay = (tok: string): string => {
     if (!isOut && method === "obstruction") return `OB${tok}`;
-    if (!isOut && (method === "error" || method === "pickoff_error")) {
-      return `${tok}E`;
+    if (allowErrorMarker) {
+      return /E/i.test(tok) ? tok.toUpperCase() : `${tok}E`;
     }
     return tok;
   };
@@ -335,15 +366,26 @@ function ThrowChainSelectorRow({
           inputMode="text"
           value={value ?? ""}
           onChange={(e) => {
-            const draft = sanitizeThrowChainDraft(e.target.value);
+            const draft = sanitizeThrowChainDraft(
+              e.target.value,
+              allowErrorMarker
+            );
             onSelect(draft || undefined);
           }}
           onBlur={(e) => {
             onSelect(normalizeThrowChainToken(e.target.value));
           }}
-          placeholder={isOut ? "手入力 例:8-6" : "例:8"}
+          placeholder={
+            isOut
+              ? "手入力 例:8-6"
+              : method === "obstruction"
+              ? "例:6"
+              : "例:6-E4 / 8"
+          }
           aria-label={titleLabel}
-          className="h-6 w-24 px-1.5 rounded-lg border border-border bg-card text-[10px] font-black text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-primary"
+          className={`h-6 ${
+            allowErrorMarker ? "w-28" : "w-24"
+          } px-1.5 rounded-lg border border-border bg-card text-[10px] font-black text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-primary`}
         />
       </div>
     </div>
@@ -3488,7 +3530,12 @@ export function AtBatModalRunnerEditor({
                         inputMode="text"
                         value={adv.throwChain ?? ""}
                         onChange={(e) => {
-                          const draft = sanitizeThrowChainDraft(e.target.value);
+                          const draft = sanitizeThrowChainDraft(
+                            e.target.value,
+                            !adv.isOut &&
+                              (adv.method === "error" ||
+                                adv.method === "pickoff_error")
+                          );
                           handleUpdateExplicitAdvanceRow(adv.id, (cur) => ({
                             ...cur,
                             throwChain: draft || undefined,
@@ -3506,7 +3553,7 @@ export function AtBatModalRunnerEditor({
                             ? "例: 8-6 / 2-6 / 1-3"
                             : adv.method === "obstruction"
                             ? "例: 6 (OB6)"
-                            : "例: 8 (8E)"
+                            : "例: 6-E4 / 6E-4 / 8"
                         }
                         className="h-6 min-w-0 flex-1 px-2 rounded-lg border border-border bg-card text-[10px] font-black text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-primary"
                       />

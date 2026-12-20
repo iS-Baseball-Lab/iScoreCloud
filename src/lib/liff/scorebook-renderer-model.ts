@@ -522,8 +522,9 @@ function inferRunnerOutThrowChain(
   explicitThrowChain?: string
 ): string {
   const normalizedExplicit = normalizeThrowChainToken(explicitThrowChain);
-  if (normalizedExplicit) {
-    return normalizedExplicit;
+  const outOnly = normalizedExplicit?.replace(/E/gi, "");
+  if (outOnly && /^[1-9](?:-[1-9])*$/.test(outOnly)) {
+    return outOnly;
   }
 
   const raw = (ab.battedDirection || "").trim();

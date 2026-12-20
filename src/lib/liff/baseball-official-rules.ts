@@ -9,6 +9,7 @@ import type {
   ScorebookV2Advance,
   ScorebookV2AtBat,
 } from "@/types/scorebook-v2";
+import { parseErrorThrowChainCredits } from "@/lib/liff/scorebook-fielding";
 
 export type OccupiedBaseKey = "1B" | "2B" | "3B";
 
@@ -806,7 +807,23 @@ export function extractFieldingCreditsForAtBat(
       }
     }
     if (advances.some((a) => !a.isOut && a.method === "pickoff_error")) {
-      errors.push("1");
+      const pickErrAdv = advances.find(
+        (a) => !a.isOut && a.method === "pickoff_error" && a.throwChain
+      );
+      if (pickErrAdv?.throwChain) {
+        const parsedPick = parseErrorThrowChainCredits(
+          pickErrAdv.throwChain,
+          "pickoff_error"
+        );
+        assists.push(...parsedPick.assists);
+        if (parsedPick.errors.length > 0) {
+          errors.push(...parsedPick.errors);
+        } else {
+          errors.push("1");
+        }
+      } else {
+        errors.push("1");
+      }
     } else if (
       advances.some((a) => !a.isOut && a.method === "error") &&
       errors.length === 0
@@ -814,8 +831,20 @@ export function extractFieldingCreditsForAtBat(
       const explicitErrAdv = advances.find(
         (a) => !a.isOut && a.method === "error" && a.throwChain
       );
-      const errDigit = explicitErrAdv?.throwChain?.match(/([1-9])/);
-      errors.push(errDigit?.[1] || "2");
+      if (explicitErrAdv?.throwChain) {
+        const parsedErr = parseErrorThrowChainCredits(
+          explicitErrAdv.throwChain,
+          "error"
+        );
+        assists.push(...parsedErr.assists);
+        if (parsedErr.errors.length > 0) {
+          errors.push(...parsedErr.errors);
+        } else {
+          errors.push("2");
+        }
+      } else {
+        errors.push("2");
+      }
     }
     return {
       putouts,
@@ -925,18 +954,38 @@ export function extractFieldingCreditsForAtBat(
     const pickErrAdv = advances.find(
       (a) => !a.isOut && a.method === "pickoff_error" && a.throwChain
     );
-    const pickErrDigit = pickErrAdv?.throwChain?.match(/([1-9])/);
-    errors.push(pickErrDigit?.[1] || "1");
+    if (pickErrAdv?.throwChain) {
+      const parsedPick = parseErrorThrowChainCredits(
+        pickErrAdv.throwChain,
+        "pickoff_error"
+      );
+      assists.push(...parsedPick.assists);
+      if (parsedPick.errors.length > 0) {
+        errors.push(...parsedPick.errors);
+      } else {
+        errors.push("1");
+      }
+    } else {
+      errors.push("1");
+    }
     extraPlayErrors = 1;
   } else if (advances.some((a) => !a.isOut && a.method === "error")) {
     extraPlayErrors = 1;
     const explicitErrAdv = advances.find(
       (a) => !a.isOut && a.method === "error" && a.throwChain
     );
-    const explicitErrDigit = explicitErrAdv?.throwChain?.match(/([1-9])/);
     const hitThrowPos = rawDir.match(/^([1-9])$/);
-    if (explicitErrDigit?.[1]) {
-      errors.push(explicitErrDigit[1]);
+    if (explicitErrAdv?.throwChain) {
+      const parsedErr = parseErrorThrowChainCredits(
+        explicitErrAdv.throwChain,
+        "error"
+      );
+      assists.push(...parsedErr.assists);
+      if (parsedErr.errors.length > 0) {
+        errors.push(...parsedErr.errors);
+      } else if (hitThrowPos?.[1]) {
+        errors.push(hitThrowPos[1]);
+      }
     } else if (hitThrowPos?.[1]) {
       errors.push(hitThrowPos[1]);
     }

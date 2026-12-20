@@ -1706,7 +1706,12 @@ export function formatAdvanceMethodByRules(
     case "error":
       if (chain) {
         if (/E/i.test(chain)) {
-          return isKanji ? chain.replace(/E/gi, "失") : chain.toUpperCase();
+          return isKanji
+            ? chain
+                .replace(/E([1-9])/gi, "$1失")
+                .replace(/([1-9])E/gi, "$1失")
+                .replace(/E/gi, "失")
+            : chain.toUpperCase();
         }
         return isKanji ? `${chain}失` : `${chain}E`;
       }
