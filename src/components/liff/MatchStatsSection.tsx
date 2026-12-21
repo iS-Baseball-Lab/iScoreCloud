@@ -6,6 +6,7 @@ import dynamic from "next/dynamic";
 import Link from "next/link";
 import {
   Activity,
+  AlertTriangle,
   Award,
   BookOpen,
   ChevronDown,
@@ -13,11 +14,14 @@ import {
   Flame,
   Scale,
   ScanLine,
+  ShieldAlert,
   Target,
+  TrendingDown,
   Zap,
 } from "lucide-react";
 import { EmptyState } from "@/components/layout/EmptyState";
 import { ScorebookSingleCellThumbnail } from "@/components/liff/ScorebookCellGuideModal";
+import { extractMatchReflectionPoints } from "@/lib/liff/match-reflection";
 import {
   buildTeamEarnedRunDiscrepancyExplanation,
   formatOfficialBaseballRate,
@@ -219,6 +223,13 @@ interface MatchStatsSectionProps {
   topScorebookModel?: CompiledScorebookSheetModel | null;
   bottomScorebookModel?: CompiledScorebookSheetModel | null;
   scorebookRules?: ScorebookSymbolRules;
+  myScore?: number | null;
+  opponentScore?: number | null;
+  myHits?: number | null;
+  opponentHits?: number | null;
+  myErrors?: number | null;
+  myInningScores?: ReadonlyArray<number | null | undefined>;
+  opponentInningScores?: ReadonlyArray<number | null | undefined>;
   onInspectScorebookCell?: (
     item: InspectedScorebookCellItem,
     navigationItems: InspectedScorebookCellItem[]
@@ -1437,6 +1448,13 @@ export function MatchStatsSection({
   topScorebookModel = null,
   bottomScorebookModel = null,
   scorebookRules,
+  myScore = null,
+  opponentScore = null,
+  myHits = null,
+  opponentHits = null,
+  myErrors = null,
+  myInningScores,
+  opponentInningScores,
   onInspectScorebookCell,
 }: MatchStatsSectionProps) {
   const [batterColumnMode, setBatterColumnMode] = useState<"full" | "compact">("full");
@@ -1467,6 +1485,46 @@ export function MatchStatsSection({
   const highlightHeroes = useMemo(
     () => (needHeroes ? extractHighlightHeroes(stats, pitcherStats) : []),
     [needHeroes, stats, pitcherStats]
+  );
+
+  const reflectionPoints = useMemo(
+    () =>
+      needHeroes && !isRainout && !isFutureOrScheduled
+        ? extractMatchReflectionPoints({
+            stats,
+            pitcherStats,
+            teamPitchingMeta,
+            myScore,
+            opponentScore,
+            myHits,
+            opponentHits,
+            myErrors,
+            myInningScores,
+            opponentInningScores,
+            myAttackModel: isMyTeamTop ? topScorebookModel : bottomScorebookModel,
+            opponentAttackModel: isMyTeamTop
+              ? bottomScorebookModel
+              : topScorebookModel,
+          })
+        : [],
+    [
+      needHeroes,
+      isRainout,
+      isFutureOrScheduled,
+      stats,
+      pitcherStats,
+      teamPitchingMeta,
+      myScore,
+      opponentScore,
+      myHits,
+      opponentHits,
+      myErrors,
+      myInningScores,
+      opponentInningScores,
+      isMyTeamTop,
+      topScorebookModel,
+      bottomScorebookModel,
+    ]
   );
 
   const resolvedGameDetails = useMemo(
@@ -1835,7 +1893,7 @@ export function MatchStatsSection({
     );
   }
 
-  if (!hasAnyImportedData) {
+  if (!hasAnyImportedData && !(needHeroes && reflectionPoints.length > 0)) {
     if (displayPart !== "all" && displayPart !== "tables") {
       return null;
     }
@@ -1933,10 +1991,11 @@ export function MatchStatsSection({
   };
 
   const showHeroes = needHeroes && highlightHeroes.length > 0;
-  const showTables = needTables;
+  const showReflections = needHeroes && reflectionPoints.length > 0;
+  const showTables = needTables && hasAnyImportedData;
   const showTimeline = needTimeline && (displayPart === "all" || displayPart === "timeline") && timelineEntries.length > 0;
 
-  if (!showHeroes && !showTables && !showTimeline) {
+  if (!showHeroes && !showReflections && !showTables && !showTimeline) {
     return null;
   }
 
@@ -2020,6 +2079,76 @@ export function MatchStatsSection({
                     </div>
                     <p className="text-[11px] font-bold text-muted-foreground leading-snug">
                       {hero.description}
+                    </p>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* 📋 1-B. 本日の反省点・次への課題（個人名を出さないチーム全体の建設的レビュー） */}
+      {showReflections && (
+        <section className="space-y-2" aria-label="本日の反省点・次への課題">
+          <div className="flex items-center justify-between gap-2 px-1">
+            <h2 className="flex items-center gap-1.5 text-xs font-black text-foreground">
+              <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
+              <span>本日の反省点・次への課題</span>
+            </h2>
+            <span className="text-[10px] font-black text-muted-foreground">
+              TEAM REVIEW
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            {reflectionPoints.map((item) => {
+              const isHigh = item.severity === "high";
+              const accentClass = isHigh
+                ? "bg-rose-500/12 text-rose-700 dark:text-rose-400 border-rose-500/30"
+                : "bg-amber-500/12 text-amber-700 dark:text-amber-400 border-amber-500/30";
+              const topBarClass = isHigh ? "bg-rose-500" : "bg-amber-500";
+              const IconComp =
+                item.category === "defense"
+                  ? ShieldAlert
+                  : item.category === "offense" || item.category === "running"
+                  ? TrendingDown
+                  : AlertTriangle;
+
+              return (
+                <div
+                  key={item.id}
+                  className="relative overflow-hidden rounded-2xl border border-border bg-card p-3 pt-3.5 shadow-xs flex items-start gap-2.5"
+                >
+                  <span
+                    aria-hidden="true"
+                    className={`pointer-events-none absolute inset-x-0 top-0 h-[3px] ${topBarClass}`}
+                  />
+                  <div
+                    className={cn(
+                      "w-8 h-8 rounded-xl flex items-center justify-center shrink-0 mt-0.5 border",
+                      accentClass
+                    )}
+                  >
+                    <IconComp className="w-4 h-4" />
+                  </div>
+
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span
+                        className={cn(
+                          "inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-black leading-none border",
+                          accentClass
+                        )}
+                      >
+                        {item.label}
+                      </span>
+                      <span className="text-xs font-black text-foreground truncate">
+                        {item.metric}
+                      </span>
+                    </div>
+                    <p className="text-[11px] font-bold text-muted-foreground leading-snug">
+                      {item.description}
                     </p>
                   </div>
                 </div>

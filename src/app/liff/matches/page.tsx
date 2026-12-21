@@ -2248,6 +2248,13 @@ function MatchesContent() {
       topScorebookModel: scorebookBundle.topModel,
       bottomScorebookModel: scorebookBundle.bottomModel,
       scorebookRules: scorebookBundle.effectiveRules,
+      myScore: match.myScore,
+      opponentScore: match.opponentScore,
+      myHits: match.myHits,
+      opponentHits: match.opponentHits,
+      myErrors: match.myErrors,
+      myInningScores,
+      opponentInningScores,
       onInspectScorebookCell: handleInspectScorebookCell,
     };
 
