@@ -3371,18 +3371,35 @@ liffScorebookRouter.post("/analyze-inning-chunk", async (c) => {
 
     const pitcherSpecLines = body.structure.pitchers.map((p, pIdx) => {
       const nextP = body.structure.pitchers[pIdx + 1];
+      const pColLabel =
+        p.fromColumnIndex && p.fromColumnIndex >= 2
+          ? `${p.fromColumnIndex}列目`
+          : "";
+      const nextPColLabel =
+        nextP?.fromColumnIndex && nextP.fromColumnIndex >= 2
+          ? `${nextP.fromColumnIndex}列目`
+          : "";
       const fromText =
         pIdx >= 1 &&
-        typeof p.fromBatterOrder === "number" &&
-        p.fromBatterOrder >= 1
-          ? `${p.fromInning}回(途中:${p.fromBatterOrder}番打者から)`
+        ((typeof p.fromBatterOrder === "number" && p.fromBatterOrder >= 1) ||
+          pColLabel)
+          ? `${p.fromInning}回(途中:${pColLabel}${
+              p.fromBatterOrder && p.fromBatterOrder >= 1
+                ? `${p.fromBatterOrder}番打者から`
+                : "先頭から"
+            })`
           : `${p.fromInning}回`;
       const toText =
         nextP &&
         nextP.fromInning === p.toInning &&
-        typeof nextP.fromBatterOrder === "number" &&
-        nextP.fromBatterOrder >= 1
-          ? `${p.toInning}回(途中:${nextP.fromBatterOrder}番打者の前まで)`
+        ((typeof nextP.fromBatterOrder === "number" &&
+          nextP.fromBatterOrder >= 1) ||
+          nextPColLabel)
+          ? `${p.toInning}回(途中:${nextPColLabel}${
+              nextP.fromBatterOrder && nextP.fromBatterOrder >= 1
+                ? `${nextP.fromBatterOrder}番打者の前まで`
+                : "先頭の前まで"
+            })`
           : `${p.toInning}回`;
       return `・${fromText}〜${toText}: #${p.uniformNumber} ${p.name || "投手"}`;
     });

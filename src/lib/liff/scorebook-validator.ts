@@ -754,25 +754,27 @@ export function resolveActiveMatchupFromStructure(
   let pitcherName = "";
   let pitcherPlayerId: string | null = null;
   if (structure.pitchers.length > 0) {
+    const isMidInningStint = (
+      p: ScorebookSheetStructure["pitchers"][number]
+    ) =>
+      (typeof p.fromBatterOrder === "number" && p.fromBatterOrder >= 1) ||
+      (typeof p.fromColumnIndex === "number" && p.fromColumnIndex >= 2);
+
     const hasExplicitMidInningChangeInInning = structure.pitchers.some(
-      (p, pIdx) =>
-        pIdx > 0 &&
-        p.fromInning === inning &&
-        typeof p.fromBatterOrder === "number" &&
-        p.fromBatterOrder >= 1
+      (p, pIdx) => pIdx > 0 && p.fromInning === inning && isMidInningStint(p)
     );
 
     if (hasExplicitMidInningChangeInInning) {
+      const inningMetaForPitcher = structure.innings.find(
+        (m) => m.inning === inning
+      );
       let chosenStint = structure.pitchers[0];
       for (let pIdx = 0; pIdx < structure.pitchers.length; pIdx++) {
         const p = structure.pitchers[pIdx];
         const nextP = structure.pitchers[pIdx + 1];
         const effectiveToInning = Math.max(
           p.toInning,
-          nextP &&
-            nextP.fromInning === inning &&
-            typeof nextP.fromBatterOrder === "number" &&
-            nextP.fromBatterOrder >= 1
+          nextP && nextP.fromInning === inning && isMidInningStint(nextP)
             ? inning
             : p.toInning
         );
@@ -791,6 +793,10 @@ export function resolveActiveMatchupFromStructure(
         if (colIdx < pCol) {
           continue;
         }
+        const colEffectiveLeadOff =
+          colIdx >= 2 && inningMetaForPitcher?.wrapStyle === "bottom_wrap"
+            ? 1
+            : effectiveLeadOff;
         if (
           colIdx === pCol &&
           typeof p.fromBatterOrder === "number" &&
@@ -798,7 +804,7 @@ export function resolveActiveMatchupFromStructure(
           !isBatterReachedInInningOrder(
             battingOrder,
             p.fromBatterOrder,
-            effectiveLeadOff,
+            colEffectiveLeadOff,
             maxOrder
           )
         ) {
@@ -900,10 +906,16 @@ export function syncSheetAtBatsWithStructure(
     const leadOff =
       leadOffByInning.get(thresholdInning) ??
       (thresholdInning === 1 ? 1 : null);
+    const fallbackLeadOff =
+      abCol >= 2 &&
+      structure.innings.find((m) => m.inning === thresholdInning)?.wrapStyle ===
+        "bottom_wrap"
+        ? 1
+        : leadOff;
     return isBatterReachedInInningOrder(
       targetAb.battingOrder,
       thresholdOrder,
-      leadOff,
+      fallbackLeadOff,
       maxOrder
     );
   };
@@ -991,12 +1003,15 @@ export function syncSheetAtBatsWithStructure(
     let resolvedPitcherName = "";
     let resolvedPitcherPlayerId: string | null = null;
 
+    const isMidInningPitcherStint = (
+      p: ScorebookSheetStructure["pitchers"][number]
+    ) =>
+      (typeof p.fromBatterOrder === "number" && p.fromBatterOrder >= 1) ||
+      (typeof p.fromColumnIndex === "number" && p.fromColumnIndex >= 2);
+
     const hasExplicitMidInningPitcherInAbInning = structure.pitchers.some(
       (p, pIdx) =>
-        pIdx > 0 &&
-        p.fromInning === ab.inning &&
-        typeof p.fromBatterOrder === "number" &&
-        p.fromBatterOrder >= 1
+        pIdx > 0 && p.fromInning === ab.inning && isMidInningPitcherStint(p)
     );
 
     if (hasExplicitMidInningPitcherInAbInning && structure.pitchers.length > 0) {
@@ -1006,10 +1021,7 @@ export function syncSheetAtBatsWithStructure(
         const nextP = structure.pitchers[pIdx + 1];
         const effectiveToInning = Math.max(
           p.toInning,
-          nextP &&
-            nextP.fromInning === ab.inning &&
-            typeof nextP.fromBatterOrder === "number" &&
-            nextP.fromBatterOrder >= 1
+          nextP && nextP.fromInning === ab.inning && isMidInningPitcherStint(nextP)
             ? ab.inning
             : p.toInning
         );

@@ -2452,6 +2452,7 @@ export default function LiffScorebookImportPage() {
             x.name,
             x.fromInning,
             x.fromBatterOrder ?? null,
+            x.fromColumnIndex ?? null,
             x.toInning,
           ]),
           cols: structure.innings.map((x) => [x.inning, x.columnCount]),

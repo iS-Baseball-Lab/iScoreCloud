@@ -644,3 +644,320 @@ export function alignParsedAtBatsToPlannedInningSequence(
     (a, b) => a.inning - b.inning
   );
 }
+
+export interface PitcherEntryTimingOption {
+  value: string;
+  label: string;
+  sublabel: string;
+}
+
+/**
+ * 登板開始タイミング（列番号 + 打順）を LiffSelect 用の単一文字列値へエンコードする
+ * - fromBatterOrder が未指定（null/0）なら回頭から（""）
+ * - fromColumnIndex が未指定なら 1列目として `${col}:${order}` を返す
+ */
+export function encodePitcherEntryTimingValue(
+  fromBatterOrder?: number | null,
+  fromColumnIndex?: number | null
+): string {
+  if (typeof fromBatterOrder !== "number" || fromBatterOrder < 1) {
+    return "";
+  }
+  const col =
+    typeof fromColumnIndex === "number" && fromColumnIndex >= 1
+      ? Math.round(fromColumnIndex)
+      : 1;
+  return `${col}:${Math.round(fromBatterOrder)}`;
+}
+
+/**
+ * LiffSelect の選択値から `{ fromBatterOrder, fromColumnIndex }` へデコードする
+ * 旧形式（`"5"` などの数値単独）も 1列目として後方互換デコードする
+ */
+export function parsePitcherEntryTimingValue(value: string): {
+  fromBatterOrder: number | null;
+  fromColumnIndex: number | null;
+} {
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return { fromBatterOrder: null, fromColumnIndex: null };
+  }
+  const colOrderMatch = trimmed.match(/^(\d+):(\d+)$/);
+  if (colOrderMatch) {
+    return {
+      fromColumnIndex: Math.max(1, Number(colOrderMatch[1])),
+      fromBatterOrder: Math.max(1, Number(colOrderMatch[2])),
+    };
+  }
+  const legacyOrderMatch = trimmed.match(/^(\d+)$/);
+  if (legacyOrderMatch) {
+    return {
+      fromColumnIndex: 1,
+      fromBatterOrder: Math.max(1, Number(legacyOrderMatch[1])),
+    };
+  }
+  return { fromBatterOrder: null, fromColumnIndex: null };
+}
+
+/**
+ * 複数列イニング（打者一巡・2列目以降）に対応した「登板開始タイミング」選択肢一覧を生成する
+ * - Step 3（`atBats` あり）: 実際の打席順・列番号をそのまま列挙し、2巡目の同一打順も区別して選択可能にする
+ * - Step 2（`atBats` なし）: `plannedSlots` が確定していれば打席通番順に展開し、未確定なら `1..columnCount × 1..cycleLen` を展開する
+ */
+export function buildPitcherEntryTimingChoices(params: {
+  structure: ScorebookSheetStructure;
+  inning: number;
+  atBats?: ReadonlyArray<ScorebookV2AtBat>;
+  currentFromBatterOrder?: number | null;
+  currentFromColumnIndex?: number | null;
+}): {
+  value: string;
+  options: PitcherEntryTimingOption[];
+  isMultiColumn: boolean;
+  totalColumns: number;
+} {
+  const {
+    structure,
+    inning,
+    atBats,
+    currentFromBatterOrder,
+    currentFromColumnIndex,
+  } = params;
+
+  const cycleLen = resolveEffectiveBattingCycleLength(structure, atBats);
+  const inningMeta = structure.innings.find((m) => m.inning === inning);
+  const inningAtBats = (atBats || []).filter((a) => a.inning === inning);
+  const maxAtBatCol = inningAtBats.reduce(
+    (mx, a) => Math.max(mx, Math.max(1, a.columnIndex || 1)),
+    1
+  );
+  const plannedSlots =
+    inningAtBats.length === 0
+      ? computeInningPlannedSlots(inningMeta, cycleLen)
+      : null;
+  const maxPlannedCol = (plannedSlots || []).reduce(
+    (mx, s) => Math.max(mx, Math.max(1, s.subCol || 1)),
+    1
+  );
+
+  const curCol =
+    typeof currentFromColumnIndex === "number" && currentFromColumnIndex >= 1
+      ? Math.round(currentFromColumnIndex)
+      : null;
+  const curOrder =
+    typeof currentFromBatterOrder === "number" && currentFromBatterOrder >= 1
+      ? Math.round(currentFromBatterOrder)
+      : null;
+
+  const totalColumns = Math.max(
+    1,
+    inningMeta?.columnCount || 1,
+    maxAtBatCol,
+    maxPlannedCol,
+    curCol || 1
+  );
+  const isMultiColumn = totalColumns >= 2;
+
+  const getSlotBatterName = (orderNum: number): string => {
+    const slot = structure.batters.find((b) => b.battingOrder === orderNum);
+    return (slot?.name || "").trim();
+  };
+
+  const firstAb = inningAtBats[0];
+  const firstPlanned = plannedSlots?.[0];
+  const firstBatterHint = firstAb
+    ? `（${firstAb.battingOrder}番${
+        (firstAb.batterName || getSlotBatterName(firstAb.battingOrder)).trim()
+          ? `・${(
+              firstAb.batterName || getSlotBatterName(firstAb.battingOrder)
+            ).trim()}`
+          : ""
+      }）`
+    : firstPlanned
+      ? `（${firstPlanned.battingOrder}番${
+          getSlotBatterName(firstPlanned.battingOrder)
+            ? `・${getSlotBatterName(firstPlanned.battingOrder)}`
+            : ""
+        }）`
+      : "";
+
+  const options: PitcherEntryTimingOption[] = [
+    {
+      value: "",
+      label: "回頭から",
+      sublabel: `${inning}回の先頭打者${firstBatterHint}から登板`,
+    },
+  ];
+  const seenValues = new Set<string>([""]);
+
+  // 既存値（レガシーな fromColumnIndex: null を含む）を最適な列番号へ解決
+  let targetSelectedValue = "";
+  if (curOrder !== null) {
+    if (curCol !== null) {
+      targetSelectedValue = encodePitcherEntryTimingValue(curOrder, curCol);
+    } else if (inningAtBats.length > 0) {
+      const col1Match = inningAtBats.find(
+        (a) => Math.max(1, a.columnIndex || 1) === 1 && a.battingOrder === curOrder
+      );
+      const anyMatch =
+        col1Match || inningAtBats.find((a) => a.battingOrder === curOrder);
+      targetSelectedValue = encodePitcherEntryTimingValue(
+        curOrder,
+        anyMatch ? Math.max(1, anyMatch.columnIndex || 1) : 1
+      );
+    } else if (plannedSlots && plannedSlots.length > 0) {
+      const col1Match = plannedSlots.find(
+        (s) => Math.max(1, s.subCol || 1) === 1 && s.battingOrder === curOrder
+      );
+      const anyMatch =
+        col1Match || plannedSlots.find((s) => s.battingOrder === curOrder);
+      targetSelectedValue = encodePitcherEntryTimingValue(
+        curOrder,
+        anyMatch ? Math.max(1, anyMatch.subCol || 1) : 1
+      );
+    } else {
+      targetSelectedValue = encodePitcherEntryTimingValue(curOrder, 1);
+    }
+  }
+
+  const pushOption = (opt: PitcherEntryTimingOption) => {
+    if (seenValues.has(opt.value)) return;
+    seenValues.add(opt.value);
+    options.push(opt);
+  };
+
+  if (inningAtBats.length > 0) {
+    const orderOccurrence = new Map<number, number>();
+    for (let abIdx = 0; abIdx < inningAtBats.length; abIdx++) {
+      const ab = inningAtBats[abIdx];
+      const col = Math.max(1, ab.columnIndex || 1);
+      const occ = (orderOccurrence.get(ab.battingOrder) || 0) + 1;
+      orderOccurrence.set(ab.battingOrder, occ);
+      const key = encodePitcherEntryTimingValue(ab.battingOrder, col);
+      if (abIdx === 0 && key !== targetSelectedValue) continue;
+      const name = (ab.batterName || "").trim() || getSlotBatterName(ab.battingOrder);
+      const namePart = name ? `（${name}）` : "";
+      const occTag = occ >= 2 ? `・${occ}巡目` : "";
+      pushOption({
+        value: key,
+        label: isMultiColumn
+          ? `途中:${col}列目 ${ab.battingOrder}番〜`
+          : `途中:${ab.battingOrder}番〜`,
+        sublabel: `${inning}回 ${abIdx + 1}人目${
+          isMultiColumn ? `（${col}列目${occTag}）` : ""
+        }・${ab.battingOrder}番打者${namePart}から登板`,
+      });
+    }
+
+    if (totalColumns > maxAtBatCol) {
+      for (let col = maxAtBatCol + 1; col <= totalColumns; col++) {
+        for (let orderNum = 1; orderNum <= cycleLen; orderNum++) {
+          const name = getSlotBatterName(orderNum);
+          const namePart = name ? `（${name}）` : "";
+          pushOption({
+            value: encodePitcherEntryTimingValue(orderNum, col),
+            label: `途中:${col}列目 ${orderNum}番〜`,
+            sublabel: `${inning}回途中（${col}列目）・${orderNum}番打者${namePart}から登板`,
+          });
+        }
+      }
+    }
+
+    const totalOuts =
+      Math.min(2, Math.max(0, inningAtBats[0]?.tiebreakInitialOuts || 0)) +
+      inningAtBats.reduce((sum, a) => sum + Math.max(0, a.outsInPlay), 0);
+    if (totalOuts < 3 && (!isMultiColumn || inningAtBats.length < cycleLen)) {
+      const lastOrder = inningAtBats[inningAtBats.length - 1].battingOrder;
+      for (let offset = 1; offset <= cycleLen; offset++) {
+        const orderNum = ((lastOrder - 1 + offset) % cycleLen) + 1;
+        const key = encodePitcherEntryTimingValue(orderNum, maxAtBatCol);
+        const name = getSlotBatterName(orderNum);
+        const namePart = name ? `（${name}）` : "";
+        pushOption({
+          value: key,
+          label: isMultiColumn
+            ? `途中:${maxAtBatCol}列目 ${orderNum}番〜`
+            : `途中:${orderNum}番〜`,
+          sublabel: `${inning}回途中${
+            isMultiColumn ? `（${maxAtBatCol}列目）` : ""
+          }・${orderNum}番打者${namePart}から登板`,
+        });
+      }
+    }
+  } else if (plannedSlots && plannedSlots.length > 0) {
+    for (let sIdx = 0; sIdx < plannedSlots.length; sIdx++) {
+      const slot = plannedSlots[sIdx];
+      const col = Math.max(1, slot.subCol || 1);
+      const key = encodePitcherEntryTimingValue(slot.battingOrder, col);
+      if (sIdx === 0 && key !== targetSelectedValue) continue;
+      const name = getSlotBatterName(slot.battingOrder);
+      const namePart = name ? `（${name}）` : "";
+      const cycleTag = slot.cycleInInning >= 2 ? `・${slot.cycleInInning}巡目` : "";
+      pushOption({
+        value: key,
+        label: isMultiColumn
+          ? `途中:${col}列目 ${slot.battingOrder}番〜`
+          : `途中:${slot.battingOrder}番〜`,
+        sublabel: `${inning}回 ${slot.seqNumber}人目${
+          isMultiColumn ? `（${col}列目${cycleTag}）` : ""
+        }・${slot.battingOrder}番打者${namePart}から登板`,
+      });
+    }
+
+    if (totalColumns > maxPlannedCol) {
+      for (let col = maxPlannedCol + 1; col <= totalColumns; col++) {
+        for (let orderNum = 1; orderNum <= cycleLen; orderNum++) {
+          const name = getSlotBatterName(orderNum);
+          const namePart = name ? `（${name}）` : "";
+          pushOption({
+            value: encodePitcherEntryTimingValue(orderNum, col),
+            label: `途中:${col}列目 ${orderNum}番〜`,
+            sublabel: `${inning}回途中（${col}列目）・${orderNum}番打者${namePart}から登板`,
+          });
+        }
+      }
+    }
+  } else {
+    for (let col = 1; col <= totalColumns; col++) {
+      for (let orderNum = 1; orderNum <= cycleLen; orderNum++) {
+        const name = getSlotBatterName(orderNum);
+        const namePart = name ? `（${name}）` : "";
+        pushOption({
+          value: encodePitcherEntryTimingValue(orderNum, col),
+          label: isMultiColumn
+            ? `途中:${col}列目 ${orderNum}番〜`
+            : `途中:${orderNum}番〜`,
+          sublabel: `${inning}回途中${
+            isMultiColumn ? `（${col}列目）` : ""
+          }・${orderNum}番打者${namePart}から登板`,
+        });
+      }
+    }
+  }
+
+  if (targetSelectedValue !== "" && !seenValues.has(targetSelectedValue)) {
+    const parsedFallback = parsePitcherEntryTimingValue(targetSelectedValue);
+    const fbOrder = parsedFallback.fromBatterOrder ?? 1;
+    const fbCol = parsedFallback.fromColumnIndex ?? 1;
+    const name = getSlotBatterName(fbOrder);
+    const namePart = name ? `（${name}）` : "";
+    pushOption({
+      value: targetSelectedValue,
+      label:
+        isMultiColumn || fbCol >= 2
+          ? `途中:${fbCol}列目 ${fbOrder}番〜`
+          : `途中:${fbOrder}番〜`,
+      sublabel: `${inning}回途中${
+        isMultiColumn || fbCol >= 2 ? `（${fbCol}列目）` : ""
+      }・${fbOrder}番打者${namePart}から登板`,
+    });
+  }
+
+  return {
+    value: targetSelectedValue,
+    options,
+    isMultiColumn,
+    totalColumns,
+  };
+}
+

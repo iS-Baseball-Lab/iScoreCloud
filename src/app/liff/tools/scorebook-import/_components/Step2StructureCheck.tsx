@@ -37,9 +37,11 @@ import {
 import {
   applyInningBatterCountEdit,
   applyInningLeadOffEdit,
+  buildPitcherEntryTimingChoices,
   computeInningEndOrder,
   computeInningPlannedSlots,
   normalizeStructureInningBatterPlan,
+  parsePitcherEntryTimingValue,
 } from "@/lib/liff/scorebook-inning-plan";
 import {
   LiffSelect,
@@ -2473,12 +2475,16 @@ export function Step2StructureCheck({
             const hasMidInningExit =
               Boolean(nextPt) &&
               nextPt.fromInning === pt.toInning &&
-              typeof nextPt.fromBatterOrder === "number" &&
-              nextPt.fromBatterOrder >= 1;
+              ((typeof nextPt.fromBatterOrder === "number" &&
+                nextPt.fromBatterOrder >= 1) ||
+                (typeof nextPt.fromColumnIndex === "number" &&
+                  nextPt.fromColumnIndex >= 2));
             const hasMidInningEntry =
               idx >= 1 &&
-              typeof pt.fromBatterOrder === "number" &&
-              pt.fromBatterOrder >= 1;
+              ((typeof pt.fromBatterOrder === "number" &&
+                pt.fromBatterOrder >= 1) ||
+                (typeof pt.fromColumnIndex === "number" &&
+                  pt.fromColumnIndex >= 2));
 
             return (
               <div
@@ -2613,14 +2619,29 @@ export function Step2StructureCheck({
                       onChange={(val) => {
                         const nextFrom = Number(val);
                         const isMidInning =
-                          typeof pt.fromBatterOrder === "number" &&
-                          pt.fromBatterOrder >= 1;
+                          (typeof pt.fromBatterOrder === "number" &&
+                            pt.fromBatterOrder >= 1) ||
+                          (typeof pt.fromColumnIndex === "number" &&
+                            pt.fromColumnIndex >= 2);
+                        const nextInnMeta = current.innings.find(
+                          (m) => m.inning === nextFrom
+                        );
+                        const nextMaxCol = Math.max(
+                          1,
+                          nextInnMeta?.columnCount || 1
+                        );
+                        const nextClampedCol = isMidInning
+                          ? pt.fromColumnIndex && pt.fromColumnIndex >= 1
+                            ? Math.min(pt.fromColumnIndex, nextMaxCol)
+                            : 1
+                          : null;
                         const nextPitchers = current.pitchers.map(
                           (item, pIdx) => {
                             if (item.id === pt.id) {
                               return {
                                 ...item,
                                 fromInning: nextFrom,
+                                fromColumnIndex: nextClampedCol,
                                 toInning: Math.max(item.toInning, nextFrom),
                               };
                             }
@@ -2655,86 +2676,77 @@ export function Step2StructureCheck({
                       }))}
                     />
 
-                    {idx >= 1 && (
-                      <LiffSelect
-                        ariaLabel="イニング内の登板開始タイミング"
-                        title={`${pt.fromInning}回の登板開始タイミングを選択`}
-                        subtitle="イニング途中で投手交代した場合は、この投手が投げ始めた打順を選択してください"
-                        value={
-                          typeof pt.fromBatterOrder === "number" &&
-                          pt.fromBatterOrder >= 1
-                            ? String(pt.fromBatterOrder)
-                            : ""
-                        }
-                        size="xs"
-                        searchable={false}
-                        className="shrink-0"
-                        triggerTextClassName={
-                          hasMidInningEntry ? "text-primary" : undefined
-                        }
-                        onChange={(val) => {
-                          const nextOrder = val ? Number(val) : null;
-                          const nextPitchers = current.pitchers.map(
-                            (item, pIdx) => {
-                              if (item.id === pt.id) {
-                                return {
-                                  ...item,
-                                  fromBatterOrder: nextOrder,
-                                };
-                              }
-                              if (pIdx === idx - 1) {
-                                if (nextOrder && nextOrder >= 1) {
-                                  return {
-                                    ...item,
-                                    toInning: Math.max(
-                                      item.fromInning,
-                                      pt.fromInning
-                                    ),
-                                  };
-                                }
-                                if (
-                                  item.toInning === pt.fromInning &&
-                                  item.fromInning < pt.fromInning
-                                ) {
-                                  return {
-                                    ...item,
-                                    toInning: pt.fromInning - 1,
-                                  };
-                                }
-                              }
-                              return item;
+                    {idx >= 1 &&
+                      (() => {
+                        const timingChoices = buildPitcherEntryTimingChoices({
+                          structure: current,
+                          inning: pt.fromInning,
+                          currentFromBatterOrder: pt.fromBatterOrder,
+                          currentFromColumnIndex: pt.fromColumnIndex,
+                        });
+                        return (
+                          <LiffSelect
+                            ariaLabel="イニング内の登板開始タイミング"
+                            title={`${pt.fromInning}回の登板開始タイミングを選択`}
+                            subtitle={
+                              timingChoices.isMultiColumn
+                                ? "複数列イニングのため列番号・打順ごとに選択できます"
+                                : "イニング途中で投手交代した場合は、この投手が投げ始めた打順を選択してください"
                             }
-                          );
-                          onChangeStructure(isTop, {
-                            ...current,
-                            pitchers: nextPitchers,
-                          });
-                        }}
-                        options={[
-                          {
-                            value: "",
-                            label: "回頭から",
-                            sublabel: `${pt.fromInning}回の先頭打者から登板`,
-                          },
-                          ...Array.from(
-                            { length: resolveEffectiveBattingCycleLength(current) },
-                            (_, i) => i + 1
-                          ).map((orderNum): LiffSelectOption => {
-                            const bSlot = current.batters.find(
-                              (b) => b.battingOrder === orderNum
-                            );
-                            const bName = bSlot?.name
-                              ? `（${bSlot.name}）`
-                              : "";
-                            return {
-                              value: String(orderNum),
-                              label: `途中:${orderNum}番〜`,
-                              sublabel: `${pt.fromInning}回途中・${orderNum}番打者${bName}の打席から登板`,
-                            };
-                          }),
-                        ]}
-                      />
-                    )}
+                            value={timingChoices.value}
+                            size="xs"
+                            searchable={false}
+                            className="shrink-0"
+                            triggerTextClassName={
+                              hasMidInningEntry ? "text-primary" : undefined
+                            }
+                            onChange={(val) => {
+                              const parsed = parsePitcherEntryTimingValue(val);
+                              const isMid =
+                                parsed.fromBatterOrder !== null ||
+                                (parsed.fromColumnIndex !== null &&
+                                  parsed.fromColumnIndex >= 2);
+                              const nextPitchers = current.pitchers.map(
+                                (item, pIdx) => {
+                                  if (item.id === pt.id) {
+                                    return {
+                                      ...item,
+                                      fromBatterOrder: parsed.fromBatterOrder,
+                                      fromColumnIndex: parsed.fromColumnIndex,
+                                    };
+                                  }
+                                  if (pIdx === idx - 1) {
+                                    if (isMid) {
+                                      return {
+                                        ...item,
+                                        toInning: Math.max(
+                                          item.fromInning,
+                                          pt.fromInning
+                                        ),
+                                      };
+                                    }
+                                    if (
+                                      item.toInning === pt.fromInning &&
+                                      item.fromInning < pt.fromInning
+                                    ) {
+                                      return {
+                                        ...item,
+                                        toInning: pt.fromInning - 1,
+                                      };
+                                    }
+                                  }
+                                  return item;
+                                }
+                              );
+                              onChangeStructure(isTop, {
+                                ...current,
+                                pitchers: nextPitchers,
+                              });
+                            }}
+                            options={timingChoices.options}
+                          />
+                        );
+                      })()}
 
                     <span className="text-xs font-black text-muted-foreground">
                       〜
@@ -2792,21 +2804,41 @@ export function Step2StructureCheck({
                   <div className="px-2.5 py-1 rounded-lg bg-primary/10 border border-primary/25 text-[10px] font-black text-primary flex items-center justify-between gap-2">
                     <span>
                       {hasMidInningEntry
-                        ? `${pt.fromInning}回途中（${pt.fromBatterOrder}番打者${
-                            current.batters.find(
-                              (b) => b.battingOrder === pt.fromBatterOrder
-                            )?.name
-                              ? `・${
+                        ? `${pt.fromInning}回途中（${
+                            pt.fromColumnIndex && pt.fromColumnIndex >= 2
+                              ? `${pt.fromColumnIndex}列目・`
+                              : ""
+                          }${
+                            pt.fromBatterOrder && pt.fromBatterOrder >= 1
+                              ? `${pt.fromBatterOrder}番打者${
                                   current.batters.find(
                                     (b) => b.battingOrder === pt.fromBatterOrder
                                   )?.name
-                                }`
-                              : ""
-                          }から）`
+                                    ? `・${
+                                        current.batters.find(
+                                          (b) =>
+                                            b.battingOrder ===
+                                            pt.fromBatterOrder
+                                        )?.name
+                                      }`
+                                    : ""
+                                }から`
+                              : "先頭から"
+                          }）`
                         : `${pt.fromInning}回頭から`}
                       {" 〜 "}
                       {hasMidInningExit && nextPt
-                        ? `${pt.toInning}回途中（${nextPt.fromBatterOrder}番打者の前まで）`
+                        ? `${pt.toInning}回途中（${
+                            nextPt.fromColumnIndex &&
+                            nextPt.fromColumnIndex >= 2
+                              ? `${nextPt.fromColumnIndex}列目・`
+                              : ""
+                          }${
+                            nextPt.fromBatterOrder &&
+                            nextPt.fromBatterOrder >= 1
+                              ? `${nextPt.fromBatterOrder}番打者の前まで`
+                              : "先頭の前まで"
+                          }）`
                         : `${pt.toInning}回終了まで`}
                     </span>
                   </div>
