@@ -2138,7 +2138,12 @@ export function evaluateHalfInningEarnedRunDetails(
 
     let inPlayOuts = 0;
     if (play.snapAb && typeof play.snapAb.outsInPlay === "number") {
-      inPlayOuts = Math.max(0, play.snapAb.outsInPlay - prePlayOuts);
+      const explicitInPlayOuts = inPlayAdvs.filter((a) => a.isOut).length;
+      inPlayOuts = Math.max(
+        0,
+        play.snapAb.outsInPlay - prePlayOuts,
+        explicitInPlayOuts
+      );
     } else if (cls.isUnfinishedRunnerOut) {
       inPlayOuts = inPlayAdvs.filter((a) => a.isOut).length;
     } else if (cls.isDoublePlay || cls.isTriplePlay) {

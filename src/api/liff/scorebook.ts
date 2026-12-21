@@ -34,9 +34,13 @@ import {
   normalizeThrowChainToken,
 } from "@/lib/liff/scorebook-fielding";
 import {
+  advanceSimpleOccupiedBases,
+  applyTiebreakToSimpleBases,
   formatBaseJa,
   isForceOutGroundout,
   materializeSheetRunnerAdvances,
+  resolveReachableBasesForOutCheck,
+  type SimpleOccupiedBases,
 } from "@/lib/liff/scorebook-runners";
 import {
   getCellQuadInStructure,
@@ -3752,7 +3756,7 @@ ${targetInningMetaLines.join("\n")}
         ? body.expectedLeadOffOrder
         : null;
     let runningInningOuts = 0;
-    let activeBases: Record<"1B" | "2B" | "3B", boolean> = {
+    let activeBases: SimpleOccupiedBases = {
       "1B": false,
       "2B": false,
       "3B": false,
@@ -3823,10 +3827,19 @@ ${targetInningMetaLines.join("\n")}
       });
 
       // 【数学的自己補正 1】累積アウト数字(Ⅱ=2/Ⅲ=3)の混入防止・無走者/2死からの併殺不可・後続打席走塁死の二重計上排除
+      activeBases = applyTiebreakToSimpleBases(activeBases, advances);
+      const reachableBasesForOut = resolveReachableBasesForOutCheck(
+        activeBases,
+        advances
+      );
       const activeRunnersCount =
         (activeBases["1B"] ? 1 : 0) +
         (activeBases["2B"] ? 1 : 0) +
         (activeBases["3B"] ? 1 : 0);
+      const reachableRunnersCount =
+        (reachableBasesForOut["1B"] ? 1 : 0) +
+        (reachableBasesForOut["2B"] ? 1 : 0) +
+        (reachableBasesForOut["3B"] ? 1 : 0);
 
       const isSafeBatterReach =
         resultCode === "single" ||
@@ -3843,7 +3856,7 @@ ${targetInningMetaLines.join("\n")}
       if (isSafeBatterReach && advances.length > 0) {
         advances = advances.filter((adv) => {
           if (!adv.isOut || adv.from === "BAT") return true;
-          const occupiedBefore = activeBases[adv.from];
+          const occupiedBefore = reachableBasesForOut[adv.from];
           if (
             !occupiedBefore &&
             (adv.method === "caught_stealing" ||
@@ -3889,24 +3902,24 @@ ${targetInningMetaLines.join("\n")}
           a,
           resolved.batterName,
           resultCode,
-          activeBases,
+          reachableBasesForOut,
           advances
         )
       )
         ? 1
         : 0;
       const occupiedBaseRunnerOuts = Math.min(
-        activeRunnersCount,
+        Math.max(activeRunnersCount, reachableRunnersCount),
         advances.filter(
           (a) =>
             a.isOut &&
             a.from !== "BAT" &&
-            activeBases[a.from] &&
+            reachableBasesForOut[a.from] &&
             !isOcrBatterStretchOutAdvance(
               a,
               resolved.batterName,
               resultCode,
-              activeBases,
+              reachableBasesForOut,
               advances
             )
         ).length
@@ -4041,61 +4054,16 @@ ${targetInningMetaLines.join("\n")}
             ? "medium"
             : "high";
 
-      // 次打席向けに簡易ランナー位置を更新
-      for (const adv of advances) {
-        if (adv.from === "1B" || adv.from === "2B" || adv.from === "3B") {
-          activeBases[adv.from] = false;
-        }
-      }
-      for (const adv of advances) {
-        if (
-          adv.from !== "BAT" &&
-          !adv.isOut &&
-          (adv.to === "1B" || adv.to === "2B" || adv.to === "3B")
-        ) {
-          activeBases[adv.to] = true;
-        }
-      }
-      if (runningInningOuts + outsVal < 3 && batterOverrunOut === 0) {
-        const safeBatAdv = advances.find((a) => a.from === "BAT" && !a.isOut);
-        if (safeBatAdv) {
-          if (
-            (safeBatAdv.to === "1B" ||
-              safeBatAdv.to === "2B" ||
-              safeBatAdv.to === "3B") &&
-            !advances.some(
-              (other) =>
-                other.id !== safeBatAdv.id &&
-                other.from === safeBatAdv.to &&
-                !other.isOut
-            )
-          ) {
-            activeBases[safeBatAdv.to] = true;
-          }
-        } else if (advances.filter((a) => a.from === "BAT").length === 0) {
-          if (
-            resultCode === "single" ||
-            resultCode === "walk" ||
-            resultCode === "intentional_walk" ||
-            resultCode === "hit_by_pitch" ||
-            resultCode === "interference" ||
-            resultCode === "error" ||
-            resultCode === "fc" ||
-            resultCode === "dropped_third_strike" ||
-            isForceOutGroundout(
-              resultCode,
-              harmonizedFielding.battedDirection,
-              harmonizedFielding.resultLabel
-            )
-          ) {
-            activeBases["1B"] = true;
-          } else if (resultCode === "double") {
-            activeBases["2B"] = true;
-          } else if (resultCode === "triple") {
-            activeBases["3B"] = true;
-          }
-        }
-      }
+      // 次打席向けにランナー位置を更新
+      activeBases = advanceSimpleOccupiedBases({
+        basesBefore: activeBases,
+        resultCode,
+        battedDirection: harmonizedFielding.battedDirection,
+        resultLabel: harmonizedFielding.resultLabel,
+        advances,
+        runningOutsAfter: runningInningOuts + outsVal,
+        batterOverrunOut,
+      });
 
       const hpCount = advances.filter((a) => a.to === "HP" && !a.isOut).length;
       const isHr = resultCode === "home_run";
@@ -4910,7 +4878,7 @@ ${batterRowsDesc.join("\n")}
 
     const rawItems = rawResp.items || rawResp.ab || [];
     let runningOuts = 0;
-    const activeBases: Record<"1B" | "2B" | "3B", boolean> = {
+    let activeBases: SimpleOccupiedBases = {
       "1B": false,
       "2B": false,
       "3B": false,
@@ -5005,6 +4973,21 @@ ${batterRowsDesc.join("\n")}
         };
       });
 
+      activeBases = applyTiebreakToSimpleBases(activeBases, advances);
+      const reachableBasesForOut = resolveReachableBasesForOutCheck(
+        activeBases,
+        advances
+      );
+      const effectiveRunnersCount = Math.max(
+        activeRunnersCount,
+        (activeBases["1B"] ? 1 : 0) +
+          (activeBases["2B"] ? 1 : 0) +
+          (activeBases["3B"] ? 1 : 0),
+        (reachableBasesForOut["1B"] ? 1 : 0) +
+          (reachableBasesForOut["2B"] ? 1 : 0) +
+          (reachableBasesForOut["3B"] ? 1 : 0)
+      );
+
       const isSafeBatterReach =
         resultCode === "single" ||
         resultCode === "double" ||
@@ -5020,7 +5003,7 @@ ${batterRowsDesc.join("\n")}
       if (isSafeBatterReach && advances.length > 0) {
         advances = advances.filter((adv) => {
           if (!adv.isOut || adv.from === "BAT") return true;
-          const occupiedBefore = activeBases[adv.from];
+          const occupiedBefore = reachableBasesForOut[adv.from];
           if (
             !occupiedBefore &&
             (adv.method === "caught_stealing" ||
@@ -5048,24 +5031,24 @@ ${batterRowsDesc.join("\n")}
           a,
           matchup.batterName,
           resultCode,
-          activeBases,
+          reachableBasesForOut,
           advances
         )
       )
         ? 1
         : 0;
       const occupiedBaseRunnerOuts = Math.min(
-        activeRunnersCount,
+        effectiveRunnersCount,
         advances.filter(
           (a) =>
             a.isOut &&
             a.from !== "BAT" &&
-            activeBases[a.from] &&
+            reachableBasesForOut[a.from] &&
             !isOcrBatterStretchOutAdvance(
               a,
               matchup.batterName,
               resultCode,
-              activeBases,
+              reachableBasesForOut,
               advances
             )
         ).length
@@ -5188,60 +5171,15 @@ ${batterRowsDesc.join("\n")}
           batterRowBox
         );
 
-      for (const adv of advances) {
-        if (adv.from === "1B" || adv.from === "2B" || adv.from === "3B") {
-          activeBases[adv.from] = false;
-        }
-      }
-      for (const adv of advances) {
-        if (
-          adv.from !== "BAT" &&
-          !adv.isOut &&
-          (adv.to === "1B" || adv.to === "2B" || adv.to === "3B")
-        ) {
-          activeBases[adv.to] = true;
-        }
-      }
-      if (runningOuts + outsVal < 3 && batterOverrunOut === 0) {
-        const safeBatAdv = advances.find((a) => a.from === "BAT" && !a.isOut);
-        if (safeBatAdv) {
-          if (
-            (safeBatAdv.to === "1B" ||
-              safeBatAdv.to === "2B" ||
-              safeBatAdv.to === "3B") &&
-            !advances.some(
-              (other) =>
-                other.id !== safeBatAdv.id &&
-                other.from === safeBatAdv.to &&
-                !other.isOut
-            )
-          ) {
-            activeBases[safeBatAdv.to] = true;
-          }
-        } else if (advances.filter((a) => a.from === "BAT").length === 0) {
-          if (
-            resultCode === "single" ||
-            resultCode === "walk" ||
-            resultCode === "intentional_walk" ||
-            resultCode === "hit_by_pitch" ||
-            resultCode === "interference" ||
-            resultCode === "error" ||
-            resultCode === "fc" ||
-            resultCode === "dropped_third_strike" ||
-            isForceOutGroundout(
-              resultCode,
-              harmonizedFielding.battedDirection,
-              harmonizedFielding.resultLabel
-            )
-          ) {
-            activeBases["1B"] = true;
-          } else if (resultCode === "double") {
-            activeBases["2B"] = true;
-          } else if (resultCode === "triple") {
-            activeBases["3B"] = true;
-          }
-        }
-      }
+      activeBases = advanceSimpleOccupiedBases({
+        basesBefore: activeBases,
+        resultCode,
+        battedDirection: harmonizedFielding.battedDirection,
+        resultLabel: harmonizedFielding.resultLabel,
+        advances,
+        runningOutsAfter: runningOuts + outsVal,
+        batterOverrunOut,
+      });
 
       const hpCount = advances.filter((a) => a.to === "HP" && !a.isOut).length;
       const isHr = resultCode === "home_run";
@@ -5339,7 +5277,11 @@ ${batterRowsDesc.join("\n")}
         i++
       ) {
         const ab = finalInningList[i];
-        if (b1TrueIds.has(ab.id) && ab.outsInPlay === 1) {
+        if (
+          b1TrueIds.has(ab.id) &&
+          ab.outsInPlay === 1 &&
+          !ab.advances.some((a) => a.isOut)
+        ) {
           if (ab.resultCode === "groundout" || ab.resultCode === "flyout") {
             const harm = harmonizeOcrFieldingAndLabel(
               "single",
@@ -9064,9 +9006,13 @@ function sanitizeMappedInningAtBats(
             (isSafeReachResult(cand.resultCode) || cand.resultCode === "fc") &&
             cand.outsInPlay > 0
           ) {
-            const deduct = Math.min(cand.outsInPlay, totalInnOuts - 3);
-            cand.outsInPlay -= deduct;
-            totalInnOuts -= deduct;
+            const explicitOuts = cand.advances.filter((a) => a.isOut).length;
+            const deductible = Math.max(0, cand.outsInPlay - explicitOuts);
+            if (deductible > 0) {
+              const deduct = Math.min(deductible, totalInnOuts - 3);
+              cand.outsInPlay -= deduct;
+              totalInnOuts -= deduct;
+            }
           }
         }
         let running = 0;

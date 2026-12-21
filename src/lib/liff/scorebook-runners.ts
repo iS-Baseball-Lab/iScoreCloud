@@ -151,6 +151,213 @@ export function countOccupiedBases(bases: BaseRunnerMap): number {
   );
 }
 
+export type SimpleOccupiedBases = Record<OccupiedBaseKey, boolean>;
+
+/** タイブレーク初期配置走者を簡易占有ベースマップへ反映する（非破壊） */
+export function applyTiebreakToSimpleBases(
+  bases: SimpleOccupiedBases,
+  advances: ScorebookV2Advance[]
+): SimpleOccupiedBases {
+  const result: SimpleOccupiedBases = { ...bases };
+  for (const adv of advances) {
+    if (
+      adv.method === "tiebreak" &&
+      !adv.isOut &&
+      (adv.to === "1B" || adv.to === "2B" || adv.to === "3B")
+    ) {
+      result[adv.to] = true;
+    }
+  }
+  return result;
+}
+
+/** タイブレークおよび投球間安全進塁（盗塁・暴投・捕逸・ボーク・無関心）で到達可能な開始塁を返す */
+export function resolveReachableBasesForOutCheck(
+  bases: SimpleOccupiedBases,
+  advances: ScorebookV2Advance[]
+): SimpleOccupiedBases {
+  const result = applyTiebreakToSimpleBases(bases, advances);
+  for (let pass = 0; pass < 3; pass++) {
+    let updated = false;
+    for (const adv of advances) {
+      if (
+        !adv.isOut &&
+        isPrePlayAdvanceMethod(adv.method) &&
+        adv.from !== "BAT" &&
+        result[adv.from] &&
+        (adv.to === "1B" || adv.to === "2B" || adv.to === "3B") &&
+        !result[adv.to]
+      ) {
+        result[adv.to] = true;
+        updated = true;
+      }
+    }
+    if (!updated) break;
+  }
+  return result;
+}
+
+/**
+ * 1打席の打撃結果・明示的進塁配列から次打席向けの簡易占有ベースマップを進める。
+ * 暗黙の押し出し（連続出塁で先行走者を2B/3Bへ送る挙動）を正確に反映し、
+ * 次打席以降の先行走者アウト誤判定（activeBases 欠落による outsInPlay=0 化）を防ぐ。
+ */
+export function advanceSimpleOccupiedBases(params: {
+  basesBefore: SimpleOccupiedBases;
+  resultCode: CanonicalAtBatResult;
+  battedDirection?: string;
+  resultLabel?: string;
+  advances: ScorebookV2Advance[];
+  runningOutsAfter: number;
+  batterOverrunOut: number;
+}): SimpleOccupiedBases {
+  const {
+    basesBefore,
+    resultCode,
+    battedDirection,
+    resultLabel,
+    advances,
+    runningOutsAfter,
+    batterOverrunOut,
+  } = params;
+
+  const baseWithTb = applyTiebreakToSimpleBases(basesBefore, advances);
+  const unmoved: SimpleOccupiedBases = { ...baseWithTb };
+  for (const adv of advances) {
+    if (adv.method === "tiebreak") continue;
+    if (adv.from === "1B" || adv.from === "2B" || adv.from === "3B") {
+      unmoved[adv.from] = false;
+    }
+  }
+
+  let batterTargetBase: OccupiedBaseKey | "HP" | null = null;
+  if (runningOutsAfter < 3 && batterOverrunOut === 0) {
+    const batAdvances = advances.filter(
+      (a) => a.method !== "tiebreak" && a.from === "BAT"
+    );
+    if (batAdvances.length > 0) {
+      if (!batAdvances.some((a) => a.isOut)) {
+        let bestRank = 0;
+        for (const a of batAdvances) {
+          const rk = getBaseClosestToHomeRank(a.to);
+          if (rk > bestRank) {
+            bestRank = rk;
+            batterTargetBase = a.to;
+          }
+        }
+        // 打者のBAT進塁に続く同一走者の追加進塁ステップ（空塁から連続）を辿る
+        for (let step = 0; step < 3 && batterTargetBase && batterTargetBase !== "HP"; step++) {
+          const curBase = batterTargetBase;
+          if (baseWithTb[curBase]) break;
+          const chain = advances.find(
+            (a) =>
+              a.method !== "tiebreak" &&
+              !isNoOpHoldAdvance(a) &&
+              a.from === curBase
+          );
+          if (!chain) break;
+          if (chain.isOut) {
+            batterTargetBase = null;
+            break;
+          }
+          if (getBaseClosestToHomeRank(chain.to) > getBaseClosestToHomeRank(curBase)) {
+            batterTargetBase = chain.to;
+          } else {
+            break;
+          }
+        }
+      }
+    } else if (resultCode === "home_run") {
+      batterTargetBase = "HP";
+    } else if (resultCode === "triple") {
+      batterTargetBase = "3B";
+    } else if (resultCode === "double") {
+      batterTargetBase = "2B";
+    } else if (
+      resultCode === "single" ||
+      resultCode === "walk" ||
+      resultCode === "intentional_walk" ||
+      resultCode === "hit_by_pitch" ||
+      resultCode === "interference" ||
+      resultCode === "error" ||
+      resultCode === "fc" ||
+      resultCode === "dropped_third_strike" ||
+      isForceOutGroundout(resultCode, battedDirection, resultLabel)
+    ) {
+      batterTargetBase = "1B";
+    }
+  }
+
+  const next: SimpleOccupiedBases = { "1B": false, "2B": false, "3B": false };
+
+  if (batterTargetBase === "HP" || batterTargetBase === "3B") {
+    // 押し出し・長打で残りの暗黙走者は生還扱い
+  } else if (batterTargetBase === "2B") {
+    if (unmoved["1B"]) next["3B"] = true;
+  } else if (batterTargetBase === "1B") {
+    const isForceOut = isForceOutGroundout(
+      resultCode,
+      battedDirection,
+      resultLabel
+    );
+    const hasExplicitRunnerOut = advances.some(
+      (a) => a.method !== "tiebreak" && a.isOut && a.from !== "BAT"
+    );
+    if (isForceOut && !hasExplicitRunnerOut) {
+      if (unmoved["2B"]) next["2B"] = true;
+      if (unmoved["3B"]) next["3B"] = true;
+    } else if (unmoved["1B"]) {
+      next["2B"] = true;
+      if (unmoved["2B"] || unmoved["3B"]) {
+        next["3B"] = true;
+      }
+    } else {
+      if (unmoved["2B"]) next["2B"] = true;
+      if (unmoved["3B"]) next["3B"] = true;
+    }
+  } else {
+    next["1B"] = unmoved["1B"];
+    next["2B"] = unmoved["2B"];
+    next["3B"] = unmoved["3B"];
+  }
+
+  for (const adv of advances) {
+    if (
+      adv.method === "tiebreak" ||
+      adv.from === "BAT" ||
+      adv.isOut ||
+      (adv.to !== "1B" && adv.to !== "2B" && adv.to !== "3B")
+    ) {
+      continue;
+    }
+    const isContinuedBySameRunner = advances.some(
+      (other) =>
+        other.id !== adv.id &&
+        other.method !== "tiebreak" &&
+        !isNoOpHoldAdvance(other) &&
+        other.from === adv.to &&
+        (!baseWithTb[adv.to] ||
+          (adv.runnerName.trim() !== "" &&
+            other.runnerName.trim() !== "" &&
+            namesLikelyMatch(adv.runnerName, other.runnerName)))
+    );
+    if (!isContinuedBySameRunner) {
+      next[adv.to] = true;
+    }
+  }
+
+  if (
+    batterTargetBase === "1B" ||
+    batterTargetBase === "2B" ||
+    batterTargetBase === "3B"
+  ) {
+    next[batterTargetBase] = true;
+  }
+
+  return next;
+}
+
+
 export function formatBaseSituationLabel(bases: BaseRunnerMap): string {
   const b1 = Boolean(bases["1B"]);
   const b2 = Boolean(bases["2B"]);
@@ -2473,8 +2680,13 @@ export function materializeSheetRunnerAdvances(
       }
     }
 
+    const snapOutsDelta = Math.max(0, snap.outsAfter - snap.outsBefore);
+    const syncedOutsInPlay = Math.max(Math.max(0, ab.outsInPlay), snapOutsDelta);
+
     return {
       ...ab,
+      outsInPlay: syncedOutsInPlay,
+      endingOuts: Math.max(ab.endingOuts, snap.outsAfter),
       advances: sortAdvancesClosestToHomeFirst(combined),
     };
   });
@@ -5155,7 +5367,10 @@ export function pruneStaleSheetRunnerAdvances(
           const nextOutsInPlay =
             prunedRunnerOutCount > 0
               ? synced.outsInPlay
-              : Math.min(Math.max(0, 3 - outsBefore), ab.outsInPlay);
+              : Math.min(
+                  Math.max(0, 3 - outsBefore),
+                  Math.max(ab.outsInPlay, synced.outsInPlay)
+                );
 
           let nextRunsInPlay = ab.runsInPlay;
           let nextRbi = ab.rbi;
@@ -5209,6 +5424,19 @@ export function pruneStaleSheetRunnerAdvances(
           inningSnaps = simulateSheetRunners(innList, structure);
           changed = true;
         }
+      }
+
+      const syncSnap = inningSnaps.get(innList[j].id);
+      const snapOutsDelta = syncSnap
+        ? Math.max(0, syncSnap.outsAfter - syncSnap.outsBefore)
+        : 0;
+      if (snapOutsDelta > innList[j].outsInPlay) {
+        innList[j] = {
+          ...innList[j],
+          outsInPlay: snapOutsDelta,
+        };
+        inningSnaps = simulateSheetRunners(innList, structure);
+        changed = true;
       }
 
       // j番目終了時点の生還・アウト退場走者を更新

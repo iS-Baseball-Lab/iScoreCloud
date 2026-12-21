@@ -2104,7 +2104,13 @@ export function Step3PinpointReview({
             );
             const innOuts =
               (innAllAtBats[0]?.tiebreakInitialOuts || 0) +
-              innAllAtBats.reduce((s, a) => s + a.outsInPlay, 0);
+              innAllAtBats.reduce((s, a) => {
+                const snap = runnerSnapshotsByAtBatId.get(a.id);
+                const snapDelta = snap
+                  ? Math.max(0, snap.outsAfter - snap.outsBefore)
+                  : 0;
+                return s + Math.max(Math.max(0, a.outsInPlay), snapDelta);
+              }, 0);
             const currentInningKey = `${isTop ? "top" : "bottom"}-${inn}`;
             const isReanalyzingThisInning =
               reanalyzingInningKey === currentInningKey;
@@ -2288,11 +2294,25 @@ export function Step3PinpointReview({
                                     </span>
                                   )
                                 )}
-                                {ab.outsInPlay > 0 && (
-                                  <span className="px-2 py-0.5 rounded-full bg-card border border-border text-foreground text-[10px] font-black">
-                                    {ab.outsInPlay}死
-                                  </span>
-                                )}
+                                {(() => {
+                                  const cardSnap =
+                                    runnerSnapshotsByAtBatId.get(ab.id);
+                                  const snapDelta = cardSnap
+                                    ? Math.max(
+                                        0,
+                                        cardSnap.outsAfter - cardSnap.outsBefore
+                                      )
+                                    : 0;
+                                  const displayOutsInPlay = Math.max(
+                                    Math.max(0, ab.outsInPlay),
+                                    snapDelta
+                                  );
+                                  return displayOutsInPlay > 0 ? (
+                                    <span className="px-2 py-0.5 rounded-full bg-card border border-border text-foreground text-[10px] font-black">
+                                      {displayOutsInPlay}死
+                                    </span>
+                                  ) : null;
+                                })()}
                                 {ab.battedDirection &&
                                   !ab.resultLabel.includes(
                                     ab.battedDirection

@@ -13,11 +13,15 @@ import {
 } from "@/lib/liff/scorebook-grid";
 import { detectLiveAnchorDiscrepancies } from "@/lib/liff/scorebook-live-hybrid";
 import {
+  advanceSimpleOccupiedBases,
+  applyTiebreakToSimpleBases,
   computeBasesAtInPlayFromAdvances,
   createEmptyBaseMap,
   isForceOutGroundout,
   reconcileSheetRunsAndRbi,
+  resolveReachableBasesForOutCheck,
   simulateSheetRunners,
+  type SimpleOccupiedBases,
 } from "@/lib/liff/scorebook-runners";
 import {
   isPickoffPitch,
@@ -1215,9 +1219,28 @@ export function validateScorebookSheet(
       2,
       Math.max(0, firstAb.tiebreakInitialOuts || 0)
     );
+    const inningSnapshots = simulateSheetRunners(inningEvents, structure);
+    const resolveEffectiveAtBatOuts = (
+      targetAb: ScorebookV2AtBat,
+      targetSnap?: ReturnType<typeof simulateSheetRunners> extends Map<
+        string,
+        infer V
+      >
+        ? V
+        : never
+    ): number => {
+      const rawOuts = Math.max(0, targetAb.outsInPlay);
+      const snapDelta = targetSnap
+        ? Math.max(0, targetSnap.outsAfter - targetSnap.outsBefore)
+        : 0;
+      return Math.max(rawOuts, snapDelta);
+    };
     const preTotalOuts =
       initialTiebreakOuts +
-      inningEvents.reduce((sum, x) => sum + Math.max(0, x.outsInPlay), 0);
+      inningEvents.reduce(
+        (sum, x) => sum + resolveEffectiveAtBatOuts(x, inningSnapshots.get(x.id)),
+        0
+      );
     const preTotalRuns = inningEvents.reduce(
       (sum, x) => sum + Math.max(0, x.runsInPlay),
       0
@@ -1234,7 +1257,6 @@ export function validateScorebookSheet(
 
     let inningOuts = initialTiebreakOuts;
     let inningRuns = 0;
-    const inningSnapshots = simulateSheetRunners(inningEvents, structure);
 
     for (let i = 0; i < inningEvents.length; i++) {
       const ab = inningEvents[i];
@@ -1839,7 +1861,7 @@ export function validateScorebookSheet(
         });
       }
 
-      inningOuts += ab.outsInPlay;
+      inningOuts += resolveEffectiveAtBatOuts(ab, snap);
       inningRuns += ab.runsInPlay;
 
       if (inningOuts > 3) {
@@ -2315,7 +2337,7 @@ function rebalanceInningOutsAfterRecovery(
 
   // ケース2: 補完により合計アウトが4以上になった場合（先行走者マスのⅢが先行打席と後続打席で二重計上されていたケース等を解消）
   if (totalOuts > 3) {
-    // 2-A: 単打・四死球・失策等の安全出塁打席なのに後続打席での走塁死分が outsInPlay に乗っていた箇所から優先控除
+    // 2-A: 単打・四死球・失策等の安全出塁打席なのに後続打席での走塁死分が outsInPlay に乗っていた箇所から優先控除（明示的な isOut 走塁死は保護）
     for (let i = 0; i < cloned.length - 1 && totalOuts > 3; i++) {
       const ab = cloned[i];
       const isSafeReach =
@@ -2330,13 +2352,30 @@ function rebalanceInningOutsAfterRecovery(
         ab.resultCode === "dropped_third_strike" ||
         ab.resultCode === "error";
       if (isSafeReach && ab.outsInPlay > 0) {
-        const deduct = Math.min(ab.outsInPlay, totalOuts - 3);
-        ab.outsInPlay -= deduct;
-        totalOuts -= deduct;
+        const minExplicitOuts = ab.advances.filter((a) => a.isOut).length;
+        const deductible = Math.max(0, ab.outsInPlay - minExplicitOuts);
+        if (deductible > 0) {
+          const deduct = Math.min(deductible, totalOuts - 3);
+          ab.outsInPlay -= deduct;
+          totalOuts -= deduct;
+        }
       }
     }
 
     // 2-B: それでも超過しており末尾や途中に野選(fc)または途中断(other)の重複アウトがある場合
+    // まず明示的な isOut 走塁死を超える余剰分のみ控除し、それでも4アウト以上の時だけ残りを控除する
+    for (let i = 0; i < cloned.length && totalOuts > 3; i++) {
+      const ab = cloned[i];
+      if ((ab.resultCode === "fc" || ab.resultCode === "other") && ab.outsInPlay > 0) {
+        const minExplicitOuts = ab.advances.filter((a) => a.isOut).length;
+        const deductible = Math.max(0, ab.outsInPlay - minExplicitOuts);
+        if (deductible > 0) {
+          const deduct = Math.min(deductible, totalOuts - 3);
+          ab.outsInPlay -= deduct;
+          totalOuts -= deduct;
+        }
+      }
+    }
     for (let i = 0; i < cloned.length && totalOuts > 3; i++) {
       const ab = cloned[i];
       if ((ab.resultCode === "fc" || ab.resultCode === "other") && ab.outsInPlay > 0) {
@@ -3105,7 +3144,7 @@ export function reconcileSheetExcessOutsDeterministically(
     const list = inningsMap.get(inn) || [];
     if (list.length === 0) continue;
 
-    const activeBases: Record<"1B" | "2B" | "3B", boolean> = {
+    let activeBases: SimpleOccupiedBases = {
       "1B": false,
       "2B": false,
       "3B": false,
@@ -3114,16 +3153,25 @@ export function reconcileSheetExcessOutsDeterministically(
 
     for (let i = 0; i < list.length; i++) {
       const ab = list[i];
+      activeBases = applyTiebreakToSimpleBases(activeBases, ab.advances);
+      const reachableBasesForOut = resolveReachableBasesForOutCheck(
+        activeBases,
+        ab.advances
+      );
       const activeRunnersCount =
         (activeBases["1B"] ? 1 : 0) +
         (activeBases["2B"] ? 1 : 0) +
         (activeBases["3B"] ? 1 : 0);
+      const reachableRunnersCount =
+        (reachableBasesForOut["1B"] ? 1 : 0) +
+        (reachableBasesForOut["2B"] ? 1 : 0) +
+        (reachableBasesForOut["3B"] ? 1 : 0);
 
       // 出塁打席に「打席開始時に存在しなかった塁からの盗塁死・牽制死・封殺」が入っている場合は後続打席の記録（二重計上）なので除去
       if (isSafeBatterReachCode(ab.resultCode) && ab.advances.length > 0) {
         const filteredAdv = ab.advances.filter((adv) => {
           if (!adv.isOut || adv.from === "BAT") return true;
-          const baseOccupiedBefore = activeBases[adv.from];
+          const baseOccupiedBefore = reachableBasesForOut[adv.from];
           if (
             !baseOccupiedBefore &&
             (adv.method === "caught_stealing" ||
@@ -3151,16 +3199,16 @@ export function reconcileSheetExcessOutsDeterministically(
       }
 
       const occupiedBaseRunnerOuts = Math.min(
-        activeRunnersCount,
+        Math.max(activeRunnersCount, reachableRunnersCount),
         ab.advances.filter(
-          (a) => a.isOut && a.from !== "BAT" && activeBases[a.from]
+          (a) => a.isOut && a.from !== "BAT" && reachableBasesForOut[a.from]
         ).length
       );
       const batterOverrunOut = ab.advances.some(
         (a) =>
           a.isOut &&
           (a.from === "BAT" ||
-            (!activeBases[a.from as "1B" | "2B" | "3B"] &&
+            (!reachableBasesForOut[a.from as "1B" | "2B" | "3B"] &&
               a.runnerName === ab.batterName)) &&
           (a.method === "hit" || a.method === "out_on_base")
       )
@@ -3261,46 +3309,15 @@ export function reconcileSheetExcessOutsDeterministically(
 
       runningOuts = Math.min(3, runningOuts + Math.max(0, ab.outsInPlay));
 
-      for (const adv of ab.advances) {
-        if (adv.from === "1B" || adv.from === "2B" || adv.from === "3B") {
-          activeBases[adv.from] = false;
-        }
-      }
-      for (const adv of ab.advances) {
-        if (
-          !adv.isOut &&
-          (adv.to === "1B" || adv.to === "2B" || adv.to === "3B")
-        ) {
-          activeBases[adv.to] = true;
-        }
-      }
-      if (
-        runningOuts < 3 &&
-        batterOverrunOut === 0 &&
-        ab.advances.filter((a) => a.from === "BAT").length === 0
-      ) {
-        if (
-          ab.resultCode === "single" ||
-          ab.resultCode === "walk" ||
-          ab.resultCode === "intentional_walk" ||
-          ab.resultCode === "hit_by_pitch" ||
-          ab.resultCode === "interference" ||
-          ab.resultCode === "error" ||
-          ab.resultCode === "fc" ||
-          ab.resultCode === "dropped_third_strike" ||
-          isForceOutGroundout(
-            ab.resultCode,
-            ab.battedDirection,
-            ab.resultLabel
-          )
-        ) {
-          activeBases["1B"] = true;
-        } else if (ab.resultCode === "double") {
-          activeBases["2B"] = true;
-        } else if (ab.resultCode === "triple") {
-          activeBases["3B"] = true;
-        }
-      }
+      activeBases = advanceSimpleOccupiedBases({
+        basesBefore: activeBases,
+        resultCode: ab.resultCode,
+        battedDirection: ab.battedDirection,
+        resultLabel: ab.resultLabel,
+        advances: ab.advances,
+        runningOutsAfter: runningOuts,
+        batterOverrunOut,
+      });
     }
   }
 
