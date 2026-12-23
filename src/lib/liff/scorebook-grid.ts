@@ -233,36 +233,46 @@ export function syncStructureBoxesFromCorners(
   rawCorners: ScorebookGridCorners
 ): ScorebookSheetStructure {
   const corners: ScorebookGridCorners = {
-    tl: [
-      Math.max(80, Math.min(580, Math.round(rawCorners.tl[0]))),
-      Math.max(15, Math.min(480, Math.round(rawCorners.tl[1]))),
-    ],
-    tr: [
-      Math.max(300, Math.min(992, Math.round(rawCorners.tr[0]))),
-      Math.max(15, Math.min(480, Math.round(rawCorners.tr[1]))),
-    ],
-    br: [
-      Math.max(300, Math.min(992, Math.round(rawCorners.br[0]))),
-      Math.max(380, Math.min(992, Math.round(rawCorners.br[1]))),
-    ],
-    bl: [
-      Math.max(80, Math.min(580, Math.round(rawCorners.bl[0]))),
-      Math.max(380, Math.min(992, Math.round(rawCorners.bl[1]))),
-    ],
+    tl: [clamp1000(rawCorners.tl[0]), clamp1000(rawCorners.tl[1])],
+    tr: [clamp1000(rawCorners.tr[0]), clamp1000(rawCorners.tr[1])],
+    br: [clamp1000(rawCorners.br[0]), clamp1000(rawCorners.br[1])],
+    bl: [clamp1000(rawCorners.bl[0]), clamp1000(rawCorners.bl[1])],
   };
 
-  // 左右・上下の最低幅を保証
-  if (corners.tr[0] < corners.tl[0] + 80) {
-    corners.tr[0] = Math.min(992, corners.tl[0] + 80);
+  // 左右・上下の最低幅を保証（0〜1000の画像端ギリギリまで調整可能）
+  const MIN_WIDTH = 80;
+  const MIN_HEIGHT = 120;
+  if (corners.tr[0] < corners.tl[0] + MIN_WIDTH) {
+    if (corners.tl[0] + MIN_WIDTH <= 1000) {
+      corners.tr[0] = corners.tl[0] + MIN_WIDTH;
+    } else {
+      corners.tr[0] = 1000;
+      corners.tl[0] = 1000 - MIN_WIDTH;
+    }
   }
-  if (corners.br[0] < corners.bl[0] + 80) {
-    corners.br[0] = Math.min(992, corners.bl[0] + 80);
+  if (corners.br[0] < corners.bl[0] + MIN_WIDTH) {
+    if (corners.bl[0] + MIN_WIDTH <= 1000) {
+      corners.br[0] = corners.bl[0] + MIN_WIDTH;
+    } else {
+      corners.br[0] = 1000;
+      corners.bl[0] = 1000 - MIN_WIDTH;
+    }
   }
-  if (corners.bl[1] < corners.tl[1] + 120) {
-    corners.bl[1] = Math.min(992, corners.tl[1] + 120);
+  if (corners.bl[1] < corners.tl[1] + MIN_HEIGHT) {
+    if (corners.tl[1] + MIN_HEIGHT <= 1000) {
+      corners.bl[1] = corners.tl[1] + MIN_HEIGHT;
+    } else {
+      corners.bl[1] = 1000;
+      corners.tl[1] = 1000 - MIN_HEIGHT;
+    }
   }
-  if (corners.br[1] < corners.tr[1] + 120) {
-    corners.br[1] = Math.min(992, corners.tr[1] + 120);
+  if (corners.br[1] < corners.tr[1] + MIN_HEIGHT) {
+    if (corners.tr[1] + MIN_HEIGHT <= 1000) {
+      corners.br[1] = corners.tr[1] + MIN_HEIGHT;
+    } else {
+      corners.br[1] = 1000;
+      corners.tr[1] = 1000 - MIN_HEIGHT;
+    }
   }
 
   const avgLeftX = Math.round((corners.tl[0] + corners.bl[0]) / 2);

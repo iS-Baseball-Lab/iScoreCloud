@@ -209,11 +209,12 @@ function PerspectiveCornerEditor({
     key: CornerKey;
     label: string;
     isTopRow: boolean;
+    isRightCol: boolean;
   }> = [
-    { key: "tl", label: "左上", isTopRow: true },
-    { key: "tr", label: "右上", isTopRow: true },
-    { key: "br", label: "右下", isTopRow: false },
-    { key: "bl", label: "左下", isTopRow: false },
+    { key: "tl", label: "左上", isTopRow: true, isRightCol: false },
+    { key: "tr", label: "右上", isTopRow: true, isRightCol: true },
+    { key: "br", label: "右下", isTopRow: false, isRightCol: true },
+    { key: "bl", label: "左下", isTopRow: false, isRightCol: false },
   ];
 
   const polyPoints = `${draft.tl[0]},${draft.tl[1]} ${draft.tr[0]},${draft.tr[1]} ${draft.br[0]},${draft.br[1]} ${draft.bl[0]},${draft.bl[1]}`;
@@ -235,140 +236,141 @@ function PerspectiveCornerEditor({
         画像上の4隅で大まかに合わせたあと、下の<strong>目盛りスライダー（上下・左右）</strong>で4点それぞれをミリ単位で微調整し、「この4隅で真っ直ぐ補正」を押してください。
       </p>
 
-      <div
-        ref={containerRef}
-        className="relative w-full rounded-2xl overflow-hidden bg-neutral-950 border border-border select-none"
-      >
-        <img
-          src={previewUrl}
-          alt="4隅歪み補正プレビュー"
-          className="w-full h-auto block pointer-events-none select-none"
-        />
-
-        <svg
-          viewBox="0 0 1000 1000"
-          preserveAspectRatio="none"
-          className="absolute inset-0 w-full h-full pointer-events-none"
-        >
-          {/* 外側マスク表現＆選択ポリゴン */}
-          <polygon
-            points={polyPoints}
-            fill="rgba(14, 165, 233, 0.12)"
-            stroke="#0ea5e9"
-            strokeWidth="4.5"
+      <div className="rounded-2xl overflow-clip bg-neutral-950 border border-border p-5 sm:p-6 select-none">
+        <div ref={containerRef} className="relative w-full select-none">
+          <img
+            src={previewUrl}
+            alt="4隅歪み補正プレビュー"
+            className="w-full h-auto block pointer-events-none select-none"
           />
-          {/* 3分割の歪み確認ガイド線 */}
-          {[0.25, 0.5, 0.75].map((r) => {
-            const hL = bilinearGridPoint(draft, 0, r);
-            const hR = bilinearGridPoint(draft, 1, r);
-            const vT = bilinearGridPoint(draft, r, 0);
-            const vB = bilinearGridPoint(draft, r, 1);
-            return (
-              <g key={r}>
-                <line
-                  x1={hL[0]}
-                  y1={hL[1]}
-                  x2={hR[0]}
-                  y2={hR[1]}
-                  stroke="rgba(56, 189, 248, 0.7)"
-                  strokeWidth="2.5"
-                  strokeDasharray="10 8"
-                />
-                <line
-                  x1={vT[0]}
-                  y1={vT[1]}
-                  x2={vB[0]}
-                  y2={vB[1]}
-                  stroke="rgba(56, 189, 248, 0.7)"
-                  strokeWidth="2.5"
-                  strokeDasharray="10 8"
-                />
-              </g>
-            );
-          })}
-          {/* 各4隅の中心十字ターゲット（丸印で角が隠れない透過クロスヘア） */}
-          {handleMeta.map(({ key }) => {
-            const pt = draft[key];
-            const isSelected = selectedCorner === key;
-            const color = isSelected ? "#f59e0b" : "#38bdf8";
-            return (
-              <g key={`cross-${key}`}>
-                <line
-                  x1={pt[0] - 18}
-                  y1={pt[1]}
-                  x2={pt[0] + 18}
-                  y2={pt[1]}
-                  stroke={color}
-                  strokeWidth={isSelected ? "4" : "3"}
-                />
-                <line
-                  x1={pt[0]}
-                  y1={pt[1] - 18}
-                  x2={pt[0]}
-                  y2={pt[1] + 18}
-                  stroke={color}
-                  strokeWidth={isSelected ? "4" : "3"}
-                />
-              </g>
-            );
-          })}
-        </svg>
 
-        {/* 角が透けて見える中抜きリング型4隅ドラッグ＆選択ハンドル */}
-        {handleMeta.map(({ key, label, isTopRow }) => {
-          const pt = draft[key];
-          const isDragging = draggingKey === key;
-          const isSelected = selectedCorner === key;
-          return (
-            <button
-              key={key}
-              type="button"
-              onPointerDown={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                e.currentTarget.setPointerCapture(e.pointerId);
-                setSelectedCorner(key);
-                setDraggingKey(key);
-              }}
-              onPointerMove={(e) => {
-                if (draggingKey !== key) return;
-                e.preventDefault();
-                updatePointFromClient(key, e.clientX, e.clientY);
-              }}
-              onPointerUp={(e) => {
-                if (draggingKey === key) {
-                  e.currentTarget.releasePointerCapture(e.pointerId);
-                  setDraggingKey(null);
-                }
-              }}
-              onPointerCancel={() => setDraggingKey(null)}
-              style={{
-                left: `${pt[0] / 10}%`,
-                top: `${pt[1] / 10}%`,
-              }}
-              className={`absolute -translate-x-1/2 -translate-y-1/2 w-9 h-9 rounded-full border-2 shadow-md touch-none cursor-grab active:cursor-grabbing transition-transform ${
-                isDragging
-                  ? "border-primary bg-primary/25 scale-125 z-20"
-                  : isSelected
-                  ? "border-primary bg-primary/15 ring-2 ring-white/80 z-20"
-                  : "border-white/80 bg-black/35 z-10"
-              }`}
-              aria-label={`${label}を選択・ドラッグ調整`}
-            >
-              <span
-                className={`absolute left-1/2 -translate-x-1/2 px-1.5 py-0.5 rounded text-[8px] font-black whitespace-nowrap pointer-events-none shadow-2xs ${
-                  isTopRow ? "-bottom-4" : "-top-4"
-                } ${
-                  isSelected
-                    ? "bg-primary text-primary-foreground"
-                    : "bg-black/80 text-white"
+          <svg
+            viewBox="0 0 1000 1000"
+            preserveAspectRatio="none"
+            className="absolute inset-0 w-full h-full pointer-events-none overflow-visible"
+          >
+            {/* 外側マスク表現＆選択ポリゴン */}
+            <polygon
+              points={polyPoints}
+              fill="rgba(14, 165, 233, 0.12)"
+              stroke="#0ea5e9"
+              strokeWidth="4.5"
+            />
+            {/* 3分割の歪み確認ガイド線 */}
+            {[0.25, 0.5, 0.75].map((r) => {
+              const hL = bilinearGridPoint(draft, 0, r);
+              const hR = bilinearGridPoint(draft, 1, r);
+              const vT = bilinearGridPoint(draft, r, 0);
+              const vB = bilinearGridPoint(draft, r, 1);
+              return (
+                <g key={r}>
+                  <line
+                    x1={hL[0]}
+                    y1={hL[1]}
+                    x2={hR[0]}
+                    y2={hR[1]}
+                    stroke="rgba(56, 189, 248, 0.7)"
+                    strokeWidth="2.5"
+                    strokeDasharray="10 8"
+                  />
+                  <line
+                    x1={vT[0]}
+                    y1={vT[1]}
+                    x2={vB[0]}
+                    y2={vB[1]}
+                    stroke="rgba(56, 189, 248, 0.7)"
+                    strokeWidth="2.5"
+                    strokeDasharray="10 8"
+                  />
+                </g>
+              );
+            })}
+            {/* 各4隅の中心十字ターゲット（丸印で角が隠れない透過クロスヘア） */}
+            {handleMeta.map(({ key }) => {
+              const pt = draft[key];
+              const isSelected = selectedCorner === key;
+              const color = isSelected ? "#f59e0b" : "#38bdf8";
+              return (
+                <g key={`cross-${key}`}>
+                  <line
+                    x1={pt[0] - 18}
+                    y1={pt[1]}
+                    x2={pt[0] + 18}
+                    y2={pt[1]}
+                    stroke={color}
+                    strokeWidth={isSelected ? "4" : "3"}
+                  />
+                  <line
+                    x1={pt[0]}
+                    y1={pt[1] - 18}
+                    x2={pt[0]}
+                    y2={pt[1] + 18}
+                    stroke={color}
+                    strokeWidth={isSelected ? "4" : "3"}
+                  />
+                </g>
+              );
+            })}
+          </svg>
+
+          {/* 角が透けて見える中抜きリング型4隅ドラッグ＆選択ハンドル */}
+          {handleMeta.map(({ key, label, isTopRow, isRightCol }) => {
+            const pt = draft[key];
+            const isDragging = draggingKey === key;
+            const isSelected = selectedCorner === key;
+            return (
+              <button
+                key={key}
+                type="button"
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                  setSelectedCorner(key);
+                  setDraggingKey(key);
+                }}
+                onPointerMove={(e) => {
+                  if (draggingKey !== key) return;
+                  e.preventDefault();
+                  updatePointFromClient(key, e.clientX, e.clientY);
+                }}
+                onPointerUp={(e) => {
+                  if (draggingKey === key) {
+                    e.currentTarget.releasePointerCapture(e.pointerId);
+                    setDraggingKey(null);
+                  }
+                }}
+                onPointerCancel={() => setDraggingKey(null)}
+                style={{
+                  left: `${pt[0] / 10}%`,
+                  top: `${pt[1] / 10}%`,
+                }}
+                className={`absolute -translate-x-1/2 -translate-y-1/2 w-9 h-9 rounded-full border-2 shadow-md touch-none cursor-grab active:cursor-grabbing transition-transform ${
+                  isDragging
+                    ? "border-primary bg-primary/25 scale-125 z-20"
+                    : isSelected
+                    ? "border-primary bg-primary/15 ring-2 ring-white/80 z-20"
+                    : "border-white/80 bg-black/35 z-10"
                 }`}
+                aria-label={`${label}を選択・ドラッグ調整`}
               >
-                {label}
-              </span>
-            </button>
-          );
-        })}
+                <span
+                  className={`absolute ${
+                    isRightCol ? "right-0" : "left-0"
+                  } px-1.5 py-0.5 rounded text-[8px] font-black whitespace-nowrap pointer-events-none shadow-2xs ${
+                    isTopRow ? "-bottom-4" : "-top-4"
+                  } ${
+                    isSelected
+                      ? "bg-primary text-primary-foreground"
+                      : "bg-black/80 text-white"
+                  }`}
+                >
+                  {label}
+                </span>
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       {/* 目盛りによる4点個別（上下・左右）微調整パネル＋4倍/8倍拡大ルーペ */}

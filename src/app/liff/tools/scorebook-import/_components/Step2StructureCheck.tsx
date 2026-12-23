@@ -805,11 +805,11 @@ export function Step2StructureCheck({
 
           {previewMode !== "hidden" && (
             <div
-              className={`bg-slate-950 overflow-auto ${
+              className={
                 previewMode === "grid" && showGridTuner
-                  ? "max-h-none"
-                  : "max-h-72"
-              }`}
+                  ? "bg-slate-950 p-6 sm:p-7 overflow-clip"
+                  : "bg-slate-950 overflow-auto max-h-72"
+              }
             >
               {previewMode === "lineup" ? (
                 <div className="flex items-center gap-1">
@@ -831,7 +831,9 @@ export function Step2StructureCheck({
                   <svg
                     viewBox="0 0 1000 1000"
                     preserveAspectRatio="none"
-                    className="absolute inset-0 w-full h-full pointer-events-none"
+                    className={`absolute inset-0 w-full h-full pointer-events-none ${
+                      showGridTuner ? "overflow-visible" : ""
+                    }`}
                   >
                     {/* 各イニング列＆サブ列（2列・3列以上）の歪み追従ポリゴン ＋ 打席範囲ハイライト */}
                     {(() => {
@@ -1136,12 +1138,12 @@ export function Step2StructureCheck({
                   {showGridTuner &&
                     (
                       [
-                        { key: "tl", label: "左上", isTopRow: true },
-                        { key: "tr", label: "右上", isTopRow: true },
-                        { key: "br", label: "右下", isTopRow: false },
-                        { key: "bl", label: "左下", isTopRow: false },
+                        { key: "tl", label: "左上", isTopRow: true, isRightCol: false },
+                        { key: "tr", label: "右上", isTopRow: true, isRightCol: true },
+                        { key: "br", label: "右下", isTopRow: false, isRightCol: true },
+                        { key: "bl", label: "左下", isTopRow: false, isRightCol: false },
                       ] as const
-                    ).map(({ key, label, isTopRow }) => {
+                    ).map(({ key, label, isTopRow, isRightCol }) => {
                       const pt = gridCorners[key];
                       const active = draggingCorner === key;
                       const isSelected = selectedCorner === key;
@@ -1182,7 +1184,9 @@ export function Step2StructureCheck({
                           aria-label={`グリッド${label}角を選択・ドラッグ調整`}
                         >
                           <span
-                            className={`absolute left-1/2 -translate-x-1/2 px-1.5 py-0.5 rounded text-[8px] font-black whitespace-nowrap pointer-events-none shadow-2xs ${
+                            className={`absolute ${
+                              isRightCol ? "right-0" : "left-0"
+                            } px-1.5 py-0.5 rounded text-[8px] font-black whitespace-nowrap pointer-events-none shadow-2xs ${
                               isTopRow ? "-bottom-4" : "-top-4"
                             } ${
                               isSelected
@@ -1297,24 +1301,28 @@ export function Step2StructureCheck({
                         <span className="text-[10px] font-black text-primary">
                           1回左端（選手欄境）
                         </span>
-                        <span className="text-[10px] font-black text-muted-foreground">
+                        <span className="text-[10px] font-black text-muted-foreground tabular-nums">
                           {gridLeftX}
                         </span>
                       </div>
                       <div className="flex items-center gap-1">
                         <button
                           type="button"
-                          onClick={() =>
-                            handleAdjustGridBound("left", gridLeftX - 6)
+                          disabled={
+                            isBusy ||
+                            (gridCorners.tl[0] <= 0 && gridCorners.bl[0] <= 0)
                           }
-                          className="w-7 h-7 rounded-lg bg-card border border-border hover:bg-muted text-xs font-black text-foreground active:scale-90 cursor-pointer shrink-0"
+                          onClick={() =>
+                            handleAdjustGridBound("left", gridLeftX - 5)
+                          }
+                          className="w-7 h-7 rounded-lg bg-card border border-border hover:bg-muted text-xs font-black text-foreground active:scale-90 cursor-pointer shrink-0 disabled:opacity-40"
                         >
                           -
                         </button>
                         <input
                           type="range"
-                          min={140}
-                          max={500}
+                          min={0}
+                          max={850}
                           value={gridLeftX}
                           onChange={(e) =>
                             handleAdjustGridBound("left", Number(e.target.value))
@@ -1324,10 +1332,11 @@ export function Step2StructureCheck({
                         />
                         <button
                           type="button"
+                          disabled={isBusy}
                           onClick={() =>
-                            handleAdjustGridBound("left", gridLeftX + 6)
+                            handleAdjustGridBound("left", gridLeftX + 5)
                           }
-                          className="w-7 h-7 rounded-lg bg-card border border-border hover:bg-muted text-xs font-black text-foreground active:scale-90 cursor-pointer shrink-0"
+                          className="w-7 h-7 rounded-lg bg-card border border-border hover:bg-muted text-xs font-black text-foreground active:scale-90 cursor-pointer shrink-0 disabled:opacity-40"
                         >
                           +
                         </button>
@@ -1340,24 +1349,25 @@ export function Step2StructureCheck({
                         <span className="text-[10px] font-black text-primary">
                           最終回右端
                         </span>
-                        <span className="text-[10px] font-black text-muted-foreground">
+                        <span className="text-[10px] font-black text-muted-foreground tabular-nums">
                           {gridRightX}
                         </span>
                       </div>
                       <div className="flex items-center gap-1">
                         <button
                           type="button"
+                          disabled={isBusy}
                           onClick={() =>
-                            handleAdjustGridBound("right", gridRightX - 6)
+                            handleAdjustGridBound("right", gridRightX - 5)
                           }
-                          className="w-7 h-7 rounded-lg bg-card border border-border hover:bg-muted text-xs font-black text-foreground active:scale-90 cursor-pointer shrink-0"
+                          className="w-7 h-7 rounded-lg bg-card border border-border hover:bg-muted text-xs font-black text-foreground active:scale-90 cursor-pointer shrink-0 disabled:opacity-40"
                         >
                           -
                         </button>
                         <input
                           type="range"
-                          min={380}
-                          max={980}
+                          min={150}
+                          max={1000}
                           value={gridRightX}
                           onChange={(e) =>
                             handleAdjustGridBound(
@@ -1370,10 +1380,15 @@ export function Step2StructureCheck({
                         />
                         <button
                           type="button"
-                          onClick={() =>
-                            handleAdjustGridBound("right", gridRightX + 6)
+                          disabled={
+                            isBusy ||
+                            (gridCorners.tr[0] >= 1000 &&
+                              gridCorners.br[0] >= 1000)
                           }
-                          className="w-7 h-7 rounded-lg bg-card border border-border hover:bg-muted text-xs font-black text-foreground active:scale-90 cursor-pointer shrink-0"
+                          onClick={() =>
+                            handleAdjustGridBound("right", gridRightX + 5)
+                          }
+                          className="w-7 h-7 rounded-lg bg-card border border-border hover:bg-muted text-xs font-black text-foreground active:scale-90 cursor-pointer shrink-0 disabled:opacity-40"
                         >
                           +
                         </button>
@@ -1386,24 +1401,28 @@ export function Step2StructureCheck({
                         <span className="text-[10px] font-black text-primary">
                           1番打者の上端
                         </span>
-                        <span className="text-[10px] font-black text-muted-foreground">
+                        <span className="text-[10px] font-black text-muted-foreground tabular-nums">
                           {gridTopY}
                         </span>
                       </div>
                       <div className="flex items-center gap-1">
                         <button
                           type="button"
+                          disabled={
+                            isBusy ||
+                            (gridCorners.tl[1] <= 0 && gridCorners.tr[1] <= 0)
+                          }
                           onClick={() =>
                             handleAdjustGridBound("top", gridTopY - 5)
                           }
-                          className="w-7 h-7 rounded-lg bg-card border border-border hover:bg-muted text-xs font-black text-foreground active:scale-90 cursor-pointer shrink-0"
+                          className="w-7 h-7 rounded-lg bg-card border border-border hover:bg-muted text-xs font-black text-foreground active:scale-90 cursor-pointer shrink-0 disabled:opacity-40"
                         >
                           -
                         </button>
                         <input
                           type="range"
-                          min={50}
-                          max={420}
+                          min={0}
+                          max={800}
                           value={gridTopY}
                           onChange={(e) =>
                             handleAdjustGridBound("top", Number(e.target.value))
@@ -1413,10 +1432,11 @@ export function Step2StructureCheck({
                         />
                         <button
                           type="button"
+                          disabled={isBusy}
                           onClick={() =>
                             handleAdjustGridBound("top", gridTopY + 5)
                           }
-                          className="w-7 h-7 rounded-lg bg-card border border-border hover:bg-muted text-xs font-black text-foreground active:scale-90 cursor-pointer shrink-0"
+                          className="w-7 h-7 rounded-lg bg-card border border-border hover:bg-muted text-xs font-black text-foreground active:scale-90 cursor-pointer shrink-0 disabled:opacity-40"
                         >
                           +
                         </button>
@@ -1429,24 +1449,25 @@ export function Step2StructureCheck({
                         <span className="text-[10px] font-black text-primary">
                           {current.batters.length}番打者の下端
                         </span>
-                        <span className="text-[10px] font-black text-muted-foreground">
+                        <span className="text-[10px] font-black text-muted-foreground tabular-nums">
                           {gridBottomY}
                         </span>
                       </div>
                       <div className="flex items-center gap-1">
                         <button
                           type="button"
+                          disabled={isBusy}
                           onClick={() =>
                             handleAdjustGridBound("bottom", gridBottomY - 5)
                           }
-                          className="w-7 h-7 rounded-lg bg-card border border-border hover:bg-muted text-xs font-black text-foreground active:scale-90 cursor-pointer shrink-0"
+                          className="w-7 h-7 rounded-lg bg-card border border-border hover:bg-muted text-xs font-black text-foreground active:scale-90 cursor-pointer shrink-0 disabled:opacity-40"
                         >
                           -
                         </button>
                         <input
                           type="range"
-                          min={450}
-                          max={980}
+                          min={200}
+                          max={1000}
                           value={gridBottomY}
                           onChange={(e) =>
                             handleAdjustGridBound(
@@ -1459,10 +1480,15 @@ export function Step2StructureCheck({
                         />
                         <button
                           type="button"
+                          disabled={
+                            isBusy ||
+                            (gridCorners.bl[1] >= 1000 &&
+                              gridCorners.br[1] >= 1000)
+                          }
                           onClick={() =>
                             handleAdjustGridBound("bottom", gridBottomY + 5)
                           }
-                          className="w-7 h-7 rounded-lg bg-card border border-border hover:bg-muted text-xs font-black text-foreground active:scale-90 cursor-pointer shrink-0"
+                          className="w-7 h-7 rounded-lg bg-card border border-border hover:bg-muted text-xs font-black text-foreground active:scale-90 cursor-pointer shrink-0 disabled:opacity-40"
                         >
                           +
                         </button>
@@ -1480,22 +1506,40 @@ export function Step2StructureCheck({
 
       {/* A. イニング別の打順範囲・人数・得点 ＆ 複数列（1球検算前の枠ロック） */}
       <section className="rounded-2xl border border-border bg-card shadow-xs p-4 space-y-3 overflow-hidden">
-        <div className="-mx-4 -mt-4 px-4 py-3 bg-[#0f172a] text-slate-50 border-b-[3px] border-primary flex items-start justify-between gap-2 flex-wrap">
-          <div className="min-w-0 flex-1">
-            <h3 className="text-sm font-black text-white">
+        <div className="-mx-4 -mt-4 px-4 py-3 bg-[#0f172a] text-slate-50 border-b-[3px] border-primary space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-sm font-black text-white leading-snug min-w-0">
               {isTop ? "先攻（表）" : "後攻（裏）"} 各回の打順範囲・人数・得点
             </h3>
-            <p className="text-[10px] font-bold text-slate-300 leading-relaxed mt-0.5">
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={handleRemoveLastInning}
+                className="px-2 py-1 rounded-lg bg-slate-800 border border-slate-700 hover:bg-slate-700 text-[10px] font-black text-slate-200 hover:text-white cursor-pointer disabled:opacity-50"
+              >
+                -回
+              </button>
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={handleAddInning}
+                className="px-2 py-1 rounded-lg bg-primary/20 border border-primary/40 hover:bg-primary/30 text-blue-200 hover:text-white text-[10px] font-black cursor-pointer disabled:opacity-50"
+              >
+                +回
+              </button>
+            </div>
+          </div>
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <p className="text-[10px] font-bold text-slate-300 leading-relaxed flex-1 min-w-[200px]">
               1球検算の前に「何番〜何番（何人）」かを合わせると人数ズレがゼロになります（終了打者を直すと次回先頭も自動連動）
             </p>
-          </div>
-          <div className="flex items-center gap-1 shrink-0 flex-wrap">
             {onDetectInningRanges && activeSheetDataUrl && (
               <button
                 type="button"
                 disabled={isBusy}
                 onClick={() => onDetectInningRanges(isTop)}
-                className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 border border-emerald-400/50 text-[10px] font-black text-white flex items-center gap-1 cursor-pointer active:scale-95 transition-all disabled:opacity-50"
+                className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 border border-emerald-400/50 text-[10px] font-black text-white flex items-center gap-1 shrink-0 cursor-pointer active:scale-95 transition-all disabled:opacity-50"
               >
                 {isDetectingInningRanges ? (
                   <Loader2 className="w-3 h-3 animate-spin shrink-0" />
@@ -1509,26 +1553,10 @@ export function Step2StructureCheck({
                 </span>
               </button>
             )}
-            <button
-              type="button"
-              disabled={isBusy}
-              onClick={handleRemoveLastInning}
-              className="px-2 py-1 rounded-lg bg-slate-800 border border-slate-700 hover:bg-slate-700 text-[10px] font-black text-slate-200 hover:text-white cursor-pointer disabled:opacity-50"
-            >
-              -回
-            </button>
-            <button
-              type="button"
-              disabled={isBusy}
-              onClick={handleAddInning}
-              className="px-2 py-1 rounded-lg bg-primary/20 border border-primary/40 hover:bg-primary/30 text-blue-200 hover:text-white text-[10px] font-black cursor-pointer disabled:opacity-50"
-            >
-              +回
-            </button>
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+        <div className="grid grid-cols-1 gap-2">
           {plannedCurrent.innings.map((inn, innIdx) => {
             const isFinalInning =
               innIdx === plannedCurrent.innings.length - 1;
@@ -1644,24 +1672,32 @@ export function Step2StructureCheck({
               >
                 {/* 上段: イニング見出し・現在範囲バッジ・得点・列数 */}
                 <div className="flex items-center justify-between gap-1.5 flex-wrap">
-                  <div className="flex items-center gap-1.5 min-w-0">
+                  <div className="flex items-center gap-1.5 min-w-0 flex-1">
                     <span className="px-2 py-0.5 rounded-lg bg-[#0f172a] text-white text-[11px] font-black shrink-0">
                       {inn.inning}回{isTop ? "表" : "裏"}
                     </span>
                     <span
-                      className={`px-2 py-0.5 rounded-lg text-[10px] font-black border truncate ${
+                      className={`px-2 py-0.5 rounded-lg text-[10px] font-black border inline-flex items-center gap-0.5 min-w-0 max-w-full ${
                         countVal === 0
                           ? "bg-card text-muted-foreground border-border"
                           : "bg-primary/12 text-primary border-primary/30"
                       }`}
                     >
-                      {countVal === 0
-                        ? "× 未消化 (0人)"
-                        : `${leadOff}番${
-                            leadName ? `(${leadName.slice(0, 3)})` : ""
-                          }〜${endOrder}番${
-                            endName ? `(${endName.slice(0, 3)})` : ""
-                          }・${countVal}人`}
+                      {countVal === 0 ? (
+                        <span className="truncate">× 未消化 (0人)</span>
+                      ) : (
+                        <>
+                          <span className="truncate">
+                            {leadOff}番
+                            {leadName ? `(${leadName.slice(0, 3)})` : ""}〜
+                            {endOrder}番
+                            {endName ? `(${endName.slice(0, 3)})` : ""}
+                          </span>
+                          <span className="shrink-0 tabular-nums">
+                            ・{countVal}人
+                          </span>
+                        </>
+                      )}
                     </span>
                   </div>
 
@@ -1743,7 +1779,7 @@ export function Step2StructureCheck({
                 </div>
 
                 {/* 下段: 先頭打順 ＆ 終了打者（人数）LiffSelect ＋ ワンタップ -/+ */}
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-col sm:flex-row sm:items-center gap-1.5">
                   <LiffSelect
                     value={String(leadOff)}
                     disabled={isBusy}
@@ -1758,7 +1794,7 @@ export function Step2StructureCheck({
                     subtitle="通常は前の回から自動連動します。盗塁死チェンジ等で同じ打者が先頭に立つ場合のみ変更してください"
                     size="xs"
                     searchable={false}
-                    className="shrink-0"
+                    className="w-full sm:w-auto sm:max-w-[44%] sm:shrink-0"
                     triggerTextClassName={
                       inn.isLeadOffPinned ? "text-amber-700 dark:text-amber-300" : undefined
                     }
@@ -1766,49 +1802,51 @@ export function Step2StructureCheck({
                     options={leadOffOptions}
                   />
 
-                  <LiffSelect
-                    value={String(countVal)}
-                    disabled={isBusy}
-                    onChange={(val) =>
-                      handleChangeInningBatterCount(inn.inning, Number(val))
-                    }
-                    title={`${inn.inning}回${isTop ? "表" : "裏"}の最終打者（打席人数）を選択`}
-                    subtitle={`先頭は ${leadOff}番${
-                      leadName ? `（${leadName}）` : ""
-                    } です。このイニング最後の打者を選ぶと次イニング以降の先頭打順も自動で連動します`}
-                    size="xs"
-                    searchable={false}
-                    className="flex-1 min-w-0"
-                    ariaLabel={`${inn.inning}回の終了打者・打席人数`}
-                    options={batterCountOptions}
-                  />
+                  <div className="flex items-center gap-1.5 flex-1 min-w-0">
+                    <LiffSelect
+                      value={String(countVal)}
+                      disabled={isBusy}
+                      onChange={(val) =>
+                        handleChangeInningBatterCount(inn.inning, Number(val))
+                      }
+                      title={`${inn.inning}回${isTop ? "表" : "裏"}の最終打者（打席人数）を選択`}
+                      subtitle={`先頭は ${leadOff}番${
+                        leadName ? `（${leadName}）` : ""
+                      } です。このイニング最後の打者を選ぶと次イニング以降の先頭打順も自動で連動します`}
+                      size="xs"
+                      searchable={false}
+                      className="flex-1 min-w-0"
+                      ariaLabel={`${inn.inning}回の終了打者・打席人数`}
+                      options={batterCountOptions}
+                    />
 
-                  <div className="inline-flex items-center gap-1 shrink-0">
-                    <button
-                      type="button"
-                      disabled={isBusy || countVal <= minCountForStepper}
-                      onClick={() =>
-                        handleChangeInningBatterCount(
-                          inn.inning,
-                          Math.max(minCountForStepper, countVal - 1)
-                        )
-                      }
-                      className="w-7 h-7 rounded-xl bg-card border border-border hover:bg-muted text-xs font-black text-foreground disabled:opacity-35 active:scale-90 cursor-pointer"
-                      aria-label={`${inn.inning}回の打席人数を1人減らす`}
-                    >
-                      -
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isBusy || countVal >= 36}
-                      onClick={() =>
-                        handleChangeInningBatterCount(inn.inning, countVal + 1)
-                      }
-                      className="w-7 h-7 rounded-xl bg-card border border-border hover:bg-muted text-xs font-black text-foreground disabled:opacity-35 active:scale-90 cursor-pointer"
-                      aria-label={`${inn.inning}回の打席人数を1人増やす`}
-                    >
-                      +
-                    </button>
+                    <div className="inline-flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        disabled={isBusy || countVal <= minCountForStepper}
+                        onClick={() =>
+                          handleChangeInningBatterCount(
+                            inn.inning,
+                            Math.max(minCountForStepper, countVal - 1)
+                          )
+                        }
+                        className="w-7 h-7 rounded-xl bg-card border border-border hover:bg-muted text-xs font-black text-foreground disabled:opacity-35 active:scale-90 cursor-pointer"
+                        aria-label={`${inn.inning}回の打席人数を1人減らす`}
+                      >
+                        -
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy || countVal >= 36}
+                        onClick={() =>
+                          handleChangeInningBatterCount(inn.inning, countVal + 1)
+                        }
+                        className="w-7 h-7 rounded-xl bg-card border border-border hover:bg-muted text-xs font-black text-foreground disabled:opacity-35 active:scale-90 cursor-pointer"
+                        aria-label={`${inn.inning}回の打席人数を1人増やす`}
+                      >
+                        +
+                      </button>
+                    </div>
                   </div>
                 </div>
 

@@ -2126,8 +2126,8 @@ export async function extractInningChunkCompositeCrop(
         } =>
           Array.isArray(b.rowBox) &&
           b.rowBox[2] > b.rowBox[0] + 15 &&
-          b.rowBox[0] >= 40 &&
-          b.rowBox[2] <= 985
+          b.rowBox[0] >= 0 &&
+          b.rowBox[2] <= 1000
       )
       .sort((a, b) => a.battingOrder - b.battingOrder);
 
