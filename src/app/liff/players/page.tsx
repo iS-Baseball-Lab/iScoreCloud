@@ -9,7 +9,6 @@ import { useSearchParams } from "next/navigation";
 import {
   IdCard,
   Search,
-  LayoutGrid,
   List,
   X,
   Crown,
@@ -2159,7 +2158,7 @@ function LiffPlayersDirectoryContent() {
                 }`}
                 title="カード表示"
               >
-                <LayoutGrid className={`w-4 h-4 ${viewMode === "grid" ? "text-primary" : ""}`} />
+                <IdCard className={`w-4 h-4 ${viewMode === "grid" ? "text-primary" : ""}`} />
                 <span className="hidden min-[390px]:inline text-[11px]">カード</span>
               </button>
               <button
@@ -2256,8 +2255,8 @@ function LiffPlayersDirectoryContent() {
             }
           />
         ) : viewMode === "grid" ? (
-          /* 🎴 モダン・トレーディングカード 2列グリッド */
-          <div className="grid grid-cols-2 gap-3">
+          /* 🎴 案A：パノラマ・トレーディングカード 1列表示 */
+          <div className="space-y-3.5">
             {filteredPlayers.map((player) => {
               const posMeta = resolvePositionMeta(player.primaryPosition);
               const style = CATEGORY_STYLES[posMeta.category];
@@ -2280,12 +2279,46 @@ function LiffPlayersDirectoryContent() {
                 .map((tid) => PLAY_STYLE_TAG_MAP[tid])
                 .filter(Boolean);
 
+              const bodySpecText = player.height
+                ? `${player.height}cm${player.weight ? `/${player.weight}kg` : ""}`
+                : null;
+              const metaRightParts: string[] = [];
+              if (tbLabel) metaRightParts.push(tbLabel);
+              if (bodySpecText) {
+                metaRightParts.push(bodySpecText);
+              } else if (mainGames > 0) {
+                metaRightParts.push(`出場${player.totalPositionGames || mainGames}試`);
+              }
+              const metaRightText =
+                metaRightParts.length > 0 ? metaRightParts.join(" · ") : "投打未設定";
+
+              const physicalItems: Array<{ label: string; value: string; highlight?: boolean }> = [];
+              if (pDetails?.maxVelocityKmh) {
+                physicalItems.push({
+                  label: "球速",
+                  value: `${pDetails.maxVelocityKmh}km/h`,
+                  highlight: true,
+                });
+              }
+              if (pDetails?.dash50mSec) {
+                physicalItems.push({
+                  label: "50m走",
+                  value: `${pDetails.dash50mSec}秒`,
+                });
+              }
+              if (pDetails?.longTossM) {
+                physicalItems.push({
+                  label: "遠投",
+                  value: `${pDetails.longTossM}m`,
+                });
+              }
+
               return (
                 <button
                   key={player.id}
                   type="button"
                   onClick={() => setSelectedPlayerId(player.id)}
-                  className={`group relative rounded-2xl border bg-card shadow-xs overflow-hidden text-left flex flex-col transition-all active:scale-[0.98] focus:outline-hidden ${
+                  className={`group relative w-full rounded-2xl border bg-card shadow-xs overflow-hidden text-left flex flex-col transition-all active:scale-[0.99] focus:outline-hidden cursor-pointer ${
                     isOnLeave
                       ? "border-slate-300 dark:border-slate-700 opacity-85 hover:opacity-100"
                       : player.isSelf || player.isLinkedChild
@@ -2293,9 +2326,9 @@ function LiffPlayersDirectoryContent() {
                       : "border-border hover:border-primary/50"
                   }`}
                 >
-                  {/* A-3 上帯ダークキャップ（背番号・主将・本人/お子様 ＋ 守備位置バッジ） */}
+                  {/* A-3 上帯ダークキャップ（背番号・主将・本人/お子様・学年 ｜ ケア状態・守備位置バッジ） */}
                   <div
-                    className={`w-full px-2.5 py-1.5 bg-[#0f172a] text-slate-50 border-b-[3px] flex items-center justify-between gap-1 ${
+                    className={`w-full px-3 py-1.5 bg-[#0f172a] text-slate-50 border-b-[3px] flex items-center justify-between gap-2 ${
                       condStatus === "on_leave"
                         ? "border-slate-400"
                         : condStatus === "rehab"
@@ -2305,9 +2338,9 @@ function LiffPlayersDirectoryContent() {
                         : style.capBorder
                     }`}
                   >
-                    <div className="flex items-center gap-1 min-w-0">
+                    <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
                       <span
-                        className={`px-1.5 py-0.5 rounded text-[10.5px] font-black tracking-tight tabular-nums leading-none shrink-0 ${
+                        className={`px-2 py-0.5 rounded text-xs font-black tracking-tight tabular-nums leading-none shrink-0 ${
                           isOnLeave
                             ? "bg-slate-600 text-white"
                             : "bg-primary text-primary-foreground"
@@ -2316,36 +2349,50 @@ function LiffPlayersDirectoryContent() {
                         #{numStr}
                       </span>
                       {player.isCaptain && (
-                        <span className="px-1 py-0.5 rounded bg-amber-400 text-slate-950 text-[9.5px] font-black flex items-center gap-0.5 leading-none shrink-0">
+                        <span className="px-1.5 py-0.5 rounded bg-amber-400 text-slate-950 text-[10px] font-black flex items-center gap-0.5 leading-none shrink-0">
                           <Crown className="w-2.5 h-2.5 fill-current" />
-                          <span>C</span>
+                          <span>主将</span>
                         </span>
                       )}
                       {player.isSelf ? (
-                        <span className="px-1.5 py-0.5 rounded bg-white text-slate-950 text-[9px] font-black leading-none shrink-0">
+                        <span className="px-1.5 py-0.5 rounded bg-white text-slate-950 text-[10px] font-black leading-none shrink-0">
                           本人
                         </span>
                       ) : player.isLinkedChild ? (
-                        <span className="px-1.5 py-0.5 rounded bg-teal-500 text-slate-950 text-[9px] font-black leading-none shrink-0">
+                        <span className="px-1.5 py-0.5 rounded bg-teal-400 text-slate-950 text-[10px] font-black leading-none shrink-0">
                           お子様
                         </span>
                       ) : null}
+                      {pDetails?.gradeOrAge && (
+                        <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-200 border border-slate-700 text-[10px] font-black leading-none shrink-0">
+                          {pDetails.gradeOrAge}
+                        </span>
+                      )}
                     </div>
 
-                    <span
-                      className={`px-1.5 py-0.5 rounded text-[9.5px] font-black tabular-nums leading-none truncate max-w-[78px] shrink-0 ${style.capPill}`}
-                    >
-                      {posMeta.shortLabel}
-                      {mainGames > 0 ? `(${mainGames})` : ""}
-                    </span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {condStatus !== "active" && (
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-black leading-none whitespace-nowrap ${condMeta.solidBadgeClass}`}
+                        >
+                          {condMeta.compactBadgeText}
+                        </span>
+                      )}
+                      <span
+                        className={`px-2 py-0.5 rounded text-[10.5px] font-black tabular-nums leading-none whitespace-nowrap ${style.capPill}`}
+                      >
+                        {posMeta.shortLabel}
+                        {mainGames > 0 ? `(${mainGames})` : ""}
+                      </span>
+                    </div>
                   </div>
 
-                  {/* 純白ボディ：上部背景フォト染み込み ＋ 丸枠正面写真 ＋ 選手情報 */}
-                  <div className="relative bg-card w-full flex-1 flex flex-col overflow-hidden">
+                  {/* 純白ボディ：横長パノラマ背景フォト染み込み ＋ 丸枠正面写真 ＋ 選手情報 ＋ 3列成績プレート */}
+                  <div className="relative bg-card w-full overflow-hidden">
                     <div
                       aria-hidden="true"
                       style={PLAYER_ACTION_PHOTO_MELT_STYLE}
-                      className="absolute inset-x-0 top-0 h-[132px] sm:h-[152px] pointer-events-none select-none overflow-hidden"
+                      className="absolute inset-x-0 top-0 h-[116px] sm:h-[132px] pointer-events-none select-none overflow-hidden"
                     >
                       <img
                         src={effectiveActionBgUrl}
@@ -2357,223 +2404,251 @@ function LiffPlayersDirectoryContent() {
                         }`}
                       />
                       {!hasCustomActionBg && numStr !== "--" && (
-                        <span className="absolute right-2 top-2 text-[58px] font-black tracking-tighter leading-none text-white/[0.26] tabular-nums group-hover:scale-105 transition-transform duration-300">
+                        <span className="absolute right-3 top-1 text-[68px] sm:text-[76px] font-black italic tracking-tighter leading-none text-white/[0.28] tabular-nums group-hover:scale-105 transition-transform duration-300">
                           {numStr}
                         </span>
                       )}
                     </div>
 
-                    <div className="relative z-10 px-3 pb-3 pt-[72px] sm:pt-[86px] flex-1 flex flex-col justify-between space-y-2">
-                      <div className="min-w-0 space-y-1">
-                        <div className="flex items-end justify-between gap-1.5 mb-0.5">
-                          <Avatar
-                            className={`h-[72px] w-[72px] sm:h-20 sm:w-20 border-[3.5px] border-card bg-card shadow-sm ring-2 shrink-0 ${
-                              isOnLeave ? "ring-slate-400/40 grayscale-[35%]" : style.ring
+                    <div className="relative z-10 px-3.5 pb-3.5 pt-[60px] sm:pt-[72px] space-y-2.5">
+                      {/* 丸写真 ＋ 氏名・コール・ポジションコード・投打/体格 */}
+                      <div className="flex items-end gap-3">
+                        <Avatar
+                          className={`h-[74px] w-[74px] sm:h-20 sm:w-20 border-[3.5px] border-card bg-card shadow-sm ring-2 shrink-0 ${
+                            isOnLeave ? "ring-slate-400/40 grayscale-[35%]" : style.ring
+                          }`}
+                        >
+                          {player.profileImageUrl && (
+                            <AvatarImage
+                              src={player.profileImageUrl}
+                              alt={player.name}
+                              className="object-cover"
+                            />
+                          )}
+                          <AvatarFallback
+                            className={`font-black text-2xl ${
+                              isOnLeave
+                                ? "bg-slate-500 text-white"
+                                : "bg-primary text-primary-foreground"
                             }`}
                           >
-                            {player.profileImageUrl && (
-                              <AvatarImage
-                                src={player.profileImageUrl}
-                                alt={player.name}
-                                className="object-cover"
-                              />
-                            )}
-                            <AvatarFallback
-                              className={`font-black text-xl ${
-                                isOnLeave
-                                  ? "bg-slate-500 text-white"
-                                  : "bg-primary text-primary-foreground"
-                              }`}
-                            >
-                              {initial}
-                            </AvatarFallback>
-                          </Avatar>
+                            {initial}
+                          </AvatarFallback>
+                        </Avatar>
 
-                          <div className="flex flex-col items-end gap-1 min-w-0 pb-0.5">
-                            {condStatus !== "active" ? (
-                              <>
-                                <span
-                                  className={`px-1.5 py-0.5 rounded-md text-[9.5px] font-black shadow-2xs whitespace-nowrap ${condMeta.solidBadgeClass}`}
-                                >
-                                  {condMeta.compactBadgeText}
-                                </span>
-                                {player.activeConditionPeriod && (
-                                  <span className="px-1.5 py-0.5 rounded bg-muted border border-border text-foreground text-[9px] font-black tabular-nums whitespace-nowrap">
-                                    {formatConditionPeriodRange(
-                                      player.activeConditionPeriod.startDate,
-                                      player.activeConditionPeriod.endDate,
-                                      { compact: true }
-                                    )}
-                                  </span>
-                                )}
-                              </>
-                            ) : player.upcomingConditionPeriod ? (
-                              <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-amber-800 dark:text-amber-300 text-[9px] font-black tabular-nums whitespace-nowrap">
-                                予定 {PLAYER_CONDITION_META[player.upcomingConditionPeriod.status].mark}
-                                {formatConditionPeriodRange(
-                                  player.upcomingConditionPeriod.startDate,
-                                  player.upcomingConditionPeriod.endDate,
-                                  { compact: true }
-                                )}
-                              </span>
-                            ) : (
-                              <div className="flex items-center gap-1 flex-wrap justify-end">
-                                {pDetails?.gradeOrAge && (
-                                  <span className="px-1.5 py-0.5 rounded bg-muted border border-border text-[9.5px] font-black text-foreground">
-                                    {pDetails.gradeOrAge}
-                                  </span>
-                                )}
-                                <span
-                                  className={`text-[10px] font-black tracking-widest uppercase ${style.codeText}`}
-                                >
-                                  {posMeta.code}
-                                </span>
-                              </div>
-                            )}
+                        <div className="flex-1 min-w-0 pb-0.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="text-[11px] font-bold text-muted-foreground tracking-wider truncate min-h-[16px]">
+                              {player.nickname
+                                ? `コール: ${player.nickname}`
+                                : player.nameKana || ""}
+                            </p>
+                            <span
+                              className={`text-[11px] font-black tracking-widest uppercase shrink-0 ${style.codeText}`}
+                            >
+                              {posMeta.code}
+                            </span>
+                          </div>
+
+                          <div className="flex items-baseline justify-between gap-2 mt-0.5 flex-wrap">
+                            <h3 className="text-base sm:text-lg font-black text-foreground tracking-tight leading-snug truncate">
+                              {player.name}
+                            </h3>
+                            <span className="text-[11px] font-bold text-muted-foreground tabular-nums shrink-0">
+                              {metaRightText}
+                            </span>
                           </div>
                         </div>
-
-                      <div>
-                        <p className="text-[9.5px] font-bold text-muted-foreground tracking-wider truncate min-h-[14px]">
-                          {player.nickname
-                            ? `コール: ${player.nickname}`
-                            : player.nameKana || ""}
-                        </p>
-                        <h3 className="text-sm sm:text-[15px] font-black text-foreground tracking-tight truncate leading-snug">
-                          {player.name}
-                        </h3>
                       </div>
 
-                      {/* 得意プレータグ（設定済みの場合に最大2つ表示） */}
-                      {styleTagList.length > 0 && (
-                        <div className="flex items-center gap-1 flex-wrap pt-0.5">
-                          {styleTagList.slice(0, 2).map((tg) => (
-                            <span
-                              key={`${player.id}-tag-${tg.id}`}
-                              className="px-1.5 py-0.2 rounded-md bg-primary/10 text-primary border border-primary/25 text-[9.5px] font-black leading-tight"
-                            >
-                              {tg.emoji}
-                              {tg.shortLabel}
-                            </span>
-                          ))}
-                          {styleTagList.length > 2 && (
-                            <span className="text-[9px] font-black text-muted-foreground">
-                              +{styleTagList.length - 2}
+                      {/* コンディション期間・指導者メモ帯（該当者のみ） */}
+                      {condStatus !== "active" &&
+                      (player.activeConditionPeriod || (canManagePlayers && player.conditionNote)) ? (
+                        <div
+                          className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl border text-[11px] font-bold ${
+                            condStatus === "rehab"
+                              ? "bg-rose-500/10 border-rose-500/35 text-rose-800 dark:text-rose-200"
+                              : condStatus === "restricted"
+                              ? "bg-amber-500/12 border-amber-500/35 text-amber-900 dark:text-amber-200"
+                              : "bg-muted border-border text-foreground"
+                          }`}
+                        >
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            {canManagePlayers && player.conditionNote ? (
+                              <>
+                                <Lock className="w-3 h-3 shrink-0 opacity-80" />
+                                <span className="truncate">{player.conditionNote}</span>
+                              </>
+                            ) : (
+                              <span className="truncate">{condMeta.badgeText}</span>
+                            )}
+                          </div>
+                          {player.activeConditionPeriod && (
+                            <span className="tabular-nums font-black shrink-0">
+                              {formatConditionPeriodRange(
+                                player.activeConditionPeriod.startDate,
+                                player.activeConditionPeriod.endDate,
+                                { compact: true }
+                              )}
                             </span>
                           )}
                         </div>
-                      )}
+                      ) : condStatus === "active" && player.upcomingConditionPeriod ? (
+                        <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-amber-500/12 border border-amber-500/35 text-amber-900 dark:text-amber-200 text-[11px] font-black tabular-nums">
+                          <span className="truncate">
+                            予定 {PLAYER_CONDITION_META[player.upcomingConditionPeriod.status].mark}{" "}
+                            {PLAYER_CONDITION_META[player.upcomingConditionPeriod.status].badgeText}
+                          </span>
+                          <span className="shrink-0">
+                            {formatConditionPeriodRange(
+                              player.upcomingConditionPeriod.startDate,
+                              player.upcomingConditionPeriod.endDate,
+                              { compact: true }
+                            )}
+                          </span>
+                        </div>
+                      ) : null}
 
-                      {/* 指導者・管理者限定メモの1行プレビュー */}
-                      {canManagePlayers && player.conditionNote && (
-                        <div className="flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-muted border border-border text-[9.5px] font-bold text-foreground truncate">
-                          <Lock className="w-2.5 h-2.5 text-muted-foreground shrink-0" />
+                      {/* 通常在籍時でも指導者・管理者限定メモがある場合の1行プレビュー */}
+                      {condStatus === "active" && canManagePlayers && player.conditionNote && (
+                        <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-muted border border-border text-[11px] font-bold text-foreground truncate">
+                          <Lock className="w-3 h-3 text-muted-foreground shrink-0" />
                           <span className="truncate">{player.conditionNote}</span>
                         </div>
                       )}
 
-                      {/* サブ守備位置チップ */}
-                      {styleTagList.length === 0 && subLabelsShort.length > 0 && (
-                        <div className="flex items-center gap-1 flex-wrap pt-0.5">
-                          <span className="text-[9px] font-black text-muted-foreground shrink-0">
-                            サブ:
-                          </span>
-                          {subLabelsShort.slice(0, 2).map((lbl, idx) => (
+                      {/* 得意プレータグ（最大3つ全表示）＋ サブ守備位置 */}
+                      {(styleTagList.length > 0 || subLabelsShort.length > 0) && (
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {styleTagList.map((tg) => (
                             <span
-                              key={`${player.id}-sub-${idx}`}
-                              className="px-1.5 py-0.2 rounded-md bg-muted border border-border text-[9.5px] font-black text-foreground leading-tight"
+                              key={`${player.id}-tag-${tg.id}`}
+                              className="px-2 py-0.5 rounded-md bg-primary/10 text-primary border border-primary/25 text-[11px] font-black leading-tight"
                             >
-                              {lbl}
+                              {tg.emoji} {tg.shortLabel}
                             </span>
                           ))}
-                          {subLabelsShort.length > 2 && (
-                            <span className="text-[9px] font-black text-muted-foreground tabular-nums">
-                              +{subLabelsShort.length - 2}
+                          {subLabelsShort.length > 0 && (
+                            <span className="px-2 py-0.5 rounded-md bg-muted border border-border text-[11px] font-bold text-muted-foreground leading-tight">
+                              サブ: {subLabelsShort.join("・")}
                             </span>
                           )}
                         </div>
                       )}
-                    </div>
 
-                    <div className="space-y-1.5 pt-1 border-t border-border">
-                      <div className="flex items-center justify-between gap-1 text-[10px] font-bold text-muted-foreground">
-                        <span>{tbLabel || "投打未設定"}</span>
-                        {player.height ? (
-                          <span className="tabular-nums">
-                            {player.height}cm{player.weight ? `/${player.weight}kg` : ""}
-                          </span>
-                        ) : mainGames > 0 ? (
-                          <span className="tabular-nums text-[9.5px]">
-                            出場{player.totalPositionGames || mainGames}試
-                          </span>
-                        ) : null}
-                      </div>
+                      {/* 今季の目標（1列表示ならではのハイライト帯） */}
+                      {pDetails?.seasonGoal && (
+                        <div className="px-2.5 py-1.5 rounded-xl bg-muted/70 border border-border flex items-center gap-1.5 text-xs font-bold text-foreground">
+                          <Flame className="w-3.5 h-3.5 text-primary shrink-0" />
+                          <span className="truncate">{pDetails.seasonGoal}</span>
+                        </div>
+                      )}
 
-                      {/* ミニ成績ハイライト */}
+                      {/* 3列ソリッド成績プレート（投手 / 野手 / フィジカル計測 / 詳細導線） */}
                       {posMeta.category === "投手" && player.pitching ? (
-                        <div className="px-2 py-1.5 rounded-xl bg-muted border border-border space-y-1">
-                          <div className="flex items-center justify-between text-[10px]">
-                            <span className="font-bold text-primary">
-                              {player.pitching.inningsText}回
+                        <div className="grid grid-cols-3 gap-1.5">
+                          <div className="rounded-xl bg-muted border border-border py-2 px-2 text-center">
+                            <span className="text-[10.5px] font-bold text-muted-foreground block">
+                              投球回
                             </span>
-                            <span className="font-black text-foreground tabular-nums">
-                              奪三振 {player.pitching.strikeouts}
+                            <span className="text-sm font-black text-foreground tabular-nums leading-tight mt-0.5 block">
+                              {player.pitching.inningsText}
+                              <span className="text-[10.5px] font-bold ml-0.5">回</span>
                             </span>
                           </div>
-                          <div className="w-full h-1.5 rounded-xs bg-card border border-border overflow-hidden">
-                            <div
-                              className="h-full bg-primary"
-                              style={{
-                                width: `${Math.min(100, Math.max(15, player.pitching.strikeouts * 5))}%`,
-                              }}
-                            />
+                          <div className="rounded-xl bg-muted border border-border py-2 px-2 text-center">
+                            <span className="text-[10.5px] font-bold text-muted-foreground block">
+                              奪三振
+                            </span>
+                            <span className="text-sm font-black text-primary tabular-nums leading-tight mt-0.5 block">
+                              {player.pitching.strikeouts}
+                            </span>
+                          </div>
+                          <div className="rounded-xl bg-muted border border-border py-2 px-2 text-center">
+                            <span className="text-[10.5px] font-bold text-muted-foreground block">
+                              {pDetails?.maxVelocityKmh ? "最速" : "被安打"}
+                            </span>
+                            <span className="text-sm font-black text-foreground tabular-nums leading-tight mt-0.5 block">
+                              {pDetails?.maxVelocityKmh ? (
+                                <>
+                                  {pDetails.maxVelocityKmh}
+                                  <span className="text-[10px] font-bold ml-0.5">km/h</span>
+                                </>
+                              ) : (
+                                player.pitching.hitsAllowed
+                              )}
+                            </span>
                           </div>
                         </div>
                       ) : player.batting ? (
-                        <div className="px-2 py-1.5 rounded-xl bg-muted border border-border space-y-1">
-                          <div className="flex items-center justify-between text-[10px]">
-                            <span className="font-bold text-muted-foreground">打率</span>
-                            <span className="font-black text-primary tabular-nums">
+                        <div className="grid grid-cols-3 gap-1.5">
+                          <div className="rounded-xl bg-muted border border-border py-2 px-2 text-center">
+                            <span className="text-[10.5px] font-bold text-muted-foreground block">
+                              打率
+                            </span>
+                            <span className="text-sm font-black text-primary tabular-nums leading-tight mt-0.5 block">
                               {player.batting.avg}
-                              <span className="text-muted-foreground font-bold ml-1">
-                                ({player.batting.hits}安)
-                              </span>
                             </span>
                           </div>
-                          <div className="w-full h-1.5 rounded-xs bg-card border border-border overflow-hidden">
-                            <div
-                              className="h-full bg-primary"
-                              style={{
-                                width: `${Math.min(
-                                  100,
-                                  Math.max(
-                                    12,
-                                    Math.round(
-                                      ((Number(
-                                        player.batting.avg.startsWith(".")
-                                          ? `0${player.batting.avg}`
-                                          : player.batting.avg
-                                      ) || 0) /
-                                        0.5) *
-                                        100
-                                    )
-                                  )
-                                )}%`,
-                              }}
-                            />
+                          <div className="rounded-xl bg-muted border border-border py-2 px-2 text-center">
+                            <span className="text-[10.5px] font-bold text-muted-foreground block">
+                              安打
+                            </span>
+                            <span className="text-sm font-black text-foreground tabular-nums leading-tight mt-0.5 block">
+                              {player.batting.hits}
+                            </span>
+                          </div>
+                          <div className="rounded-xl bg-muted border border-border py-2 px-2 text-center">
+                            <span className="text-[10.5px] font-bold text-muted-foreground block">
+                              {player.batting.hr > 0
+                                ? "本塁打"
+                                : player.batting.walks > 0
+                                ? "四死球"
+                                : "打席"}
+                            </span>
+                            <span className="text-sm font-black text-foreground tabular-nums leading-tight mt-0.5 block">
+                              {player.batting.hr > 0
+                                ? player.batting.hr
+                                : player.batting.walks > 0
+                                ? player.batting.walks
+                                : player.batting.pa}
+                            </span>
                           </div>
                         </div>
-                      ) : pDetails?.seasonGoal ? (
-                        <div className="px-2 py-1 rounded-xl bg-muted/60 border border-border text-[10px] font-bold text-foreground truncate">
-                          🔥 {pDetails.seasonGoal}
+                      ) : physicalItems.length > 0 ? (
+                        <div
+                          className={`grid gap-1.5 ${
+                            physicalItems.length === 1
+                              ? "grid-cols-1"
+                              : physicalItems.length === 2
+                              ? "grid-cols-2"
+                              : "grid-cols-3"
+                          }`}
+                        >
+                          {physicalItems.map((item) => (
+                            <div
+                              key={`${player.id}-phys-${item.label}`}
+                              className="rounded-xl bg-muted border border-border py-2 px-2 text-center"
+                            >
+                              <span className="text-[10.5px] font-bold text-muted-foreground block">
+                                {item.label}
+                              </span>
+                              <span
+                                className={`text-sm font-black tabular-nums leading-tight mt-0.5 block ${
+                                  item.highlight ? "text-primary" : "text-foreground"
+                                }`}
+                              >
+                                {item.value}
+                              </span>
+                            </div>
+                          ))}
                         </div>
                       ) : (
-                        <div className="px-2 py-1 rounded-xl bg-muted/50 border border-border flex items-center justify-between text-[10px] text-muted-foreground font-bold">
-                          <span>詳細・成長記録</span>
-                          <ChevronRight className="w-3 h-3" />
+                        <div className="px-3 py-2 rounded-xl bg-muted/60 border border-border flex items-center justify-between text-xs text-muted-foreground font-bold">
+                          <span>詳細・プロフィール・成長記録</span>
+                          <ChevronRight className="w-3.5 h-3.5 text-primary shrink-0" />
                         </div>
                       )}
-                      </div>
                     </div>
                   </div>
                 </button>
